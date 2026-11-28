@@ -8,6 +8,7 @@ import atexit
 import base64
 import hashlib
 import hmac
+import html
 import json
 import logging
 import requests
@@ -256,18 +257,8 @@ def run_durable_handoff(queue, job_id=None, worker_id=None):
                 or str(chat_id or '').strip() not in _notice_chat_allowlists(queue)[channel]):
             logger.warning("Skipped operational notice for a non-allowlisted recipient")
             return False
-        payload = {"chat_id": chat_id, "text": text, "channel": channel,
-                   **({"reply_markup": reply_markup} if reply_markup else {})}
-        # Receipt keys must encode the exact inputs: a failed attempt persists
-        # a failure-text notice, and a later successful attempt carries
-        # different text. Without the content digest the re-put raises
-        # JobConflict and aborts the batch finalize before the publication
-        # hold is resolved and the publish job is queued (Top Shop Rahimi
-        # batches 53/54, Nov 2026: the replay re-extracted fine but died
-        # here, so the hold parked every later claim).
-        digest = hashlib.sha256(json.dumps(
-            payload, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
-        queue.put("notice", key + ":" + str(chat_id) + ":" + channel + ":" + digest, payload)
+        queue.put("notice", key + ":" + str(chat_id) + ":" + channel,
+                  {"chat_id": chat_id, "text": text, "channel": channel, **({"reply_markup":reply_markup} if reply_markup else {})})
         return True
 
     def finalize(payload):
@@ -596,8 +587,8 @@ def extract_forward_data(message):
         data['author'] = chat.get('title', 'Channel')
         data['timestamp'] = forward_origin.get('date') or ''
         data['source_created_at'] = forward_origin.get('date') or ''
-        if chat.get('username') and forward_origin.get('message_id'):
-            data['url'] = f"https://t.me/{chat['username']}/{forward_origin['message_id']}"
+        if chat.get('username'):
+            data['url'] = f"https://t.me/{chat['username']}/{forward_origin.get('message_id', '')}"
 
     elif origin_type == 'user':
         sender = forward_origin.get('sender_user', {})
@@ -651,8 +642,8 @@ def extract_bale_forward_data(message):
         data['channel_username'] = f"@{chat.get('username', '')}" if chat.get('username') else chat.get('title', 'Channel')
         data['author'] = chat.get('title', 'Channel')
         data['timestamp'] = message.get('date')
-        if chat.get('username') and message.get('forward_from_message_id'):
-            data['url'] = f"https://bale.ai/{chat['username']}/{message['forward_from_message_id']}"
+        if chat.get('username'):
+            data['url'] = f"https://bale.ai/{chat['username']}/{message.get('message_id', '')}"
     elif forward_from:
         user = forward_from
         first_name = user.get('first_name', '')
@@ -911,8 +902,7 @@ def extract_direct_data(message, channel):
     source_update_at = (message.get('edit_date') or '') if is_channel_post else ''
     source_timestamp = (source_update_at or source_created_at) if is_channel_post else message.get('date')
     if is_channel_post and channel_username:
-        host = 'bale.ai' if channel == 'bale' else 't.me'
-        source_url = f"https://{host}/{channel_username}/{post_id}" if post_id else ''
+        source_url = f"https://t.me/{channel_username}/{post_id}" if post_id else ''
     else:
         source_url = ''
     author = (chat.get('title') or channel_username or 'Channel') if is_channel_post else (
@@ -939,10 +929,6 @@ def extract_direct_data(message, channel):
 def inbound_payload(message, channel):
     """Build the sheet payload for one Telegram or Bale update."""
     chat = message.get('chat') if isinstance(message.get('chat'), dict) else {}
-    legacy_origin = message.get('forward_from_chat')
-    if channel == 'telegram' and 'forward_origin' not in message and isinstance(legacy_origin, dict) and legacy_origin.get('type') == 'channel':
-        message = {**message, 'forward_origin': {'type': 'channel', 'chat': legacy_origin,
-                   'message_id': message.get('forward_from_message_id'), 'date': message.get('forward_date')}}
     if channel == 'telegram' and str(chat.get('type') or '') == 'channel':
         data = extract_direct_data(message, channel)
         source = 'channel'
@@ -1491,7 +1477,7 @@ def extract_telegram_message_text(page_html):
         parser.close()
     except Exception:
         return None
-    text = parser.text().strip()
+    text = html.unescape(parser.text()).strip()
     return text or None
 
 
@@ -1506,7 +1492,7 @@ def fetch_telegram_page(url):
     fetch_url = url + "?embed=1" if is_post else url
     response = requests.get(fetch_url, timeout=TELEGRAM_FETCH_TIMEOUT_SEC,
                             headers={"User-Agent": TELEGRAM_FETCH_USER_AGENT},
-                            allow_redirects=False, stream=True)
+                            allow_redirects=True, stream=True)
     try:
         chunks = []
         remaining = TELEGRAM_FETCH_MAX_BODY_BYTES
