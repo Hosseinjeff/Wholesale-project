@@ -56,8 +56,9 @@ function molavi_runtime_outbox_due():bool {
 }
 function molavi_runtime_staging_http_exception($pre,array $args,string $url) {
     if(!is_wp_error($pre)||$pre->get_error_code()!=='molavi_staging_external_blocked')return $pre;
-    if(strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST))==='staging.molavisale.ir'
-        &&strtolower((string)wp_parse_url($url,PHP_URL_HOST))==='wholesale-project-staging-staging.up.railway.app'
+    $bridgeHost=strtolower((string)wp_parse_url(defined('MOLAVI_REFERENCE_SERVER_URL')?(string)MOLAVI_REFERENCE_SERVER_URL:'',PHP_URL_HOST));
+    if($bridgeHost!==''&&strtolower((string)wp_parse_url(home_url('/'),PHP_URL_HOST))==='staging.molavisale.ir'
+        &&strtolower((string)wp_parse_url($url,PHP_URL_HOST))===$bridgeHost
         &&wp_parse_url($url,PHP_URL_SCHEME)==='https'&&wp_parse_url($url,PHP_URL_PATH)==='/pipeline/runtime'
         &&strtoupper((string)($args['method']??''))==='POST')return false;
     return $pre;
