@@ -127,4 +127,27 @@ $decision['choice']='pause_review';
 same(molavi_domain_reference_api($decision,'wp:7')['applied_count'],1,'a pause applies to the outstanding failure');
 $paused=molavi_domain_reference_snapshots([])['reference_review'];
 same([$paused['state'],$paused['decision_token']],['paused',null],'the paused panel leads the owner to refresh');
+require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-runtime-host.php';
+(new SQLite3($root.'/pipeline.sqlite3'))->close();
+$now=time();
+molavi_domain_tx('pipeline',static function(SQLite3 $db)use($now):void {
+    foreach([['old','reference_refresh',$now-600],['new','reference_refresh',$now+5],['other','sheet_sync',$now-600]]
+        as [$id,$task,$created]){
+        molavi_domain_sql($db,"INSERT INTO jobs (id,kind,payload,state,attempts,available,error,created_at)
+            VALUES (?,'maintenance',?,'failed',8,?,'RuntimeError',?)",
+            ['maintenance:'.$id,molavi_domain_json(['task'=>$task]),$created,$created]);
+    }
+});
+molavi_domain_tx('reference',static function(SQLite3 $db)use($active,$now):void {
+    molavi_domain_sql($db,"UPDATE reference_refresh_state SET state='updated',snapshot_id=?,last_attempt_at=?,error_code=NULL WHERE singleton=1",
+        [$active,gmdate('c',$now)]);
+    molavi_domain_sql($db,'INSERT OR REPLACE INTO reference_projection_state VALUES (1,?)',[$active]);
+});
+same(molavi_runtime_reconcile_reference_maintenance($now),0,'a projected refresh must still finish product reconciliation');
+molavi_domain_tx('reference',static fn(SQLite3 $db)=>molavi_domain_sql($db,'INSERT OR REPLACE INTO reference_reconciliation_state VALUES (1,?)',[$active]));
+same(molavi_runtime_reconcile_reference_maintenance($now),1,'completed newer native refresh supersedes the prior failed refresh');
+same(molavi_runtime_reconcile_reference_maintenance($now),0,'legacy maintenance reconciliation is idempotent');
+$legacy=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>molavi_domain_rows($db,"SELECT id,state,error,result FROM jobs WHERE kind='maintenance' ORDER BY id"));
+same(array_column($legacy,'state'),['failed','done','failed'],'newer and unrelated failures are untouched');
+same(molavi_domain_decode($legacy[1]['result'])['previous_error'],'RuntimeError','the original failure remains in the reconciled receipt');
 foreach(glob($root.'/*') as $file)unlink($file);rmdir($root);echo 'PASS native reference runtime '.$count." cases\n";
