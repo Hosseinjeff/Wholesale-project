@@ -684,7 +684,8 @@ Do not record suggested options, silence, or previously inferred preferences as 
   the selected bot message checked first. Use verified updates from that message
   when its content has changed. When a successful read confirms the message is
   unchanged, adopt a valid catalog value and notify the owner. Subsequent price
-  checks follow that message until a replacement is selected.
+  checks follow the same post, including edits to it. Switch to a different post
+  automatically when it becomes the accepted source on the product card.
 - The selected-message rule is pending implementation. The release candidate
   defaults to owner review for larger moves and allows a protected configuration
   to opt into the existing catalog adoption behavior. Source identity conflicts

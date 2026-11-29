@@ -318,6 +318,12 @@ const fixtures={
   await form.getByRole('button',{name:'پذیرفتن قیمت تازه و تأیید',exact:true}).waitFor();
   assert.equal(await form.locator('[name="sale_price"]').inputValue(),'127000');
   assert.equal(await card.getByRole('button',{name:'بازگرداندن همین بررسی',exact:true}).count(),1);
+
+  product.source_integrity_issues=['offer_not_found'];
+  await mount('&product_id=1');
+  await card.getByRole('tab',{name:'پیام تأمین‌کننده؛ نیازمند اقدام'}).waitFor();
+  assert.equal(await card.getByRole('tab',{name:/^قیمت تأمین‌کننده/}).count(),0,
+   'a live price does not replace the missing accepted offer');
   assert.deepEqual(errors,[]);
   assert.deepEqual(writes,[]);
   console.log('PASS recovered supplier price on regular-price and deferred cards');
