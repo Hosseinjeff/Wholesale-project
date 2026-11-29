@@ -108,6 +108,11 @@ function molavi_domain_reconciliation_render(array $data,array $tables,?array $p
             'offers'=>count($matchedOffers),'offers_needing_review'=>count($open),'owner_decisions'=>count($ownerDecisions),'product_count'=>count($current),'product_statuses'=>$productStatuses,'product_details'=>$productDetails,'price_order_checks'=>$priceChecks,
             'publication_state'=>$pState,'publication_attempts'=>(int)($latest['attempts']??0),'publication_error'=>$text($latest['error']??''),'publication_pushed'=>!empty($latest['pushed']),'woo_states'=>$wooStates,'source_row_found'=>(bool)$message];
     }
+    if(($woo['state']??'')==='unavailable'){
+        $catalog['identity_records_checked']=is_array($woo['identity_records']??null)?count($woo['identity_records']):null;
+        if(isset($woo['store_api_status']))$catalog['store_api_status']=$woo['store_api_status'];
+        if(isset($woo['store_api_error']))$catalog['store_api_error']=$woo['store_api_error'];
+    }
     sort($latencies,SORT_NUMERIC);$n=count($latencies);$median=$n?($n%2?$latencies[intdiv($n,2)]:($latencies[$n/2-1]+$latencies[$n/2])/2):null;
     return ['ok'=>true,'generated_at'=>$clock??molavi_domain_now(),'summary'=>$totals,
         'validation'=>['state'=>!$products||$projection===null||in_array($woo['state'],['unavailable','not_configured','truncated'],true)?'partial':'checked','catalog_projection'=>$projection!==null?'checked':'unavailable','woo_state'=>$woo['state'],'woo_checked_at'=>$woo['checked_at'],
@@ -116,20 +121,42 @@ function molavi_domain_reconciliation_render(array $data,array $tables,?array $p
         'catalog_woo'=>$catalog,'product_states'=>array_slice($productStates,0,$limit),'product_states_truncated'=>count($productStates)>$limit,
         'source_integrity'=>['products_checked'=>count($products),'products_with_issues'=>count($issues),'issues'=>array_slice($issues,0,$limit),'issues_truncated'=>count($issues)>$limit],'receipts'=>$rows];
 }
-/** Use Woo's own Store API controller in-process; no HTTP request or bot wake. */
+/** Consult the Store API and private product identities without external requests. */
 function molavi_domain_woo_catalog(?string $clock=null): array {
+    $identities=null;
+    if(function_exists('molavi_catalog_identity_snapshot')){
+        try{
+            $candidate=molavi_catalog_identity_snapshot();
+            if(is_array($candidate)&&array_is_list($candidate)&&count($candidate)<=2000)
+                $identities=array_values(array_filter($candidate,'is_array'));
+        }catch(Throwable $e){}
+    }
+    $unavailable=['state'=>'unavailable','products'=>[],'identity_records'=>$identities,'checked_at'=>''];
+    if(!function_exists('rest_do_request'))return $unavailable;
     $found=[];$pages=1;
-    if(!function_exists('rest_do_request'))return ['state'=>'unavailable','products'=>[],'checked_at'=>''];
     try{
-        for($page=1;$page<=$pages&&$page<=10;$page++){$request=new WP_REST_Request('GET','/wc/store/v1/products');$request->set_query_params(['per_page'=>100,'page'=>$page]);$response=rest_do_request($request);
-            if(is_wp_error($response)||$response->get_status()!==200)return ['state'=>'unavailable','products'=>[],'checked_at'=>''];$rows=$response->get_data();
-            if(!is_array($rows)||!array_is_list($rows))return ['state'=>'unavailable','products'=>[],'checked_at'=>''];
-            foreach($rows as $row){if(!is_array($row))continue;$sku=molavi_domain_audit_text($row['sku']??'');if($sku!=='')$found[$sku]=['purchasable'=>molavi_domain_py_value($row['is_purchasable']??null,null)!==null,'in_stock'=>molavi_domain_py_value($row['is_in_stock']??null,null)!==null];}
-            $headers=[];foreach($response->get_headers() as $key=>$value)$headers[strtolower((string)$key)]=$value;$total=filter_var($headers['x-wp-totalpages']??1,FILTER_VALIDATE_INT);$pages=$total===false?1:max(1,$total);
+        for($page=1;$page<=$pages&&$page<=10;$page++){
+            $request=new WP_REST_Request('GET','/wc/store/v1/products');
+            $request->set_query_params(['per_page'=>100,'page'=>$page]);
+            $response=rest_do_request($request);
+            if(is_wp_error($response))return $unavailable+['store_api_error'=>'wp_error'];
+            if($response->get_status()!==200)return $unavailable+['store_api_status'=>$response->get_status()];
+            $rows=$response->get_data();
+            if(!is_array($rows)||!array_is_list($rows))return $unavailable+['store_api_error'=>'unexpected_shape'];
+            foreach($rows as $row){
+                if(!is_array($row))continue;
+                $sku=molavi_domain_audit_text($row['sku']??'');
+                if($sku!=='')$found[$sku]=['purchasable'=>molavi_domain_py_value($row['is_purchasable']??null,null)!==null,
+                    'in_stock'=>molavi_domain_py_value($row['is_in_stock']??null,null)!==null];
+            }
+            $headers=[];
+            foreach($response->get_headers() as $key=>$value)$headers[strtolower((string)$key)]=$value;
+            $total=filter_var($headers['x-wp-totalpages']??1,FILTER_VALIDATE_INT);
+            $pages=$total===false?1:max(1,$total);
         }
-        $identities=null;if(function_exists('molavi_catalog_identity_snapshot')){try{$candidate=molavi_catalog_identity_snapshot();if(is_array($candidate)&&array_is_list($candidate)&&count($candidate)<=2000)$identities=array_values(array_filter($candidate,'is_array'));}catch(Throwable $e){}}
-        return ['state'=>$pages>10?'truncated':'checked','products'=>$found,'identity_records'=>$identities,'checked_at'=>$clock??molavi_domain_now()];
-    }catch(Throwable $e){return ['state'=>'unavailable','products'=>[],'checked_at'=>''];}
+        return ['state'=>$pages>10?'truncated':'checked','products'=>$found,'identity_records'=>$identities,
+            'checked_at'=>$clock??molavi_domain_now()];
+    }catch(Throwable $e){return $unavailable+['store_api_error'=>get_class($e)];}
 }
 function molavi_domain_inbox_recent(): array {
     $catalog=function_exists('molavi_domain_registered_products')?molavi_domain_registered_products():[];
