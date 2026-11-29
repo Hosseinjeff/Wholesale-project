@@ -310,9 +310,17 @@ const fixtures={
   assert.equal(await form.locator('[name="sale_price"]').inputValue(),'127000');
   assert.equal(await card.getByRole('button',{name:'منبع فعلی را دیدم؛ قیمت تأیید است'}).isDisabled(),true);
   assert.equal(await regular.count(),1,'supplier acceptance leaves the regular-price action available');
+
+  dashboardDismissals=[{task_key:'supplier_prices|product%3A1'}];
+  product.sale_offer_blocker='supplier_price';
+  await mount('&product_id=1');
+  await card.getByRole('button',{name:'بررسی قیمت تازه',exact:true}).click();
+  await form.getByRole('button',{name:'پذیرفتن قیمت تازه و تأیید',exact:true}).waitFor();
+  assert.equal(await form.locator('[name="sale_price"]').inputValue(),'127000');
+  assert.equal(await card.getByRole('button',{name:'بازگرداندن همین بررسی',exact:true}).count(),1);
   assert.deepEqual(errors,[]);
   assert.deepEqual(writes,[]);
-  console.log('PASS changed supplier price remains actionable while regular price requires review');
+  console.log('PASS recovered supplier price on regular-price and deferred cards');
   await browser.close();
   return;
  }
