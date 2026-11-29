@@ -49,4 +49,12 @@ $receipt=molavi_domain_sheet_conflicts_api('POST',$body,'wp:7');
 conflict_same($receipt['ok'],true,'timestamp-only conflict can resolve against the stored observation clock');
 conflict_same(molavi_domain_records($GLOBALS['conflict_tables']['Products'])[0][$field],$clock,'resolution preserves the original observation time');
 conflict_same(molavi_domain_sheet_conflicts_api('POST',$body,'wp:7')['idempotent'],true,'the same timestamp decision can be retried');
+conflict_seed('reference',[]);
+conflict_seed('pipeline',[]);
+$GLOBALS['conflict_tables']['Products'][1]=$product;
+$id=molavi_domain_record_sheet_conflict(['product_id'=>$row['Product ID'],'product_name'=>$row['Product Name'],
+    'channel'=>$row['Channel Username'],'field'=>$field,'source_revision'=>$offer['Offer ID']],'',$clock,$posted);
+$body=array_replace($body,['conflict_id'=>$id,'choice'=>'sheet']);
+conflict_same(molavi_domain_sheet_conflicts_api('POST',$body,'wp:7')['ok'],true,'keep a valid persisted date when the old reference decision no longer projects');
+conflict_same(molavi_domain_records($GLOBALS['conflict_tables']['Products'])[0][$field],$posted,'preserving the observed date does not renew it');
 foreach(glob($root.'/*') as $file)unlink($file);rmdir($root);echo 'PASS native Sheet conflicts '.$count." checks\n";
