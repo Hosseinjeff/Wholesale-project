@@ -72,7 +72,10 @@ function molavi_domain_reference_page(array $response,int $page,int $pageSize,?i
     return [array_map('molavi_domain_reference_trim_product', $products), $total, $pages];
 }
 function molavi_domain_reference_page_url(int $page,int $size): string {
-    return molavi_domain_reference_source().'?'.http_build_query(['per_page'=>$size,'page'=>$page,'orderby'=>'id','order'=>'asc'],'','&',PHP_QUERY_RFC3986);
+    return molavi_domain_reference_source().'?'.http_build_query([
+        'per_page'=>$size,'page'=>$page,'orderby'=>'id','order'=>'asc',
+        '_fields'=>'id,sku,name,categories,attributes,prices',
+    ],'','&',PHP_QUERY_RFC3986);
 }
 function molavi_domain_reference_fetch_page(int $page,int $size,?int $total=null,?int $pages=null,int $timeout=30): array {
     for($attempt=0;$attempt<3;$attempt++){
@@ -160,10 +163,14 @@ function molavi_domain_reference_fetch_attempt(int $size=100,?callable $progress
     $memoryBudget=molavi_domain_reference_memory_budget($memoryBudgetBytes);
     $memoryCheck=static function(int $completedPages,int $totalPages,int $records,int $totalRecords)use($memoryBudget):void {
         if(memory_get_usage(true)<=$memoryBudget)return;
+        // Release allocator caches left by completed HTTP responses before
+        // treating the current checkpoint as too large to continue.
+        gc_mem_caches();
+        if(memory_get_usage(true)<=$memoryBudget)return;
         molavi_domain_fail('woocommerce_fetch_memory_budget',503,['completed_pages'=>$completedPages,'total_pages'=>$totalPages,
             'records'=>$records,'total_records'=>$totalRecords]);
     };
-    [$first,$total,$pages]=molavi_domain_reference_fetch_page(1,$size);$products=$first;$byPage=[1=>$first];
+    [$first,$total,$pages]=molavi_domain_reference_fetch_page(1,$size);$byPage=[1=>$first];
     // Page 1 is the authority for this generation: a checkpoint from a
     // changed source (different totals) is ignored, never trusted.
     if($checkpoint&&(($checkpoint['total']??null)!==$total||($checkpoint['pages']??null)!==$pages)){
@@ -171,8 +178,9 @@ function molavi_domain_reference_fetch_attempt(int $size=100,?callable $progress
         $checkpoint=['total'=>$total,'pages'=>$pages,'rows'=>[]];
     }
     $stored=$checkpoint['rows']??[];
-    foreach($stored as $page=>$rows){$byPage[$page]=$rows;array_push($products,...$rows);}
-    $completedPages=1+count($stored);$records=count($products);
+    $records=count($first);
+    foreach($stored as $page=>$rows){$byPage[$page]=$rows;$records+=count($rows);}
+    $completedPages=1+count($stored);
     if ($progress) $progress('fetching',$completedPages,$pages,$records,$total);
     $budgetCheck($completedPages,$pages,$records,$total);
     $memoryCheck($completedPages,$pages,$records,$total);
@@ -183,7 +191,7 @@ function molavi_domain_reference_fetch_attempt(int $size=100,?callable $progress
         [$rows]=molavi_domain_reference_fetch_page($page,$size,$total,$pages,30);
         $byPage[$page]=$rows;
         if($persistCheckpoint)molavi_domain_reference_checkpoint_store($size,$page,$rows,$total,$pages);
-        array_push($products,...$rows);$completedPages++;$records+=count($rows);
+        unset($rows);$completedPages++;$records+=count($byPage[$page]);
         if ($progress) $progress('fetching',$completedPages,$pages,$records,$total);
         $budgetCheck($completedPages,$pages,$records,$total);
         $memoryCheck($completedPages,$pages,$records,$total);

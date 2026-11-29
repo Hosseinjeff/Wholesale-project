@@ -189,8 +189,13 @@ function molavi_domain_run_jobs(int $limit=2,float $budget=40.0,?string $onlyId=
                 $busy=$e->getMessage()==='workflow_busy_retry';
                 molavi_domain_finish_job($job,[],$busy?'queued':($job['attempts']>=8?'failed':'queued'),$e->getMessage(),$busy?microtime(true)+30:null,!$busy);
                 $summary['error']=$e->getMessage();
-            }catch(Throwable $e){$failure=$job['kind']==='order'?'native_order_failed':'native_publication_failed';
-                molavi_domain_finish_job($job,[],$job['attempts']>=8?'failed':'queued',$failure);$summary['error']=$failure;}
+            }catch(Throwable $e){
+                $failure=$job['kind']==='order'?'native_order_failed':'native_publication_failed';
+                $diagnostic=['failure_type'=>get_class($e),'failure_file'=>basename($e->getFile()),
+                    'failure_line'=>$e->getLine()];
+                molavi_domain_finish_job($job,$diagnostic,$job['attempts']>=8?'failed':'queued',$failure);
+                $summary['error']=$failure;$summary['failure_detail']=$diagnostic;
+            }
             molavi_domain_worker_progress();
             if($onlyId!==null||$i+1>=$limit||microtime(true)>=$until)break;$job=molavi_domain_claim_job();if(!$job)break;
         }

@@ -86,12 +86,14 @@ function wp_remote_retrieve_headers($response){return $response['headers'];}
 function wp_remote_retrieve_response_code($response){return $response['status'];}
 function wp_remote_retrieve_body($response){return $response['body'];}
 function molavi_domain_http($method,$url,$args){parse_str((string)parse_url($url,PHP_URL_QUERY),$query);$page=(int)$query['page'];$size=(int)($query['per_page']??100);$GLOBALS['source_calls']++;
+ $GLOBALS['source_fields']=$query['_fields']??null;
  $generation=(int)ceil($GLOBALS['source_calls']/2);$total=!empty($GLOBALS['source_stable'])?101:($page===2&&($generation===1||!empty($GLOBALS['source_unstable']))?102:101);
  $all=$GLOBALS['source_products'];$rows=array_slice($all,($page-1)*$size,$size);
  return ['status'=>200,'headers'=>['x-wp-total'=>(string)$total,'x-wp-totalpages'=>(string)(int)ceil($total/$size)],'body'=>json_encode($rows)];}
 $GLOBALS['source_products']=[];for($i=0;$i<101;$i++){$raw=$base['_source_products'][0];$raw['id']=60000+$i;$raw['sku']='SYNTH-GENERATION-'.$i;$GLOBALS['source_products'][]=$raw;}
 $GLOBALS['source_calls']=0;$candidate=molavi_domain_reference_fetch_products();
 same(count($candidate['_source_products']),101,'source change retries a complete generation');same($GLOBALS['source_calls'],4,'source retry starts at page one exactly once');
+same($GLOBALS['source_fields'],'id,sku,name,categories,attributes,prices','source requests only the fields used by the reference parser');
 $GLOBALS['source_calls']=0;$GLOBALS['source_unstable']=true;
 try{molavi_domain_reference_fetch_products();$error=false;}catch(MolaviWorkflowError $e){$error=$e->getMessage()==='woocommerce_pagination_changed';}
 same($error,true,'continuously changing source stays unaccepted');same($GLOBALS['source_calls'],4,'unstable source retry is bounded');

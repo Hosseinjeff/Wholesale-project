@@ -1095,8 +1095,11 @@ function molavi_domain_reference_match_digest_action(string $source,string $kind
 // occurred_at. $db is the 'reference' store: both event tables live there.
 function molavi_domain_reference_match_digest_since(SQLite3 $db,?float $since,int $limit=10): array {
     $limit=max(1,$limit);
-    $lastWatch=molavi_domain_row($db,'SELECT digest_date, watched_at FROM reference_match_digest_watches
-        ORDER BY watched_at DESC, id DESC LIMIT 1');
+    $tables=array_column(molavi_domain_rows($db,"SELECT name FROM sqlite_master WHERE type='table'
+        AND name IN ('reference_match_events','reference_match_digest_watches','market_source_events')"),'name');
+    $lastWatch=in_array('reference_match_digest_watches',$tables,true)
+        ?molavi_domain_row($db,'SELECT digest_date, watched_at FROM reference_match_digest_watches
+            ORDER BY watched_at DESC, id DESC LIMIT 1'):null;
     $sinceSource='none';$effectiveSince=$since;
     if($since!==null) {
         $sinceSource='param';
@@ -1106,15 +1109,15 @@ function molavi_domain_reference_match_digest_since(SQLite3 $db,?float $since,in
     }
     $lastDigestDate=is_array($lastWatch)&&(string)($lastWatch['digest_date']??'')!==''
         ?(string)$lastWatch['digest_date']:null;
-    $catalog=molavi_domain_rows($db,"SELECT id,product_id,title,source,kind,old_price,new_price,change_ratio,code,occurred_at
+    $catalog=in_array('reference_match_events',$tables,true)?molavi_domain_rows($db,"SELECT id,product_id,title,source,kind,old_price,new_price,change_ratio,code,occurred_at
         FROM reference_match_events WHERE (kind IN ('price_changed','reference_removed','identity_changed')
         OR (kind='retired' AND code='auto_retired'))
         AND (? IS NULL OR occurred_at>=?) ORDER BY occurred_at DESC, rowid DESC",
-        [$effectiveSince,$effectiveSince]);
-    $market=molavi_domain_rows($db,"SELECT id,product_id,title,'market' AS source,kind,old_price,regular_price AS new_price,code,occurred_at
+        [$effectiveSince,$effectiveSince]):[];
+    $market=in_array('market_source_events',$tables,true)?molavi_domain_rows($db,"SELECT id,product_id,title,'market' AS source,kind,old_price,regular_price AS new_price,code,occurred_at
         FROM market_source_events WHERE kind IN ('changed','failed')
         AND (? IS NULL OR occurred_at>=?) ORDER BY occurred_at DESC, rowid DESC",
-        [$effectiveSince,$effectiveSince]);
+        [$effectiveSince,$effectiveSince]):[];
     $byProduct=[];
     foreach([...$catalog,...$market] as $row) {
         $productId=(string)($row['product_id']??'');
@@ -1191,6 +1194,10 @@ function molavi_domain_reference_match_record_digest_watch(SQLite3 $db,string $d
     $date=DateTimeImmutable::createFromFormat('!Y-m-d',$digestDate);
     if(!$date||$date->format('Y-m-d')!==$digestDate)
         molavi_domain_fail('invalid_body',400);
+    $db->exec("CREATE TABLE IF NOT EXISTS reference_match_digest_watches (
+        id INTEGER PRIMARY KEY, digest_date TEXT NOT NULL UNIQUE, watched_at REAL NOT NULL,
+        consecutive_correct INTEGER NOT NULL DEFAULT 0, boundary_close INTEGER NOT NULL DEFAULT 0,
+        settings_version TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '')");
     return (int)molavi_domain_sql($db,'INSERT OR REPLACE INTO reference_match_digest_watches
         (digest_date,watched_at,note) VALUES (?,?,?)',
         [$digestDate,$now,$note])['last_id'];
@@ -1980,18 +1987,16 @@ function molavi_domain_autopilot_rule_supplier_price(array $settings,array $tabl
 function molavi_domain_autopilot_admission_rollout(SQLite3 $db,float $dayStart,int $cap,float $now): array {
     $today=gmdate('Y-m-d',(int)$now);
     $row=molavi_domain_row($db,'SELECT * FROM autopilot_admission_rollout WHERE id=1');
-    if($row) {
-        $stage=(string)($row['stage']??'');
-        $total=max(0,(int)($row['admitted_total']??0));
-        $todayCount=((string)($row['day']??'')===$today)?max(0,(int)($row['admitted_today']??0)):0;
-    } else {
-        $total=(int)(molavi_domain_row($db,"SELECT COUNT(*) c FROM autopilot_log
-            WHERE gate='admission' AND action='live' AND result='admitted'")['c']??0);
-        $todayCount=(int)(molavi_domain_row($db,"SELECT COUNT(*) c FROM autopilot_log
-            WHERE gate='admission' AND action='live' AND result='admitted' AND created_at>=?",
-            [$dayStart])['c']??0);
-        $stage=$total===0?'first':($total<3?'three':'open');
-    }
+    // Count new admissions even if a later review reverses the decision.
+    // Re-holds and test ticks are separate actions and do not use capacity.
+    $logged=molavi_domain_row($db,"SELECT COUNT(*) AS total,
+        COUNT(CASE WHEN created_at>=? THEN 1 END) AS today
+        FROM autopilot_log WHERE gate='admission' AND rule_id='gA' AND action='live'
+        AND provenance='live' AND result IN ('admitted','overridden','reverted')",[$dayStart]);
+    $total=max((int)($row['admitted_total']??0),(int)($logged['total']??0));
+    $recordedToday=(($row['day']??null)===$today)?(int)($row['admitted_today']??0):0;
+    $todayCount=max($recordedToday,(int)($logged['today']??0));
+    $stage=$row ? (string)($row['stage']??'') : ($total===0?'first':($total<3?'three':'open'));
     if($stage==='first')$remaining=1-$total;
     elseif($stage==='three')$remaining=3-$total;
     elseif($stage==='open')$remaining=$cap-$todayCount;
@@ -2318,12 +2323,6 @@ function molavi_domain_autopilot_rule_admission(array $settings,array $tables,fl
                 $fail(($rollout['stage']??'')==='open'?'سقف روزانهٔ پذیرش پر شده است.':'سقف مرحله‌ای پذیرش زنده پر شده است.');
                 return false;
             }
-            // The per-day cap stays as an independent backstop, counted from
-            // the log itself, so a lost or stale rollout row can never admit
-            // past the cap.
-            $done=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
-                molavi_domain_autopilot_live_count_today($db,'admission',$dayStart));
-            if($done>=$cap) { $fail('سقف روزانهٔ پذیرش پر شده است.'); return false; }
             $already=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
                 (bool)molavi_domain_row($db,"SELECT 1 FROM autopilot_log WHERE gate='admission' AND product_id=?
                     AND action='live' AND result='admitted' AND created_at>=? LIMIT 1",[$id,$dayStart]));

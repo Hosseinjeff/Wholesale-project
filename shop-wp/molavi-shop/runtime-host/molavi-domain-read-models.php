@@ -39,11 +39,17 @@ function molavi_domain_operations(array $query, ?float $clock = null): array {
         // Failed jobs leave the actionable queue: they are returned separately
         // (with their reason) so the queue only shows work that can still move.
         $failedItems=[];
-        foreach(molavi_domain_rows($db,"SELECT id,kind,state,attempts,available,expires,error,created_at,$created AS cursor_created_at FROM jobs WHERE state='failed' ORDER BY cursor_created_at DESC LIMIT 100") as $row){
+        foreach(molavi_domain_rows($db,"SELECT id,kind,state,attempts,available,expires,error,created_at,result,$created AS cursor_created_at FROM jobs WHERE state='failed' ORDER BY cursor_created_at DESC LIMIT 100") as $row){
             $item=array_intersect_key($row,array_flip(['id','kind','state','attempts','available','error','created_at']));
             $item['lease_expired']=false;
             $item['age_seconds']=max(0,(int)($now-(float)($row['cursor_created_at']?:0)));
-            $item['next_action']='inspect_failure_and_reconcile';$failedItems[]=$item;}
+            $item['next_action']='inspect_failure_and_reconcile';
+            $result=json_decode((string)($row['result']??''),true);
+            if(is_array($result)){
+                $detail=array_intersect_key($result,array_flip(['failure_type','failure_file','failure_line']));
+                if($detail)$item['failure_detail']=$detail;
+            }
+            $failedItems[]=$item;}
         // Latest failed confirm-publish per product, so the product card can
         // say why its publication did not complete. Only products outside the
         // published-review catalog are listed: a product that went live
