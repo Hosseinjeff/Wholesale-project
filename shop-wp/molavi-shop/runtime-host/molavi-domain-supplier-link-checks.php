@@ -293,15 +293,16 @@ function molavi_domain_supplier_link_check_confirm_note(string $productId, strin
  * (channel preview, deleted post, or an unexpected layout).
  */
 function molavi_domain_supplier_link_check_text(string $html): ?string {
+    $html = preg_replace('~<br\b[^>]*>~i', "\n", $html) ?? $html;
     if (class_exists('DOMDocument')) {
         $doc = new DOMDocument();
         $prev = libxml_use_internal_errors(true);
-        try { $doc->loadHTML('<?xml encoding="utf-8" ?>'.$html); } catch (Throwable $e) { libxml_clear_errors(); libxml_use_internal_errors($prev); return null; }
+        try { $doc->loadHTML('<?xml encoding="utf-8" ?>'.$html, LIBXML_NONET); } catch (Throwable $e) { libxml_clear_errors(); libxml_use_internal_errors($prev); return null; }
         libxml_clear_errors(); libxml_use_internal_errors($prev);
         $xpath = new DOMXPath($doc);
         $nodes = $xpath->query("//div[contains(concat(' ', normalize-space(@class), ' '), ' tgme_widget_message_text ')]");
         if ($nodes !== false && $nodes->length > 0) {
-            $text = trim(html_entity_decode((string)$nodes->item(0)->textContent, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            $text = trim((string)$nodes->item(0)->textContent);
             return $text !== '' ? $text : null;
         }
         return null;
@@ -309,6 +310,21 @@ function molavi_domain_supplier_link_check_text(string $html): ?string {
     if (!preg_match('~<div[^>]*\btgme_widget_message_text\b[^>]*>(.*?)</div>~is', $html, $m)) return null;
     $text = trim(html_entity_decode(strip_tags($m[1]), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
     return $text !== '' ? $text : null;
+}
+
+/** Fall back to WordPress only when it can read the actual public post. */
+function molavi_domain_supplier_link_check_direct_text(string $url): ?string {
+    if (!function_exists('molavi_domain_http') || (molavi_domain_supplier_link_check_url($url)['kind'] ?? '') !== 'telegram') return null;
+    try {
+        $response = molavi_domain_http('GET', $url.'?embed=1', [
+            'timeout'=>8, 'redirection'=>0, 'limit_response_size'=>300001,
+        ]);
+        if ((int)wp_remote_retrieve_response_code($response) !== 200) return null;
+        $body = (string)wp_remote_retrieve_body($response);
+        return strlen($body) <= 300000 ? molavi_domain_supplier_link_check_text($body) : null;
+    } catch (Throwable $e) {
+        return null;
+    }
 }
 
 /** Fetch a t.me post page. $fetch is an injected fn(string $url): ['status'=>int,'body'=>string] (harness seam). */
@@ -322,15 +338,14 @@ function molavi_domain_supplier_link_check_fetch_tme(string $url, ?callable $fet
         $status = (int)($response['status'] ?? 0);
         $body = (string)($response['body'] ?? '');
     } else {
-        // Default path: the staging host cannot reach t.me at all, so the
-        // fetch runs on Railway (POST /pipeline/telegram-fetch), which
-        // appends ?embed=1 itself for post URLs — the CLEAN url goes over,
-        // no suffix. Railway answers with the extracted message text.
-        // The detailed call splits a dead fetch service (transport) from
-        // a per-link result: transport_unavailable must pause the whole
-        // recheck loop, never land as a per-link fetch_failed.
+        // The configured bridge adds ?embed=1 and returns visible text.
+        // Preserve transport backoff when neither path can read the post.
         $fetched = molavi_domain_telegram_fetch_detailed($url);
-        if (!($fetched['ok'] ?? false)) return ['code'=>'transport_unavailable', 'transport'=>true, 'detail'=>(string)($fetched['code'] ?? 'unknown')];
+        if (!($fetched['ok'] ?? false)) {
+            $directText = molavi_domain_supplier_link_check_direct_text($url);
+            if ($directText !== null) return ['text'=>$directText, 'route'=>'tme'];
+            return ['code'=>'transport_unavailable', 'transport'=>true, 'detail'=>(string)($fetched['code'] ?? 'unknown')];
+        }
         $status = (int)$fetched['status'];
         if ($status === 429 || $status === 403) return ['code'=>'fetch_blocked', 'status'=>$status];
         if ($status === 404) return ['code'=>'post_maybe_gone', 'status'=>$status];
@@ -980,7 +995,7 @@ function molavi_domain_supplier_link_check_api(string $method, array $query, ?ar
             || !is_string($ref) || $ref === '' || !is_string($verifiedAt) || $verifiedAt === '') molavi_domain_fail('invalid_body', 400);
         return molavi_domain_supplier_link_check_confirm($product, $ref, $verifiedAt, $actor, time());
     }
-    if ($action === 'auto_verify') {
+    if ($action === 'auto_verify' && function_exists('molavi_domain_auto_verify_tick')) {
         // Owner-approved auto-verify batch (molavi-domain-supplier-auto-verify.php).
         // dry_run=true computes and reports the eligible list + count WITHOUT
         // writing anything; dry_run=false (or omitted) writes, capped at 5/tick.
@@ -989,7 +1004,7 @@ function molavi_domain_supplier_link_check_api(string $method, array $query, ?ar
         if (array_key_exists('dry_run', $body) && !is_bool($body['dry_run'])) molavi_domain_fail('invalid_body', 400);
         return molavi_domain_auto_verify_tick(time(), null, (bool)($body['dry_run'] ?? false));
     }
-    if ($action === 'regular_price_sync') {
+    if ($action === 'regular_price_sync' && function_exists('molavi_domain_regular_price_sync_tick')) {
         // Owner-approved regular-price catalogue/sheet sync batch
         // (molavi-domain-regular-price-sync.php). dry_run=true computes and
         // reports every decision WITHOUT writing anything; dry_run=false (or

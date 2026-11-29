@@ -51,6 +51,10 @@ function is_wp_error($t) { return is_array($t) && !empty($t['__wp_error']); }
 function wp_safe_remote_post($url, $args) { return $GLOBALS['railway_response']; }
 function wp_remote_retrieve_response_code($r) { return (int)($r['code'] ?? 0); }
 function wp_remote_retrieve_body($r) { return (string)($r['body'] ?? ''); }
+function molavi_domain_http($method, $url, $args) {
+    $GLOBALS['direct_request'] = [$method, $url, $args];
+    return $GLOBALS['direct_response'] ?? ['code'=>503, 'body'=>''];
+}
 function molavi_domain_sheets($names, $fresh = false) { return $GLOBALS['sheets']; }
 foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-reference-parser', 'domain-reference-store',
     'domain-reference-matching', 'domain-reference-scheduler', 'domain-sheet-conflicts', 'domain-products', 'domain-publisher',
@@ -267,6 +271,15 @@ cmp_check($d['status'], 200, 'detailed fetch: served status passes through');
 cmp_check(molavi_domain_telegram_fetch('https://t.me/supplier/101'), ['status'=>200, 'text'=>'hello'], 'wrapper fetch: served shape preserved');
 $GLOBALS['railway_response'] = ['code'=>500, 'body'=>'err'];
 cmp_null(molavi_domain_telegram_fetch('https://t.me/supplier/101'), 'wrapper fetch: non-200 still null (old contract)');
+$GLOBALS['direct_response'] = ['code'=>200, 'body'=>'<div class="tgme_widget_message_text">چای &amp; قند<br>۱۲۰٬۰۰۰</div>'];
+cmp_check(molavi_domain_supplier_link_check_fetch_tme('https://t.me/supplier/101'),
+    ['text'=>"چای & قند\n۱۲۰٬۰۰۰", 'route'=>'tme'], 'WordPress recovers a real public post when the bridge is unavailable');
+cmp_check($GLOBALS['direct_request'], ['GET', 'https://t.me/supplier/101?embed=1',
+    ['timeout'=>8,'redirection'=>0,'limit_response_size'=>300001]], 'direct read is bounded to the public Telegram embed');
+$GLOBALS['direct_response'] = ['code'=>200, 'body'=>'<html>Temporary gateway response</html>'];
+cmp_true(molavi_domain_supplier_link_check_fetch_tme('https://t.me/supplier/101')['transport'],
+    'an HTML holding page preserves the transport pause');
+unset($GLOBALS['direct_response']);
 
 // --- Setup link rows (all due except where noted). ---
 $duePast = $now - 3600;

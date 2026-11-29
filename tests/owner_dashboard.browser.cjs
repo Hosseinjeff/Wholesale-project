@@ -310,10 +310,26 @@ const fixtures={
   assert.equal(await group.locator('li').count(),24);
   await group.getByRole('button',{name:'موارد بیشتر'}).click();
   assert.equal(await group.locator('li').count(),26);
+  await page.setViewportSize({width:320,height:760});
+  const report=page.locator('.md-workflow-report');
+  assert.equal(await report.evaluate(node=>node.scrollWidth<=node.clientWidth),true,'report stays inside the mobile viewport');
   await group.getByRole('button',{name:'کالای آزمایشی 26',exact:true}).click();
-  await page.locator('.md-product-card').filter({hasText:'کالای آزمایشی 26'}).waitFor();
+  const card=page.locator('.md-product-card').filter({hasText:'کالای آزمایشی 26'});
+  await card.waitFor();
   assert.equal(new URL(page.url()).searchParams.get('product_id'),'admitted-26');
   assert.equal(new URL(page.url()).searchParams.has('risk'),false);
+  for (const width of [320,390,820,1365]) {
+   await page.setViewportSize({width,height:844});
+   const spacing=await card.evaluate(node=>{
+    const area=node.getBoundingClientRect();
+    const children=[...node.children].filter(child=>child.getClientRects().length>0)
+     .map(child=>child.getBoundingClientRect());
+    const contains=children.every(child=>child.left>area.left&&child.right<area.right);
+    const gaps=children.every((child,index)=>index===0||child.top-children[index-1].bottom>=7);
+    return {contains,gaps,overflows:document.documentElement.scrollWidth>innerWidth};
+   });
+   assert.deepEqual(spacing,{contains:true,gaps:true,overflows:false},`card sections align and space cleanly at ${width}px`);
+  }
   assert.deepEqual(errors,[]);
   assert.deepEqual(writes,[]);
   console.log('PASS workflow report counts, paginated drill-down, and read-only product navigation');

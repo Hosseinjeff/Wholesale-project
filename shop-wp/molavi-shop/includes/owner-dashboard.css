@@ -2,6 +2,7 @@
 #molavi-owner-workflow.molavi-dashboard {
     --md-ink:#24342f; --md-muted:#6c7771; --md-line:#e1e6e0; --md-paper:#fff;
     --md-bg:#f6f7f3; --md-green:#265d48; --md-soft:#edf4ee; --md-amber:#976014;
+    --md-card-inset:20px; --md-card-gap:12px; --md-section-gap:18px; --md-control-gap:8px;
     direction:rtl; color:var(--md-ink); font:14px/1.7 Tahoma,Arial,sans-serif; max-width:1240px;
     margin:16px auto 40px; background:var(--md-bg); border:1px solid var(--md-line); border-radius:16px;
     box-shadow:0 5px 25px rgb(35 52 44 / 4%); overflow:clip;
@@ -44,7 +45,21 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-pricing-fields fieldset {min-width:0;margin:0;padding:12px;border:1px solid var(--md-line);border-radius:8px;background:var(--md-paper);}
 #molavi-owner-workflow .md-pricing-fields legend {font-weight:700;padding-inline:5px;}
 #molavi-owner-workflow .md-pricing-fields label {display:grid;gap:4px;margin-bottom:9px;}
-#molavi-owner-workflow .md-system-activity {margin:12px 0;padding:12px 15px;background:var(--md-paper);border:1px solid var(--md-line);border-radius:9px;}
+#molavi-owner-workflow .md-system-view {display:grid;gap:var(--md-section-gap);min-width:0;}
+#molavi-owner-workflow .md-system-view > .md-source-context {margin:0;}
+#molavi-owner-workflow :is(.md-system-activity,.md-workflow-report) {
+    display:grid;gap:var(--md-card-gap);min-width:0;padding:var(--md-card-inset);
+    background:var(--md-paper);border:1px solid var(--md-line);border-radius:9px;
+}
+#molavi-owner-workflow .md-workflow-report > p {color:var(--md-muted);overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-workflow-group {border-block-start:1px solid var(--md-line);min-width:0;}
+#molavi-owner-workflow .md-workflow-group > summary {padding-block:9px;cursor:pointer;font-weight:600;}
+#molavi-owner-workflow .md-workflow-group > ul {margin:0;padding:0;list-style:none;}
+#molavi-owner-workflow .md-workflow-group > ul > li {
+    display:flex;align-items:baseline;flex-wrap:wrap;gap:0 var(--md-control-gap);
+    margin:0;padding:5px 8px;border-block-start:1px solid var(--md-line);overflow-wrap:anywhere;
+}
+#molavi-owner-workflow .md-workflow-group :is(.md-link,span) {min-width:0;text-align:start;overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-system-activity small {color:var(--md-muted);}
 #molavi-owner-workflow .md-quota details {margin-top:8px;}
 #molavi-owner-workflow .md-quota-models {list-style:none;padding:0;margin:8px 0;}
@@ -56,7 +71,7 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-scopes {display:flex;gap:7px;flex-wrap:wrap;margin-bottom:20px;}
 #molavi-owner-workflow .md-scope {border:1px solid var(--md-line);border-radius:7px;background:white;padding:8px 14px;color:var(--md-muted);font:inherit;cursor:pointer;}
 #molavi-owner-workflow .md-scope[aria-pressed="true"] {background:var(--md-green);border-color:var(--md-green);color:white;}
-#molavi-owner-workflow .md-filters {display:grid;grid-template-columns:minmax(0,1fr) 190px 190px 190px auto;gap:10px;}
+#molavi-owner-workflow .md-filters {display:grid;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr)) auto;gap:10px;}
 #molavi-owner-workflow.molavi-dashboard :is(input:not([type="checkbox"]):not([type="radio"]),select,textarea) {
     font:inherit;color:var(--md-ink);border:1px solid #ccd5cd;border-radius:7px;min-width:0;max-width:100%;background:white;padding:8px 10px;min-height:39px;
 }
@@ -78,22 +93,30 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     #molavi-owner-workflow.molavi-dashboard input[type="checkbox"]:checked {background:Highlight;border-color:Highlight;forced-color-adjust:none;}
     #molavi-owner-workflow.molavi-dashboard input[type="checkbox"]:checked::before {border-color:HighlightText;}
 }
-#molavi-owner-workflow .md-card-action {margin-inline:21px;margin-bottom:8px;}
-#molavi-owner-workflow .md-product-list {display:grid;grid-template-columns:minmax(0,1fr);gap:13px;}
-#molavi-owner-workflow .md-product-card {background:var(--md-paper);border:1px solid var(--md-line);border-radius:11px;min-width:0;overflow:clip;}
+#molavi-owner-workflow .md-card-action {justify-self:start;max-width:100%;}
+#molavi-owner-workflow .md-product-list {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--md-section-gap);}
+#molavi-owner-workflow .md-product-card {
+    display:grid;align-content:start;gap:var(--md-card-gap);padding:var(--md-card-inset);
+    background:var(--md-paper);border:1px solid var(--md-line);border-radius:11px;min-width:0;
+}
+#molavi-owner-workflow .md-product-card > * {min-width:0;}
 #molavi-owner-workflow .md-product-card.md-selected {border-color:#94b5a0;}
-#molavi-owner-workflow .md-card-header {display:flex;align-items:center;gap:13px;padding:19px 21px 10px;}
-#molavi-owner-workflow .md-unlinked-header {flex-wrap:wrap;padding-block:12px;}
+#molavi-owner-workflow .md-card-header {display:flex;align-items:center;gap:var(--md-card-gap);min-width:0;}
+#molavi-owner-workflow .md-unlinked-header {flex-wrap:wrap;}
 #molavi-owner-workflow .md-product-mark {display:grid;place-items:center;flex:0 0 42px;height:42px;border-radius:10px;background:var(--md-soft);color:var(--md-green);font-size:20px;}
 #molavi-owner-workflow .md-product-identity {flex:1;min-width:0;}
 #molavi-owner-workflow .md-product-identity h2 {overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-product-identity p {color:var(--md-muted);font-size:12px;}
-#molavi-owner-workflow .md-badge {font-size:11px;white-space:nowrap;padding:3px 9px;background:#f0f2ef;border-radius:5px;color:var(--md-muted);}
+#molavi-owner-workflow .md-badge {font-size:11px;max-width:100%;overflow-wrap:anywhere;padding:3px 9px;background:#f0f2ef;border-radius:5px;color:var(--md-muted);}
 #molavi-owner-workflow .md-attention {color:#85530f;background:#fbf2df;}
 #molavi-owner-workflow .md-blocked {color:#934b3b;background:#f9ece7;}
 #molavi-owner-workflow .md-good {color:var(--md-green);background:var(--md-soft);}
-#molavi-owner-workflow .md-card-summary {display:flex;flex-wrap:wrap;gap:8px 24px;color:var(--md-muted);font-size:12px;padding:0 76px 15px 21px;}
-#molavi-owner-workflow .md-next-action {display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 21px;background:#fafbf8;border-block:1px solid #eef1eb;}
+#molavi-owner-workflow .md-next-action {
+    display:flex;align-items:center;flex-wrap:wrap;gap:var(--md-control-gap);
+    padding:var(--md-card-gap);background:#fafbf8;border:1px solid var(--md-line);border-radius:8px;
+}
+#molavi-owner-workflow .md-next-action > :first-child:not(button) {flex:1 1 220px;min-width:0;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-next-action :is(button,.md-link) {max-width:100%;overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-next-action strong {color:var(--md-green);font-size:13px;}
 #molavi-owner-workflow .md-next-action p {color:var(--md-muted);font-size:12px;margin-top:3px;}
 #molavi-owner-workflow.molavi-dashboard :is(.md-button,.button) {display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:7px 13px;border:1px solid #cad5cc;border-radius:6px;background:#fff;color:var(--md-green);font:inherit;font-size:12px;line-height:1.7;min-height:35px;height:auto;text-decoration:none;cursor:pointer;white-space:normal;}
@@ -101,17 +124,17 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow.molavi-dashboard button:disabled {cursor:wait;opacity:.55;}
 #molavi-owner-workflow .md-link {border:0;background:transparent;color:var(--md-green);padding:5px 0;font:inherit;font-size:12px;text-decoration:underline;cursor:pointer;}
 #molavi-owner-workflow .md-muted {color:var(--md-muted);}
-#molavi-owner-workflow .md-card-sections {padding:0 21px;}
-#molavi-owner-workflow .md-card-tabs {display:flex;flex-wrap:wrap;gap:5px 18px;}
-#molavi-owner-workflow .md-card-tab {font:inherit;font-size:12px;padding:12px 0;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--md-muted);cursor:pointer;}
+#molavi-owner-workflow .md-card-sections {border-block-start:1px solid var(--md-line);}
+#molavi-owner-workflow .md-card-tabs {display:flex;flex-wrap:wrap;gap:0 var(--md-card-gap);}
+#molavi-owner-workflow .md-card-tab {min-height:44px;font:inherit;font-size:12px;padding:8px 2px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--md-muted);cursor:pointer;}
 #molavi-owner-workflow .md-card-tab[data-attention="true"]::after {content:'';display:inline-block;margin-inline-start:5px;width:5px;height:5px;background:#bd873a;border-radius:50%;vertical-align:middle;}
 #molavi-owner-workflow .md-card-tab[aria-selected="true"] {color:var(--md-green);font-weight:700;border-bottom-color:var(--md-green);}
 #molavi-owner-workflow .md-card-panel {border-top:1px solid var(--md-line);}
-#molavi-owner-workflow .md-section-body {padding:18px 0;min-width:0;width:100%;}
-#molavi-owner-workflow .md-section-body > *+* {margin-top:12px!important;}
-#molavi-owner-workflow .md-identifiers {padding:0 21px 12px;color:var(--md-muted);font-size:11px;}
+#molavi-owner-workflow .md-section-body {display:grid;gap:var(--md-card-gap);padding-block-start:var(--md-card-gap);min-width:0;width:100%;}
+#molavi-owner-workflow.molavi-dashboard .md-section-body > * {margin-block:0;min-width:0;}
+#molavi-owner-workflow .md-identifiers {padding-block-start:var(--md-control-gap);border-block-start:1px solid var(--md-line);color:var(--md-muted);font-size:11px;}
 #molavi-owner-workflow .md-identifiers > summary {cursor:pointer;width:fit-content;}
-#molavi-owner-workflow .md-facts {display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0;}
+#molavi-owner-workflow .md-facts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:var(--md-card-gap);margin:var(--md-card-gap) 0 0;}
 #molavi-owner-workflow .md-facts dt {color:var(--md-muted);font-size:11px;}
 #molavi-owner-workflow .md-facts dd {margin:0;color:var(--md-ink);overflow-wrap:anywhere;font-size:12px;}
 #molavi-owner-workflow .md-feedback {margin:18px 28px 0!important;padding:10px 14px;background:#edf4ee;border-radius:6px;}
@@ -134,6 +157,11 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow.molavi-dashboard .notice {box-shadow:none;padding:10px 12px;margin:10px 0;background:#f7f8f5;border:0;border-inline-start:3px solid #a9bdae;}
 #molavi-owner-workflow.molavi-dashboard .notice-warning {background:#fff9ec;border-inline-start-color:#bd873a;}
 #molavi-owner-workflow.molavi-dashboard .notice-error {background:#fbefeb;border-inline-start-color:#ac6652;}
+#molavi-owner-workflow.molavi-dashboard .md-product-card > .notice {margin:0;border-radius:6px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-product-card > .molavi-autopilot-state {
+    display:grid;gap:var(--md-control-gap);margin:0;padding:var(--md-card-gap);
+}
+#molavi-owner-workflow .md-product-card > .molavi-autopilot-state > * {margin-block:0;min-width:0;}
 #molavi-owner-workflow.molavi-dashboard .molavi-review-card-header {border:0;padding:0;}
 #molavi-owner-workflow .md-reference-catalog {min-width:0;overflow-x:auto;}
 #molavi-owner-workflow .md-reference-catalog table {font-size:12px;}
@@ -142,7 +170,7 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .molavi-reextract-changes li ul,
 #molavi-owner-workflow .molavi-reextract-changes li small {display:block;margin:3px 0 0;color:var(--md-muted);}
 @media(max-width:782px){
-    #molavi-owner-workflow.molavi-dashboard {margin:10px 0;border-radius:9px;}
+    #molavi-owner-workflow.molavi-dashboard {--md-card-inset:12px;--md-card-gap:10px;--md-section-gap:14px;margin:10px 0;border-radius:9px;}
     #molavi-owner-workflow .md-header {padding:17px;}
     #molavi-owner-workflow .md-subtitle {display:none;}
     #molavi-owner-workflow .md-navigation {gap:20px;padding:0 17px;}
@@ -152,19 +180,16 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     #molavi-owner-workflow .md-activity-icon {width:44px;height:44px;}
     #molavi-owner-workflow .md-nav-item {font-size:12px;}
     #molavi-owner-workflow .md-main {padding:18px 12px;}
-    #molavi-owner-workflow .md-filters {grid-template-columns:1fr 1fr;}
+    #molavi-owner-workflow .md-filters {grid-template-columns:repeat(2,minmax(0,1fr));}
     #molavi-owner-workflow .md-filters input {grid-column:1/-1;}
     #molavi-owner-workflow .md-scope {font-size:11px;padding:7px 9px;}
-    #molavi-owner-workflow .md-card-header {padding:16px 13px 10px;gap:9px;flex-wrap:wrap;}
-    #molavi-owner-workflow .md-product-identity {flex-basis:calc(100% - 60px);}
-    #molavi-owner-workflow .md-badge {margin-inline-start:51px;}
-    #molavi-owner-workflow .md-card-summary {padding:0 13px 12px;}
-    #molavi-owner-workflow .md-next-action {padding:13px;gap:10px;}
-    #molavi-owner-workflow .md-next-action .md-button {flex-shrink:0;}
-    #molavi-owner-workflow .md-card-sections {padding:0 13px;}
-    #molavi-owner-workflow .md-card-tabs {gap:3px 14px;}
-    #molavi-owner-workflow .md-card-tab {padding:10px 0;font-size:11px;}
-    #molavi-owner-workflow .md-identifiers {padding-inline:13px;}
+    #molavi-owner-workflow .md-card-header:not(.md-unlinked-header) {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;}
+    #molavi-owner-workflow .md-card-header:not(.md-unlinked-header) > .md-badge {grid-column:-2 / -1;justify-self:start;}
+    #molavi-owner-workflow .md-card-header:has(> .md-select-product) {grid-template-columns:auto auto minmax(0,1fr);}
+    #molavi-owner-workflow .md-card-header > .md-select-product {align-self:center;}
+    #molavi-owner-workflow .md-next-action > :first-child:not(button) {flex-basis:100%;}
+    #molavi-owner-workflow .md-next-action .md-button {min-height:44px;}
+    #molavi-owner-workflow .md-card-tab {font-size:11px;}
     #molavi-owner-workflow .md-feedback,#molavi-owner-workflow .md-warning {margin-inline:12px!important;}
 }
 @media(prefers-reduced-motion:reduce){#molavi-owner-workflow * {scroll-behavior:auto!important;}}
