@@ -1374,7 +1374,7 @@
             const panel=el('div');view.append(panel);(hooks.renderSources||model.renderSources)(panel,context);return view;
         }
         function workflowReportView() {
-            const report=el('section',null,'md-source-context');
+            const report=el('section',null,'md-workflow-report');
             report.append(el('h2','گزارش دریافت تا پذیرش'));
             const linkChecks=model.data.supplier_link_checks;
             const checks=linkChecks?.counts;
@@ -1465,7 +1465,7 @@
             return report;
         }
         function systemView() {
-            const view=el('section');view.append(el('h1','وضعیت سیستم'));
+            const view=el('section',null,'md-system-view');view.append(el('h1','وضعیت سیستم'));
             view.append(workflowReportView());
             if (hooks.readActivity) view.appendChild(systemActivity);
             const operations=model.data.operations?.operations;
