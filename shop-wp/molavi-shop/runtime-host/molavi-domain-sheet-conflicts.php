@@ -137,7 +137,14 @@ function molavi_domain_sheet_conflicts_api(string $method,?array $body,string $a
         if(!$matching)molavi_domain_fail('source_changed');$latest=$matching[count($matching)-1];
         if((string)molavi_domain_py_value($latest['Offer ID']??null)!==$conflict['source_revision']){
             molavi_domain_refresh_conflict_product($conflict,$product,$headers,$matching);molavi_domain_fail('source_changed',409,['refreshed'=>true]);}
-        $derived=molavi_domain_product_reference_review(molavi_domain_product_from_offers($matching),$latest);
+        $replayClock=null;
+        // The saved reference review already has an observation time.
+        // Replaying that clock makes the comparison stable across retries.
+        if($field==='Reference Price Checked At'&&is_string($conflict['server'])&&strlen($conflict['server'])<=80){
+            $stamp=molavi_domain_timestamp($conflict['server']);
+            if($stamp!==null&&$stamp>0&&$stamp<=microtime(true))$replayClock=$conflict['server'];
+        }
+        $derived=molavi_domain_product_reference_review(molavi_domain_product_from_offers($matching),$latest,null,$replayClock);
         $server=array_combine($headers,molavi_domain_product_row($headers,$derived,molavi_domain_message_from_offer($latest)))[$field]??'';
         if($field==='Last Updated')$server=(string)molavi_domain_py_value($latest['Import Timestamp']??null);
         if(!$preserved&&!molavi_domain_cells_equal($field,$server,$conflict['server']))molavi_domain_fail('server_value_changed');
