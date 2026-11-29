@@ -5,7 +5,7 @@ define('ABSPATH', '/synthetic/');
 function add_action(...$args) {}
 function add_filter(...$args) {}
 
-foreach (['state-host', 'domain-core', 'domain-autopilot'] as $file) {
+foreach (['state-host', 'domain-core', 'domain-publisher', 'domain-autopilot'] as $file) {
     require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-' . $file . '.php';
 }
 
@@ -54,4 +54,15 @@ $emptyDigest = molavi_domain_reference_match_digest_since($db, null);
 if ($emptyDigest['entries'] !== []) {
     throw new RuntimeException('an installation without match tables should have an empty digest');
 }
-echo "PASS live admission caps, re-holds, UTC rollover, and empty match digest\n";
+$product=['Latest Offer ID'=>'accepted','Sale Price'=>68750,'Previous Sale Price'=>1650000,'Original Message'=>'selected',
+    'Package Count'=>24,'Currency'=>'IRT'];
+$offer=['Offer ID'=>'accepted','Sale Price'=>68750,'Package Price'=>1650000,'Original Message'=>'selected',
+    'Package Count'=>24,'Price Type'=>'unit','Currency'=>'IRT'];
+if(!molavi_domain_autopilot_carton_equivalent($product,$offer)
+    ||molavi_domain_autopilot_carton_equivalent($product,array_replace($offer,['Offer ID'=>'other']))
+    ||molavi_domain_autopilot_carton_equivalent($product,array_replace($offer,['Package Count'=>'24.1']))
+    ||molavi_domain_autopilot_carton_equivalent($product,array_replace($offer,['Package Price'=>1649999]))
+    ||molavi_domain_autopilot_carton_equivalent($product,array_replace($offer,['Currency'=>'IRR']))) {
+    throw new RuntimeException('carton equivalence must preserve the accepted offer, unit basis, count and currency');
+}
+echo "PASS live admission caps, re-holds, UTC rollover, empty match digest, and carton price basis\n";
