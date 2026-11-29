@@ -63,6 +63,27 @@ function molavi_runtime_staging_http_exception($pre,array $args,string $url) {
         &&strtoupper((string)($args['method']??''))==='POST')return false;
     return $pre;
 }
+/** Close only maintenance receipts superseded by a verified native reference refresh. */
+function molavi_runtime_reconcile_reference_maintenance(int $now): int {
+    if(!function_exists('molavi_domain_read'))return 0;
+    $receipt=molavi_domain_read('reference',static fn(SQLite3 $db)=>molavi_domain_row($db,
+        "SELECT s.snapshot_id,s.last_attempt_at FROM reference_refresh_state s
+         JOIN reference_active a ON a.snapshot_id=s.snapshot_id
+         JOIN reference_projection_state p ON p.snapshot_id=s.snapshot_id
+         JOIN reference_reconciliation_state r ON r.snapshot_id=s.snapshot_id
+         WHERE s.singleton=1 AND s.state IN ('updated','unchanged') AND s.error_code IS NULL"));
+    $checkedAt=molavi_domain_timestamp($receipt['last_attempt_at']??null);
+    if($checkedAt===null||$checkedAt>$now+60||empty($receipt['snapshot_id']))return 0;
+    $result=molavi_domain_tx('pipeline',static fn(SQLite3 $db)=>molavi_domain_sql($db,
+        "UPDATE jobs SET state='done',updated_at=?,lease=NULL,expires=NULL,error=NULL,
+         result=json_object('ok',json('true'),'superseded_by_native_reference_refresh',json('true'),
+            'snapshot_id',?,'previous_error',error,'reconciled_at',?)
+         WHERE kind='maintenance' AND state='failed' AND created_at<?
+         AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.task') END='reference_refresh'",
+        [$now,$receipt['snapshot_id'],$now,$checkedAt]));
+    return $result['changes'];
+}
+
 function molavi_runtime_tick():void {
     $state=molavi_runtime_state();$now=time();$state['last_tick']=$now;
     molavi_runtime_save_state($state);
@@ -120,8 +141,10 @@ function molavi_runtime_tick():void {
                     $reconciled=$completed['product_reconciliation_state']??'complete';
                     $ok=!in_array($refresh['state']??null,['failed','running'],true)&&$reconciled==='complete';
                     $wait=$reconciled==='complete'?(int)($refresh['next_check_seconds']??86400):60;$state['reference_at']=$now+max(60,$wait);
+                    $superseded=$ok?molavi_runtime_reconcile_reference_maintenance(time()):0;
                     update_option('molavi_native_reference_receipt_v1',['at'=>$now,'ok'=>$ok,'state'=>$refresh['state']??'unknown',
                         'reconciliation_state'=>$reconciled,'product_reference_updates'=>$completed['product_reference_updates']??null,
+                        'legacy_maintenance_reconciled'=>$superseded,
                         'error'=>$refresh['error_code']??''],false);
                 }catch(Throwable $e){$state['reference_at']=$now+60;
                     update_option('molavi_native_reference_receipt_v1',['at'=>$now,'ok'=>false,'state'=>'retry','error'=>'reference_refresh_incomplete'],false);}
