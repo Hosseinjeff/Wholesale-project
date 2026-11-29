@@ -1048,6 +1048,7 @@
                 // the price path is the scoped fix.
                 const needsPriceRegistration = model.needsPriceRegistration ? model.needsPriceRegistration(product) : null;
                 if (needsPriceRegistration) nextLine.append(button('ثبت قیمت از پیام',()=>activate('source_integrity'),'md-button md-primary'));
+                if (reviewSupplierChange) nextLine.append(button('بررسی قیمت تازه',()=>activate('supplier_prices'),'md-button'));
                 if (keys.length) nextLine.append(button('بازگرداندن همین بررسی',async event=>{
                     const control=event.currentTarget;control.disabled=true;state.active=product.key;
                     try {await hooks.restore(keys);} catch (error) {loading(false,error.message,'error');control.disabled=false;}
@@ -1274,7 +1275,8 @@
                             panel.append(recoveryAction(product,'بازبینی قیمت از پیام تأمین‌کننده'));
                         if (key==='supplier_prices'&&!product.supplierPrices.length&&!record.latest_offer_id)
                             panel.append(button('یافتن پیام تأمین‌کننده',()=>navigate('sources',product),'md-button md-primary'));
-                        panel.append(button('کنارگذاشتن این کار',()=>dismissTask(model.dismissalTask(product,key)),'md-link md-muted'));
+                        if (preferred!=='deferred')
+                            panel.append(button('کنارگذاشتن این کار',()=>dismissTask(model.dismissalTask(product,key)),'md-link md-muted'));
                     }
                     // G3: a hold-routed product keeps its status tab (added to
                     // the tab bar above), but the tab is not the preferred

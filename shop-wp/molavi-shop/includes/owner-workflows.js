@@ -1289,9 +1289,10 @@
     }
 
     function workbenchCanReviewSupplierChange(product) {
-        return workbenchActionKey(product) === 'market_prices'
-            && !workbenchIsDismissed(product, 'supplier_prices')
-            && Boolean(workbenchHasChangedLinkCheck(product));
+        if (!workbenchHasChangedLinkCheck(product)) return false;
+        const dismissed = workbenchIsDismissed(product, 'supplier_prices');
+        if (workbenchPendingAction(product) === 'supplier_prices') return dismissed;
+        return workbenchActionKey(product) === 'market_prices' && !dismissed;
     }
 
     function workbenchRestoreKeys(product) {
