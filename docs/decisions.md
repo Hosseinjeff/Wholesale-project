@@ -680,6 +680,10 @@ Do not record suggested options, silence, or previously inferred preferences as 
   link carries forward to a new reference snapshot only when the linked role price
   changes by no more than the user's confirmed **5%**. A larger change, missing link,
   or unavailable comparison price sets the product to review and shows its source post.
+- For persisted catalog matches, an installation can explicitly opt into adopting
+  larger changes with `MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN` in its protected
+  WordPress config. The default is owner review. Source identity conflicts and
+  anomalous prices still require review.
 - The server keeps append-only product status snapshots after completed extraction,
   AI/reference review decisions, and reference activation; it also checkpoints at most
   once per day when the owner opens the status history. Each snapshot stores product

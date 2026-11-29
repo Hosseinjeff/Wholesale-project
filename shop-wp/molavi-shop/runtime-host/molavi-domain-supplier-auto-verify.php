@@ -595,6 +595,10 @@ function molavi_domain_auto_verify_tick(int $now, ?string $isoNow = null, bool $
     $cap = max(0, $cap);
     $queue = molavi_domain_read('pipeline', static fn(SQLite3 $db) => molavi_domain_rows($db,
         "SELECT * FROM supplier_link_checks WHERE outcome='unchanged' AND confirmed_at IS NULL ORDER BY checked_at ASC, product_id"));
+    if (!$queue) {
+        return ['ok'=>true, 'dry_run'=>$dryRun, 'scanned'=>0, 'eligible_count'=>0, 'eligible'=>[],
+            'verified'=>[], 'verified_count'=>0, 'cap'=>$cap, 'skipped'=>[]];
+    }
     $records = molavi_domain_records(molavi_domain_sheets(['Products'], true)['Products'] ?? []);
     $byId = [];
     foreach ($records as $record) {

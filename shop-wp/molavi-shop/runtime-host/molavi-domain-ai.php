@@ -31,9 +31,10 @@ if (!class_exists('MolaviExtractQuotaDeferred')) {
 
 /**
  * The staging safety MU-plugin blocks all outbound HTTP except to the site
- * itself. This filter allows only this client's POST to one Railway route,
- * mirroring the owner proxy's exception: it is added at call time (so it
- * runs after the safety filter) and removed right after the request.
+ * itself. This filter allows only this client's POST to the configured
+ * bridge host (MOLAVI_REFERENCE_SERVER_URL), mirroring the owner proxy's
+ * exception: it is added at call time (so it runs after the safety filter)
+ * and removed right after the request.
  */
 function molavi_domain_railway_http_exception(string $path): callable {
     return static function($pre, $parsedArgs, $requestUrl) use ($path) {
@@ -41,11 +42,12 @@ function molavi_domain_railway_http_exception(string $path): callable {
             return $pre;
         $homeHost = strtolower((string) wp_parse_url(home_url('/'), PHP_URL_HOST));
         $requestHost = strtolower((string) wp_parse_url((string) $requestUrl, PHP_URL_HOST));
+        $bridgeHost = strtolower((string) wp_parse_url(defined('MOLAVI_REFERENCE_SERVER_URL') ? (string) MOLAVI_REFERENCE_SERVER_URL : '', PHP_URL_HOST));
         $requestPath = (string) wp_parse_url((string) $requestUrl, PHP_URL_PATH);
         $requestScheme = strtolower((string) wp_parse_url((string) $requestUrl, PHP_URL_SCHEME));
         $requestMethod = strtoupper((string) ($parsedArgs['method'] ?? ''));
         if ($homeHost === 'staging.molavisale.ir'
-            && $requestHost === 'wholesale-project-staging-staging.up.railway.app'
+            && $bridgeHost !== '' && $requestHost === $bridgeHost
             && $requestScheme === 'https'
             && $requestMethod === 'POST'
             && $requestPath === $path)

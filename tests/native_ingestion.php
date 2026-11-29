@@ -42,7 +42,13 @@ class WP_REST_Response { public $data; public $status; function __construct($dat
 require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-state-host.php';
 require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-core.php';
 require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-schemas.php';
+require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-jobs.php';
 require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-ingestion.php';
+(new SQLite3(molavi_state_path('pipeline')))->close();
+register_shutdown_function(static function (): void {
+    foreach (glob(MOLAVI_STATE_ROOT . '/*') as $file) unlink($file);
+    rmdir(MOLAVI_STATE_ROOT);
+});
 $count = 0;
 function ing_check($ok, $label) { global $count; if (!$ok) throw new RuntimeException($label); $count++; }
 
@@ -73,10 +79,12 @@ ing_check($fdata['chat_type'] === 'private', 'forward stamp keeps private chat')
 
 $bale = ['message_id' => 55, 'date' => 1760799000, 'from' => ['username' => 'owner'],
     'chat' => ['id' => 3131, 'type' => 'private'], 'text' => 'سلام',
-    'forward_from_chat' => ['title' => 'Shop', 'username' => 'shop1']];
+    'forward_from_chat' => ['title' => 'Shop', 'username' => 'shop1'], 'forward_from_message_id' => 73];
 [$bdata, $bsource] = molavi_domain_ingest_payload($bale, 'bale');
 ing_check($bsource === 'forward', 'bale forward source');
-ing_check($bdata['url'] === 'https://bale.ai/shop1/55', 'bale forward url');
+ing_check($bdata['url'] === 'https://bale.ai/shop1/73', 'bale forward uses the supplier post ID');
+unset($bale['forward_from_message_id']);
+ing_check(molavi_domain_ingest_payload($bale, 'bale')[0]['url'] === '', 'bale forward without an original ID has no source URL');
 ing_check($bdata['source_timestamp_basis'] === 'forward_receipt', 'bale forward basis');
 
 $group = ['message_id' => 9, 'text' => 'hi', 'chat' => ['id' => -5, 'type' => 'supergroup']];

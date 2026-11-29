@@ -2,6 +2,7 @@
 /** Q2 auto-adopt harness: catalog moves over 5% auto-adopt (owner decision
  * 2026-11-27), except flagged anomalies stay owner-held.
  * Run: php tests/native_reference_match_q2_auto_adopt.php
+ * Default policy: Q2_DEFAULT_POLICY=1 php tests/native_reference_match_q2_auto_adopt.php
  * Negative control: copy this file into an unmodified wave2 tree
  * (fix/persistent-matching-wave2 @ 878c0d1) and run
  * Q2_NEGATIVE=1 php tests/native_reference_match_q2_auto_adopt.php
@@ -32,6 +33,7 @@
  */
 declare(strict_types=1);
 define('ABSPATH', '/synthetic/');
+if (getenv('Q2_DEFAULT_POLICY') !== '1') define('MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN', true);
 define('MOLAVI_REFERENCE_OWNER_IDS', [7]);
 define('MOLAVI_STATE_ROOT', sys_get_temp_dir() . '/molavi-match-q2-' . bin2hex(random_bytes(6)));
 function add_action(...$args) {}
@@ -239,6 +241,19 @@ $eventsBefore = count(match_events());
 /* --- Direct reconcile --- */
 $clock = '2026-11-27T00:00:00.000000+00:00';
 $result = molavi_domain_reference_match_reconcile($newSnap, $oldSnap, $clock);
+if (getenv('Q2_DEFAULT_POLICY') === '1') {
+    $match = match_row('p_adopt');
+    check($result['auto_adopted'], 0, 'default: a clean >5% change is held');
+    check($match['status'], 'needs_review', 'default: match requires review');
+    check([$match['catalog_unit_price'], $match['catalog_consumer_price']], $pricesBefore['p_adopt'],
+        'default: existing catalog prices are preserved');
+    check(sheet_product('p_adopt')['Reference Approval State'], 'outside_margin',
+        'default: sheet routes the case to owner review');
+    foreach (glob(MOLAVI_STATE_ROOT . '/*') as $file) unlink($file);
+    rmdir(MOLAVI_STATE_ROOT);
+    echo "PASS reference changes above 5% require review by default\n";
+    exit;
+}
 check($result['checked'], 7, 'reconcile: seven matches examined');
 check($result['retained'], 1, 'reconcile: one within-margin retained');
 check($result['unchanged'], 1, 'reconcile: one unchanged');

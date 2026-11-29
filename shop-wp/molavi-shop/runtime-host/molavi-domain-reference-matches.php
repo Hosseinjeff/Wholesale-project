@@ -77,11 +77,8 @@ const MOLAVI_REFERENCE_MATCH_BASES = ['auto_exact', 'auto_price_agreed', 'auto_e
 const MOLAVI_REFERENCE_MATCH_STATUSES = ['active', 'needs_review', 'retired'];
 // The 5% rule shared with molavi_domain_reference_product_changes() and
 // MOLAVI_REFERENCE_BACKFILL_MARGIN: a reference price move at or under
-// this margin is ledger-only; above it the match is auto-adopted (Q2,
-// owner decision 2026-11-27) unless the new entry is anomalous, in which
-// case it is owner-held. Products WITHOUT a kept match still go through
-// molavi_domain_reference_product_changes(), which owner-holds any >5%
-// move — that path is out of Q2 scope.
+// this margin is ledger-only. Larger moves require review unless the site
+// explicitly enables automatic adoption for kept matches.
 const MOLAVI_REFERENCE_MATCH_MARGIN = 0.05;
 // Near-exact name bar for a code-change relink, the same bar as
 // MOLAVI_REFERENCE_BACKFILL_EXACT_NAME_SIMILARITY.
@@ -379,9 +376,8 @@ function molavi_domain_reference_match_maybe_record_exact(string $productId, arr
  *    writes are exactly what product_changes() writes for the same case.
  *    Event price_updated / within_margin. Recorded in the ledger, never
  *    silently overwritten, but no card alert and no digest line.
- *  - entry present, price moved > 5% (Q2 auto-adopt, owner decision
- *    2026-11-27 — the same rule as market prices, round-eight decision
- *    3): stays active and ADOPTS the new price — stored prices +
+ *  - entry present, price moved > 5% and auto-adoption is enabled:
+ *    stays active and adopts the new price — stored prices +
  *    snapshot_id + checked_at/verified_at updated, sheet Reference
  *    Approval State 'approved_auto_adopted' with the change percent.
  *    Event price_changed / outside_margin_auto_adopted with old/new +
@@ -390,7 +386,8 @@ function molavi_domain_reference_match_maybe_record_exact(string $productId, arr
  *    approved state, so the next sync tick writes the new catalogue
  *    price to the sheet Consumer Price (and WooCommerce) — reconcile
  *    itself writes no Consumer Price cell. No separate write step.
- *  - entry present, price moved > 5% BUT the new entry is anomalous:
+ *  - entry present, price moved > 5% and auto-adoption is disabled,
+ *    or the new entry is anomalous:
  *    the new price is missing (handled below as price_unavailable),
  *    the new sale price is at/above the new regular price, or the
  *    identity/signature drifted (handled above as identity_changed):
@@ -456,6 +453,8 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
     if ($newId === '') molavi_domain_fail('invalid_snapshot', 400);
     $nowIso = $clock ?? molavi_domain_now();
     $now = (int) (molavi_domain_timestamp($nowIso) ?? time());
+    $autoAdopt = defined('MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN')
+        && MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN === true;
     $summary = $active['change_summary'] ?? [];
     $changeIds = [];
     foreach ((array) ($summary['reconcile_reference_ids'] ?? []) as $code) if ((string) $code !== '') $changeIds[(string) $code] = true;
@@ -709,7 +708,7 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
             if ($product === null) $counts['sheet_skipped']++;
             continue;
         }
-        // Q2: a >5% move auto-adopts — UNLESS the new entry is anomalous.
+        // Distinguish an unusual price from a broken listing.
         // The new sale price (the role price) must sit below the new
         // regular price on the same basis; the parser stores that model
         // in the v2 columns [21]-[24] (supply/regular pack/unit) and its
@@ -724,13 +723,17 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
         }
         $saleNotBelowRegular = (count($newRow) === 26 && (string) ($newRow[25] ?? '') === 'sale_not_below_regular')
             || ($newRegular !== null && $newRole >= $newRegular);
-        if ($saleNotBelowRegular) {
+        if (!$autoAdopt || $saleNotBelowRegular) {
+            $code = $saleNotBelowRegular ? 'sale_not_below_regular' : 'outside_margin';
+            $reason = $saleNotBelowRegular
+                ? MOLAVI_REFERENCE_MATCH_SALE_NOT_BELOW_REGULAR_REASON
+                : 'قیمت مرجع بیش از ۵٪ تغییر کرده؛ اطلاعات پیام اصلی را بررسی و به‌روزرسانی کنید.';
             $outcomes[] = $needsReview('outside_margin',
                 $product === null ? null : ['Status' => 'needs_review', 'Reference Approval State' => 'outside_margin',
                     'Reference Price Change Percent' => round($absRatio * 100, 4, PHP_ROUND_HALF_EVEN),
                     'Reference Price Checked At' => $nowIso,
-                    'Reference Review Reason' => MOLAVI_REFERENCE_MATCH_SALE_NOT_BELOW_REGULAR_REASON],
-                ['kind' => 'price_changed', 'code' => 'sale_not_below_regular', 'old_reference_id' => $referenceId,
+                    'Reference Review Reason' => $reason],
+                ['kind' => 'price_changed', 'code' => $code, 'old_reference_id' => $referenceId,
                     'new_reference_id' => $referenceId, 'old_price' => $oldRolePrice, 'new_price' => $newRole, 'change_ratio' => $signedRatio]);
             $counts['needs_review']++; $counts['outside_margin']++;
             if ($product === null) $counts['sheet_skipped']++;

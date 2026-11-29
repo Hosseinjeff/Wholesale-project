@@ -86,7 +86,7 @@ class TelegramFetchRouteTests(unittest.TestCase):
         self.assertEqual(response.headers.get("Cache-Control"), "no-store")
         self.assertEqual(calls[0][0], POST_URL + "?embed=1")
         self.assertEqual(calls[0][1]["timeout"], 15)
-        self.assertTrue(calls[0][1]["allow_redirects"])
+        self.assertFalse(calls[0][1]["allow_redirects"])
 
     def test_post_without_message_div_returns_null_text(self):
         _, fake_get = self._fake_get(200, NO_MESSAGE_DIV_PAGE)

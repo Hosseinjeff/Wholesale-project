@@ -953,17 +953,15 @@ def _product(item, content, channel, source_titles=()):
         # The rescued amount surfaces as the sale-basis review below, so it
         # is not also flagged as an unverified consumer amount.
         rescued_unlabelled_amount = sale_raw
-    # Iteration 2 (a): an unlabeled consumer amount is evidence, not nothing.
-    # Zeroing it here must not drop it silently — that manufactured part of
-    # the 41 missing-regular-price cases. Keep it as an UNVERIFIED amount
-    # for the owner / re-extraction and force review below. It is never
-    # adopted as a price: consumer / actual_price stay None.
+    # A source amount copied from a labeled supplier price provides no
+    # additional evidence about the regular price.
+    unverified_amounts = (
+        unlabelled_consumer_amounts & source_amounts
+    ) - {rescued_unlabelled_amount, source_unit_price, source_package_price, source_sale_price}
     unverified_consumer = consumer if (
-        not consumer_is_labeled and consumer > 0
-        and consumer != rescued_unlabelled_amount) else 0
+        not consumer_is_labeled and consumer in unverified_amounts) else 0
     unverified_consumer_package = consumer_package if (
-        not consumer_package_is_labeled and consumer_package > 0
-        and consumer_package != rescued_unlabelled_amount) else 0
+        not consumer_package_is_labeled and consumer_package in unverified_amounts) else 0
     if not consumer_is_labeled:
         consumer = 0
     if not consumer_package_is_labeled:
