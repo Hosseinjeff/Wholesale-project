@@ -36,7 +36,7 @@
 declare(strict_types=1);
 define('ABSPATH', '/synthetic/');
 define('MOLAVI_STATE_ROOT', sys_get_temp_dir().'/molavi-link-recheck-'.bin2hex(random_bytes(6)));
-define('MOLAVI_REFERENCE_SERVER_URL', 'https://wholesale-project-staging-staging.up.railway.app');
+define('MOLAVI_REFERENCE_SERVER_URL', 'https://bridge.example');
 define('MOLAVI_REFERENCE_BRIDGE_TOKEN', str_repeat('t', 40));
 function add_action(...$args) {}
 function add_filter(...$args) {}
@@ -55,7 +55,7 @@ function molavi_domain_sheets($names, $fresh = false) { return $GLOBALS['sheets'
 foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-reference-parser', 'domain-reference-store',
     'domain-reference-matching', 'domain-reference-scheduler', 'domain-sheet-conflicts', 'domain-products', 'domain-publisher',
     'domain-jobs', 'domain-source-projection', 'domain-supplier-link-checks', 'domain-supplier-prices',
-    'domain-sale-offers', 'domain-supplier-auto-verify', 'domain-extraction', 'domain-ai'] as $file)
+    'domain-sale-offers', 'domain-extraction', 'domain-ai'] as $file)
     require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-'.$file.'.php';
 $root = molavi_state_root();
 register_shutdown_function(static function () use ($root) { foreach (glob($root.'/*') as $file) unlink($file); rmdir($root); });
