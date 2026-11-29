@@ -30,6 +30,7 @@ function molavi_state_open(string $store):SQLite3 {
     $db->enableExceptions(true);$db->busyTimeout(15000);
     $db->exec('CREATE TABLE IF NOT EXISTS molavi_state_commits (id TEXT PRIMARY KEY,digest TEXT NOT NULL,created_at INTEGER NOT NULL,receipt TEXT NOT NULL)');
     $db->exec('CREATE TABLE IF NOT EXISTS molavi_state_locks (name TEXT PRIMARY KEY,owner TEXT NOT NULL,expires INTEGER NOT NULL)');
+    $db->exec('CREATE TABLE IF NOT EXISTS molavi_state_native_locks (name TEXT PRIMARY KEY,owner TEXT NOT NULL)');
     $db->exec("CREATE TABLE IF NOT EXISTS molavi_state_executors (kind TEXT PRIMARY KEY,host TEXT NOT NULL CHECK(host IN ('railway','wordpress')),updated_at REAL NOT NULL)");
     chmod($path,0600);return $db;
 }
@@ -104,7 +105,8 @@ function molavi_state_transaction(array $body):array {
         throw $e;
     } finally {if($active)try{$db->exec('ROLLBACK');}catch(Throwable $ignored){}$db->close();}
 }
-function molavi_state_lease(array $body):array {
+/** A native caller sets $native only while holding the corresponding local file lock. */
+function molavi_state_lease(array $body,bool $native=false):array {
     $name=(string)($body['name']??'');$owner=(string)($body['owner']??'');$action=$body['action']??'';
     if(!in_array($name,['publication','activation','refresh'],true)||!preg_match('/^[a-f0-9]{32}$/',$owner)||!in_array($action,['acquire','release'],true))
         throw new InvalidArgumentException('Invalid lease');
@@ -113,11 +115,25 @@ function molavi_state_lease(array $body):array {
         $db->exec('BEGIN IMMEDIATE');
         if($action==='release'){
             $s=$db->prepare('DELETE FROM molavi_state_locks WHERE name=? AND owner=?');$s->bindValue(1,$name);$s->bindValue(2,$owner);$s->execute();
+            $s=$db->prepare('DELETE FROM molavi_state_native_locks WHERE name=? AND owner=?');$s->bindValue(1,$name);$s->bindValue(2,$owner);$s->execute();
             $db->exec('COMMIT');return ['ok'=>true,'released'=>true];
+        }
+        if($native){
+            $s=$db->prepare('DELETE FROM molavi_state_locks WHERE name=? AND EXISTS
+                (SELECT 1 FROM molavi_state_native_locks n WHERE n.name=molavi_state_locks.name AND n.owner=molavi_state_locks.owner)');
+            $s->bindValue(1,$name);$s->execute();
         }
         $s=$db->prepare('INSERT INTO molavi_state_locks VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET owner=excluded.owner,expires=excluded.expires WHERE molavi_state_locks.expires<? OR molavi_state_locks.owner=excluded.owner');
         foreach([$name,$owner,time()+1800,time()] as $i=>$value)$s->bindValue($i+1,$value,is_int($value)?SQLITE3_INTEGER:SQLITE3_TEXT);
-        $s->execute();$acquired=$db->changes()===1;$db->exec('COMMIT');return ['ok'=>true,'acquired'=>$acquired];
+        $s->execute();$acquired=$db->changes()===1;
+        if($acquired){
+            $s=$db->prepare($native?'INSERT OR REPLACE INTO molavi_state_native_locks VALUES (?,?)'
+                :'DELETE FROM molavi_state_native_locks WHERE name=?');
+            $s->bindValue(1,$name);
+            if($native)$s->bindValue(2,$owner);
+            $s->execute();
+        }
+        $db->exec('COMMIT');return ['ok'=>true,'acquired'=>$acquired];
     } finally {try{$db->exec('ROLLBACK');}catch(Throwable $ignored){}$db->close();}
 }
 function molavi_state_inventory(string $store):array {
