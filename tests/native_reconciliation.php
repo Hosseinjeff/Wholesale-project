@@ -15,7 +15,12 @@ function rest_do_request($request){$GLOBALS['store_calls'][]=$request->params;re
 function molavi_catalog_identity_snapshot(){return [['sku'=>'synthetic-sku','published'=>true,'purchasable'=>true]];}
 $GLOBALS['store_calls']=[];$GLOBALS['store_pages']=[1=>new SyntheticStoreResponse(200,[['sku'=>'synthetic-sku','is_purchasable'=>true,'is_in_stock'=>true]],2),2=>new SyntheticStoreResponse(200,[],2)];$catalog=molavi_domain_woo_catalog('2026-11-17T00:00:00+00:00');
 same_report($catalog['state'],'checked','in-process Store API succeeds');same_report(count($GLOBALS['store_calls']),2,'Store API pagination stays inside WordPress');same_report($catalog['products']['synthetic-sku']['purchasable'],true,'public visibility fact');same_report(count($catalog['identity_records']),1,'private durable identity read needs no legacy secret');
-$GLOBALS['store_pages']=[1=>new SyntheticStoreResponse(503,[])];same_report(molavi_domain_woo_catalog()['state'],'unavailable','controller failure stays partial');
+$GLOBALS['store_pages']=[1=>new SyntheticStoreResponse(503,[])];
+$catalog=molavi_domain_woo_catalog();
+same_report($catalog['state'],'unavailable','controller failure stays partial');
+same_report($catalog['store_api_status'],503,'reported controller status');
+same_report(molavi_domain_woo_state(['id'=>'synthetic-sku','status'=>'active'],$catalog),'purchasable','registered Woo product remains verifiable');
+same_report(molavi_domain_woo_state(['id'=>'unknown-sku','status'=>'active'],$catalog),'not_checked','missing identity remains unverified');
 $GLOBALS['store_pages']=[];for($page=1;$page<=10;$page++)$GLOBALS['store_pages'][$page]=new SyntheticStoreResponse(200,[],11);$GLOBALS['store_calls']=[];
 same_report(molavi_domain_woo_catalog()['state'],'truncated','catalog ceiling is explicit');same_report(count($GLOBALS['store_calls']),10,'catalog remains bounded to ten pages');
 foreach(glob($root.'/*') as $file)unlink($file);rmdir($root);
