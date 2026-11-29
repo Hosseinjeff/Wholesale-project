@@ -294,6 +294,28 @@ const fixtures={
   for(const file of ['reference-snapshots.js','owner-dashboard.js','owner-workflows.js'])await page.addScriptTag({content:fs.readFileSync(base+file,'utf8')});
   await page.waitForSelector('.md-product-card');
  }
+ if (process.env.MOLAVI_RECOVERED_PRICE_FORM_ONLY==='1') {
+  const product=fixtures['/pipeline/product-status-snapshots'].products[0];
+  product.sale_offer_blocker='regular_price';
+  const offer=fixtures['/pipeline/supplier-price-evidence'].offers[0];
+  offer.link_check={outcome:'changed',live_price:127000,checked_at:Math.round(Date.now()/1000)};
+  await mount('&product_id=1');
+  const card=page.locator('.md-product-card').filter({hasText:product.product_name});
+  const regular=card.getByRole('tab',{name:'قیمت عادی؛ نیازمند اقدام'});
+  await regular.waitFor();
+  await card.getByRole('tab',{name:'قیمت تأمین‌کننده؛ نیازمند اقدام'}).click();
+  await card.getByText('استفاده از قیمت تازهٔ لینک',{exact:true}).waitFor();
+  const form=card.locator('.molavi-price-register');
+  await form.getByRole('button',{name:'پذیرفتن قیمت تازه و تأیید',exact:true}).waitFor();
+  assert.equal(await form.locator('[name="sale_price"]').inputValue(),'127000');
+  assert.equal(await card.getByRole('button',{name:'منبع فعلی را دیدم؛ قیمت تأیید است'}).isDisabled(),true);
+  assert.equal(await regular.count(),1,'supplier acceptance leaves the regular-price action available');
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(writes,[]);
+  console.log('PASS changed supplier price remains actionable while regular price requires review');
+  await browser.close();
+  return;
+ }
  if (process.env.MOLAVI_WORKFLOW_REPORT_ONLY==='1') {
   const products=fixtures['/pipeline/product-status-snapshots'].products;
   for (let index=1;index<=26;index++) {
