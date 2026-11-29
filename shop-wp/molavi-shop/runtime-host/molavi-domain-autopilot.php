@@ -2378,7 +2378,17 @@ function molavi_domain_autopilot_rule_admission(array $settings,array $tables,fl
             } catch(MolaviWorkflowError $e) {
                 $reason=match($e->getMessage()){
                     'offer_changed'=>'پیشنهاد منبع تغییر کرده است.',
-                    'product_publication_prerequisite'=>'شرایط پذیرش برقرار نیست.',
+                    'product_publication_prerequisite'=>match($e->details['reason']??''){
+                        'projection_missing'=>'ردیف کالا در خروجی انتشار پیدا نشد.',
+                        'pending_offer'=>'پیشنهاد تازهٔ کالا در انتظار بررسی است.',
+                        'source_integrity'=>'مشکل یکپارچگی منبع داده.',
+                        'supplier_price'=>'قیمت تأمین‌کننده جاری نیست.',
+                        'regular_price'=>'قیمت عادی جاری نیست.',
+                        'no_spread','thin_spread'=>'اختلاف قیمت برای تخفیف کافی نیست.',
+                        'supplier_out_of_stock'=>'کالا ناموجود است.',
+                        default=>'کالا در خروجی انتشار متوقف است.',
+                    },
+                    'product_publication_no_image'=>'تصویر قابل استفاده برای انتشار پیدا نشد.',
                     'publication_held_for_review'=>'انتشار متوقف است.',
                     default=>'درخواست انتشار ناموفق بود.',
                 };
