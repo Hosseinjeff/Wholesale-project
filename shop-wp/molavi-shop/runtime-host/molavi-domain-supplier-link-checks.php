@@ -398,7 +398,7 @@ function molavi_domain_supplier_link_check_bot_forward(string $channel, string $
 }
 
 /** Read money only from the identified supplier item. Keep retail, unit and carton roles separate. */
-function molavi_domain_supplier_item_prices(string $text, string $productName, array &$sourceSpec): array {
+function molavi_domain_supplier_item_prices(string $text, string $productName, array &$sourceSpec, bool $regular=false): array {
     $sourceSpec = [];
     $titleKey=static fn(string $value): string => trim((string)preg_replace('/[^\pL\pN]+/u',' ',molavi_domain_extract_label_text($value)));
     $key=$titleKey($productName);
@@ -415,6 +415,9 @@ function molavi_domain_supplier_item_prices(string $text, string $productName, a
         $line=trim(molavi_domain_extract_label_text($line));
         if($line==='')continue;
         $labels=molavi_domain_extract_price_labels($line);
+        if (!$labels && preg_match('/^قیمت\s*[:：]\s*/u', $line, $label)) {
+            $labels = [['role'=>'stated', 'start'=>0, 'end'=>strlen($label[0])]];
+        }
         $prefix=$labels?substr($line,0,$labels[0]['start']):$line;
         $lineKey = $titleKey($prefix);
         $withoutCount = preg_replace('~\s+'.$count.'$~uD', '', $lineKey);
@@ -437,10 +440,11 @@ function molavi_domain_supplier_item_prices(string $text, string $productName, a
         }
         foreach($labels as $i=>$label) {
             $role=$label['role'];
-            if(!in_array($role,['unit','package','sale','stated'],true))continue;
+            if(!in_array($role,['unit','package','sale','stated'],true)&&!($regular&&$role==='consumer'))continue;
             $end=$labels[$i+1]['start']??strlen($line);
             $suffix=substr($line,$label['end'],$end-$label['end']);
             if(!preg_match($money,$suffix,$m))continue;
+            if ($role === 'stated' && empty($m['currency'])) continue;
             $raw=$m['amount'];
             $grouped=preg_match('~^\d{1,3}(?:[,٬٫./]\d{3})+$~uD',$raw);
             $value=(float)($grouped?preg_replace('/\D/','',$raw):str_replace('٫','.',$raw));
@@ -658,6 +662,7 @@ function molavi_domain_supplier_link_check_seed(int $now): int {
     $seeded = 0;
     molavi_domain_tx('pipeline', static function (SQLite3 $db) use ($records, $byId, $links, $now, &$seeded): void {
         molavi_domain_supplier_link_check_ensure_columns($db);
+        $watches=function_exists('molavi_domain_accepted_price_watches')?molavi_domain_accepted_price_watches($db):[];
         foreach ($records as $record) {
             $id = trim((string)($record['Product ID'] ?? ''));
             if ($id === '' || !isset($byId[$id])) continue;
@@ -670,6 +675,10 @@ function molavi_domain_supplier_link_check_seed(int $now): int {
             $existing = molavi_domain_supplier_link_check_row($db, $id);
             $stored = ['url'=>$url, 'message'=>(string)($record['Original Message'] ?? ''),
                 'sale_price'=>$record['Sale Price'] ?? null, 'name'=>(string)($record['Product Name'] ?? '')];
+            $watch=$watches[$id]??null;
+            if($watch&&$watch['state']==='watching'&&$watch['offer_id']===($record['Latest Offer ID']??'')
+                &&$watch['post_key']!==''&&$watch['post_key']===molavi_domain_accepted_price_post_key($url))
+                $stored['message']=$watch['baseline_text'];
             if ($existing && $existing['url'] === $url && $existing['offer_id'] === (string)($offer['offer_id'] ?? ($record['Latest Offer ID'] ?? ''))
                 && $existing['stored_message'] === $stored['message'] && $existing['source_revision'] === $revision && $existing['stored_sale_price'] === (string)($record['Sale Price'] ?? '')) continue;
             $row = [
@@ -724,9 +733,12 @@ function molavi_domain_supplier_link_check_run_one(int $now, ?callable $fetch = 
         // enforced through next_at (the claim pushes it to now+300),
         // not through the lease column. Filtering on lease IS NULL
         // would strand every abandoned check forever.
-        $due = molavi_domain_row($db, 'SELECT * FROM supplier_link_checks
-            WHERE next_at<=? AND (confirmed_at IS NULL OR confirmed_at<=?)
-            ORDER BY next_at,product_id LIMIT 1', [$now, $renewalDue]);
+        $watched=molavi_domain_row($db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='accepted_price_watches'");
+        $due = molavi_domain_row($db, 'SELECT c.* FROM supplier_link_checks c'
+            .($watched?' LEFT JOIN accepted_price_watches w ON w.product_id=c.product_id AND w.offer_id=c.offer_id':'').'
+            WHERE c.next_at<=? AND (c.confirmed_at IS NULL OR c.confirmed_at<=?'
+            .($watched?' OR w.product_id IS NOT NULL':'').')
+            ORDER BY c.next_at,c.product_id LIMIT 1', [$now, $renewalDue]);
         if ($due) molavi_domain_sql($db, 'UPDATE supplier_link_checks SET lease=?,next_at=? WHERE product_id=?',
             [$lease, $now + MOLAVI_LINK_CHECK_LEASE_SECONDS, $due['product_id']]);
         return $due;
@@ -763,7 +775,9 @@ function molavi_domain_supplier_link_check_execute(array $row, string $lease, in
         foreach (molavi_domain_records($tables['Products'] ?? []) as $record) {
             if (trim((string)($record['Product ID'] ?? '')) !== $row['product_id']) continue;
             $state = molavi_domain_freshness([$record], null, false)[0]['state'] ?? null;
-            if ($state === 'current' && $row['confirmed_at'] === null) {
+            $watch=function_exists('molavi_domain_accepted_price_watch')?molavi_domain_read('pipeline',
+                static fn(SQLite3 $db)=>molavi_domain_accepted_price_watch($db,$row['product_id'])):null;
+            if ($state === 'current' && $row['confirmed_at'] === null && !$watch) {
                 molavi_domain_tx('pipeline', static fn(SQLite3 $db) => molavi_domain_sql($db,
                     'UPDATE supplier_link_checks SET lease=NULL,next_at=? WHERE product_id=? AND lease=?',
                     [$now + MOLAVI_LINK_CHECK_SECONDS, $row['product_id'], $lease]));

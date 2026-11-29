@@ -94,6 +94,8 @@ function molavi_domain_regular_price_evidence(array $record,array $offer,?array 
         // above independently allows the owner's 5% tolerance.
         if ($directDeadline<=$now&&function_exists('molavi_domain_regular_price_sync_deadline'))
             $directDeadline=max($directDeadline,molavi_domain_regular_price_sync_deadline($record,$raw,$now));
+        if ($directDeadline<=$now&&function_exists('molavi_domain_accepted_price_deadline'))
+            $directDeadline=max($directDeadline,molavi_domain_accepted_price_deadline($record,$raw));
         // Identical-link renewal (FIX-1): a fresh 'identical' link check
         // proves the stored message — including its consumer price — is
         // unchanged, so the direct deadline renews to checked_at + 14 days.
