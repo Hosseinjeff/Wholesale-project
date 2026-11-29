@@ -110,6 +110,12 @@ function molavi_domain_supplier_link_check_reason_label(string $code): string {
 //     fetch problems: revisit weekly, no retry burn, no escalation.
 
 function molavi_link_check_defaults(): array {
+    $bridgeUrl = defined('MOLAVI_REFERENCE_SERVER_URL') ? MOLAVI_REFERENCE_SERVER_URL : '';
+    $bridgeHost = is_string($bridgeUrl) ? (string)parse_url($bridgeUrl, PHP_URL_HOST) : '';
+    // The staging VM watchdog restarts the bridge within a few minutes.
+    $hasStagingWatchdog = str_ends_with(strtolower($bridgeHost), '.ngrok-free.dev')
+        && function_exists('home_url')
+        && parse_url(home_url('/'), PHP_URL_HOST) === 'staging.molavisale.ir';
     return [
         'unchanged_recheck_days'=>7,
         'confirmed_renewal_days'=>13,
@@ -123,7 +129,7 @@ function molavi_link_check_defaults(): array {
         'source_pack_changed_base_seconds'=>86400, 'source_pack_changed_cap_seconds'=>604800, 'source_pack_changed_escalate_after'=>3,
         'post_not_found_base_seconds'=>86400, 'post_not_found_cap_seconds'=>604800, 'post_not_found_escalate_after'=>3,
         'channel_unavailable_base_seconds'=>86400, 'channel_unavailable_cap_seconds'=>604800, 'channel_unavailable_escalate_after'=>3,
-        'transport_backoff_base_seconds'=>21600, 'transport_backoff_cap_seconds'=>86400,
+        'transport_backoff_base_seconds'=>$hasStagingWatchdog ? 300 : 21600, 'transport_backoff_cap_seconds'=>86400,
     ];
 }
 

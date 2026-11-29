@@ -36,7 +36,8 @@
 declare(strict_types=1);
 define('ABSPATH', '/synthetic/');
 define('MOLAVI_STATE_ROOT', sys_get_temp_dir().'/molavi-link-recheck-'.bin2hex(random_bytes(6)));
-define('MOLAVI_REFERENCE_SERVER_URL', 'https://bridge.example');
+$watchdogBridge = getenv('MOLAVI_TEST_STAGING_WATCHDOG') === '1';
+define('MOLAVI_REFERENCE_SERVER_URL', $watchdogBridge ? 'https://bridge.ngrok-free.dev' : 'https://bridge.example');
 define('MOLAVI_REFERENCE_BRIDGE_TOKEN', str_repeat('t', 40));
 function add_action(...$args) {}
 function add_filter(...$args) {}
@@ -44,7 +45,7 @@ function remove_filter(...$args) {}
 function get_option($key, $fallback = false) { return $GLOBALS['options'][$key] ?? $fallback; }
 function update_option($key, $value, $autoload = false) { $GLOBALS['options'][$key] = $value; }
 function get_users($args = []) { return [1]; }
-function home_url($path = '/') { return 'https://staging.molavisale.ir'.$path; }
+function home_url($path = '/') { return ($GLOBALS['home_origin'] ?? 'https://staging.molavisale.ir').$path; }
 function wp_parse_url($url, $component = -1) { return parse_url($url, $component); }
 function wp_json_encode($value) { return json_encode($value); }
 function is_wp_error($t) { return is_array($t) && !empty($t['__wp_error']); }
@@ -235,7 +236,11 @@ cmp_check($s['fetch_failed_escalate_after'], 5, 'settings: fetch_failed escalate
 cmp_check($s['fetch_blocked_base_seconds'], 21600, 'settings: fetch_blocked base 6h default');
 cmp_check($s['fetch_blocked_escalate_after'], 4, 'settings: fetch_blocked escalates after 4');
 cmp_check($s['source_stock_changed_escalate_after'], 2, 'settings: stock escalates after 2');
-cmp_check($s['transport_backoff_base_seconds'], 21600, 'settings: transport backoff base 6h default');
+$transportBase = $watchdogBridge ? 300 : 21600;
+cmp_check($s['transport_backoff_base_seconds'], $transportBase, 'settings: transport backoff for the configured staging bridge');
+$GLOBALS['home_origin'] = 'https://molavisale.ir';
+cmp_check(molavi_link_check_defaults()['transport_backoff_base_seconds'], 21600, 'settings: production transport cadence is preserved');
+unset($GLOBALS['home_origin']);
 cmp_true((bool)preg_match('/^[0-9a-f]{12}$/D', molavi_link_check_settings_version($s)), 'settings: version is 12 hex chars');
 $GLOBALS['options']['molavi_link_check_settings_v1'] = ['unchanged_recheck_days'=>3, 'bogus_key'=>99, 'fetch_failed_escalate_after'=>0];
 $s2 = molavi_link_check_settings();
@@ -523,33 +528,33 @@ $GLOBALS['options']['molavi_link_check_seed_v3_at'] = $now + 30 * $D; // keep th
 set_next_at_all($now + 30 * $D);
 set_next_at('t1', $duePast);
 $calls = ['post'=>0, 'channel'=>0];
-$res = run_check('t1', $now, make_fetch(['code'=>'transport_unavailable', 'detail'=>'http_404'], 200, $calls));
+$res = run_check('t1', $now, make_fetch(['code'=>'transport_unavailable', 'detail'=>'http_503'], 200, $calls));
 cmp_check($res['transport_paused'] ?? false, true, 'transport: execute reports the pause');
 cmp_null($res['outcome'], 'transport: row outcome untouched by the outage');
-cmp_check($res['next_read_at'], $now + 6 * $H, 'transport: row parked for the 6h probe backoff');
+cmp_check($res['next_read_at'], $now + $transportBase, 'transport: row parked for the first probe backoff');
 cmp_check($res['retry_count'], 0, 'transport: no per-link retry burn');
 $tr = molavi_link_check_transport_state();
 cmp_true($tr['paused'], 'transport: pause option set');
 cmp_check($tr['failures'], 1, 'transport: first failure counted once');
-cmp_check($tr['next_retry_at'], $now + 6 * $H, 'transport: next probe in 6h');
+cmp_check($tr['next_retry_at'], $now + $transportBase, 'transport: next probe follows the configured cadence');
 // The tick claims nothing while paused.
 set_next_at('t1', $now + 60);
 $calls = ['post'=>0, 'channel'=>0];
-molavi_domain_supplier_link_check_tick($now + 60, make_fetch(['code'=>'transport_unavailable', 'detail'=>'http_404'], 200, $calls));
+molavi_domain_supplier_link_check_tick($now + 60, make_fetch(['code'=>'transport_unavailable', 'detail'=>'http_503'], 200, $calls));
 cmp_check($calls['post'], 0, 'transport: tick performs no fetch while paused');
 cmp_check(raw_row('t1')['next_at'], $now + 60, 'transport: tick leaves the paused row alone');
-// Second failure at the probe time lengthens the backoff to 12h.
-set_next_at('t1', $now + 6 * $H);
+// Second failure at the probe time doubles the backoff.
+set_next_at('t1', $now + $transportBase);
 $calls = ['post'=>0, 'channel'=>0];
-molavi_domain_supplier_link_check_tick($now + 6 * $H, make_fetch(['code'=>'transport_unavailable', 'detail'=>'http_404'], 200, $calls));
+molavi_domain_supplier_link_check_tick($now + $transportBase, make_fetch(['code'=>'transport_unavailable', 'detail'=>'http_503'], 200, $calls));
 $tr = molavi_link_check_transport_state();
 cmp_check($tr['failures'], 2, 'transport: second failure counted');
-cmp_check($tr['next_retry_at'], $now + 6 * $H + 12 * $H, 'transport: backoff lengthens to 12h');
-cmp_check(raw_row('t1')['next_at'], $now + 6 * $H + 12 * $H, 'transport: row parked for the 12h probe backoff');
+cmp_check($tr['next_retry_at'], $now + 3 * $transportBase, 'transport: backoff doubles');
+cmp_check(raw_row('t1')['next_at'], $now + 3 * $transportBase, 'transport: row parked for the second probe backoff');
 // A served fetch clears the pause and the check proceeds normally.
-set_next_at('t1', $now + 18 * $H);
+set_next_at('t1', $now + 3 * $transportBase);
 $calls = ['post'=>0, 'channel'=>0];
-molavi_domain_supplier_link_check_tick($now + 18 * $H, make_fetch(['status'=>200, 'body'=>post_body($MSG_STORED)], 200, $calls));
+molavi_domain_supplier_link_check_tick($now + 3 * $transportBase, make_fetch(['status'=>200, 'body'=>post_body($MSG_STORED)], 200, $calls));
 $tr = molavi_link_check_transport_state();
 cmp_false($tr['paused'], 'transport: served fetch clears the pause');
 cmp_check($tr['failures'], 0, 'transport: failures reset on recovery');
