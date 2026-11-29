@@ -136,9 +136,25 @@ function molavi_domain_woo_catalog(?string $clock=null): array {
     $found=[];$pages=1;
     try{
         for($page=1;$page<=$pages&&$page<=10;$page++){
-            $request=new WP_REST_Request('GET','/wc/store/v1/products');
+            $path='/wc/store/v1/products';
+            $request=new WP_REST_Request('GET',$path);
             $request->set_query_params(['per_page'=>100,'page'=>$page]);
             $response=rest_do_request($request);
+            if(!is_wp_error($response)&&$response->get_status()===404&&function_exists('rest_get_server')
+                &&class_exists(\Automattic\WooCommerce\StoreApi\StoreApi::class)){
+                $server=rest_get_server();
+                if(!isset($server->get_routes()[$path])){
+                    // Woo can skip Store API registration during owner AJAX.
+                    // Dispatch the public collection through WordPress after
+                    // registering just that controller for this request.
+                    $container=\Automattic\WooCommerce\StoreApi\StoreApi::container();
+                    $routes=$container->get(\Automattic\WooCommerce\StoreApi\RoutesController::class);
+                    $products=$routes->get(\Automattic\WooCommerce\StoreApi\Routes\V1\Products::IDENTIFIER);
+                    $products->set_namespace('wc/store/v1');
+                    register_rest_route('wc/store/v1',$products->get_path(),$products->get_args());
+                    $response=rest_do_request($request);
+                }
+            }
             if(is_wp_error($response))return $unavailable+['store_api_error'=>'wp_error'];
             if($response->get_status()!==200)return $unavailable+['store_api_status'=>$response->get_status()];
             $rows=$response->get_data();
