@@ -214,23 +214,27 @@ class FailFirstProductUpdate(FailProductUpdates):
 
 
 class SyncTests(unittest.TestCase):
+    def setUp(self):
+        extractor = patch("catalog.sync._extract_supplier_products", side_effect=extract_products)
+        extractor.start()
+        self.addCleanup(extractor.stop)
+
     def test_batch_writes_message_product_and_status(self):
         store = MemoryStore()
-        with patch("catalog.sync._extract_supplier_products", side_effect=extract_products):
-            result = finalize_batch(store, {
-                "batch_id": "batch-1",
-                "expected_count": 1,
-                "messages": [{
-                    "id": "m1",
-                    "channel": "telegram",
-                    "channel_username": "@bonakdarjavan",
-                    "author": "shop",
-                    "content": BONAKDAR,
-                    "timestamp": "2026-11-04T10:00:00Z",
-                    "source_created_at": "2026-10-01T10:00:00Z",
-                    "source_update_at": "2026-11-04T10:00:00Z",
-                }],
-            })
+        result = finalize_batch(store, {
+            "batch_id": "batch-1",
+            "expected_count": 1,
+            "messages": [{
+                "id": "m1",
+                "channel": "telegram",
+                "channel_username": "@bonakdarjavan",
+                "author": "shop",
+                "content": BONAKDAR,
+                "timestamp": "2026-11-04T10:00:00Z",
+                "source_created_at": "2026-10-01T10:00:00Z",
+                "source_update_at": "2026-11-04T10:00:00Z",
+            }],
+        })
         self.assertEqual(result["status"], "success")
         self.assertEqual(result["ack"], "ingestion_complete")
         self.assertEqual(result["processed_messages"], 1)
@@ -431,6 +435,8 @@ class SyncTests(unittest.TestCase):
             "Import Timestamp",
             "Last Updated",
             "Buyer Note",
+            "Weight",
+            "Packaging",
         ], [
             "کنسرو ماهی ۱۸۰ گرمی تاپ",
             "@bonakdarjavan",
@@ -440,6 +446,8 @@ class SyncTests(unittest.TestCase):
             "2020-01-01T00:00:00.000Z",
             "2020-06-01T00:00:00.000Z",
             "call supplier",
+            "180 گرم",
+            "تعداد در باکس: ۲۴ عددی",
         ]]
         finalize_batch(store, {"batch_id": "b1", "messages": [{
             "id": "m1",

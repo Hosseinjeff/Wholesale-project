@@ -200,25 +200,3 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-unreviewed {align-self:center;color:#9c1c1c;font-size:11px;font-weight:600;}
 #molavi-owner-workflow .md-filter-held {display:flex;align-items:center;gap:.3rem;white-space:nowrap;}
 @media(max-width:782px){#molavi-owner-workflow .md-page-heading{flex-wrap:wrap;gap:8px;}}
-/* Streamline funnel («مسیر انتشار», owner request 2026-11-26): the
-   pipeline overview — one block per publication step, left to right in
-   pipeline order, the most-choked step marked as the bottleneck. */
-#molavi-owner-workflow .md-streamline-summary {font-size:15px;margin-bottom:20px!important;}
-#molavi-owner-workflow .md-streamline-note {color:var(--md-muted);font-size:12px;margin-bottom:14px!important;}
-#molavi-owner-workflow .md-funnel {display:flex;align-items:stretch;gap:6px;direction:ltr;overflow-x:auto;padding-bottom:6px;}
-#molavi-owner-workflow .md-funnel-arrow {flex:0 0 auto;align-self:center;color:var(--md-muted);font-size:18px;}
-#molavi-owner-workflow .md-funnel-step {flex:1 1 0;min-width:150px;display:flex;flex-direction:column;gap:6px;padding:14px;background:var(--md-paper);border:1px solid var(--md-line);border-radius:11px;}
-#molavi-owner-workflow .md-funnel-step--empty {opacity:.55;}
-#molavi-owner-workflow .md-funnel-step--bottleneck {border:2px solid #bd873a;background:#fff9ec;}
-#molavi-owner-workflow .md-funnel-number {display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--md-soft);color:var(--md-green);font-size:12px;font-weight:700;}
-#molavi-owner-workflow .md-funnel-step--bottleneck .md-funnel-number {background:#bd873a;color:#fff;}
-#molavi-owner-workflow .md-funnel-count {font-size:28px;font-weight:700;line-height:1.2;color:var(--md-green);}
-#molavi-owner-workflow .md-funnel-bottleneck {align-self:flex-start;font-size:11px;font-weight:700;padding:2px 8px;border-radius:5px;background:#bd873a;color:#fff;}
-#molavi-owner-workflow .md-funnel-reasons {list-style:none;margin:0;padding:0;display:grid;gap:4px;}
-#molavi-owner-workflow .md-funnel-reasons .md-link {text-align:start;padding:0;}
-#molavi-owner-workflow .md-funnel-step .md-button {margin-top:auto;}
-@media(max-width:782px){
-    #molavi-owner-workflow .md-funnel {flex-direction:column;overflow-x:visible;}
-    #molavi-owner-workflow .md-funnel-arrow {transform:rotate(90deg);}
-    #molavi-owner-workflow .md-funnel-step {min-width:0;}
-}

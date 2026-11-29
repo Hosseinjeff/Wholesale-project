@@ -464,4 +464,18 @@
    the heading clear of the sticky workbench nav and the WP admin bar
    (together ~5rem) when the tab is opened on that anchor. */
 #molavi-owner-workflow .molavi-autopilot-view #molavi-autopilot-decisions { scroll-margin-top:6rem; }
+/* Autopilot on the product card (owner request 2026-11-26): the decisions
+   tab dissolves into the Products cards — the state block, the risk badge,
+   the one-line explanation, and the per-product decision history with its
+   actions, on the card's first view. */
+#molavi-owner-workflow .molavi-autopilot-state-heading { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
+#molavi-owner-workflow .molavi-autopilot-state-mode { color:#5a6871; font-size:.85rem; font-weight:400; }
+#molavi-owner-workflow .molavi-autopilot-state-reason { margin:.4rem 0 0; }
+#molavi-owner-workflow .molavi-autopilot-state-wait { margin:.4rem 0 0; }
+#molavi-owner-workflow .molavi-autopilot-state-release { margin:.6rem 0 0; }
+#molavi-owner-workflow .molavi-autopilot-history { margin:.6rem 0 0; }
+#molavi-owner-workflow .molavi-autopilot-history > summary { cursor:pointer; font-weight:600; }
+#molavi-owner-workflow .molavi-autopilot-log-row { margin:.9rem 0 0; padding-top:.6rem; border-top:1px solid #e1e5e9; }
+#molavi-owner-workflow .molavi-autopilot-log-row:first-of-type { border-top:0; padding-top:.1rem; }
+#molavi-owner-workflow .molavi-autopilot-log-row .button { margin:.3rem 0 0 .4rem; }
 #molavi-owner-workflow .molavi-risk-pending { color:#9c1c1c; }

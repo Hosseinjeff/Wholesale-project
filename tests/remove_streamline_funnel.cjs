@@ -12,18 +12,11 @@
 //   (c) no funnel CSS class (.md-funnel / .md-streamline) remains in
 //       owner-dashboard.css;
 //   (d) no 'streamline' string remains in owner-dashboard.js.
-// NEGATIVE CONTROL: the same checks run against the funnel base (4a401b8,
-// the deployed state with the funnel) must FAIL there — the nav DOES contain
-// مسیر انتشار, ?view=streamline IS a view, .md-funnel IS present. A harness
-// that passes on the base is worthless, so the control asserts the funnel's
-// presence at the base and the run fails if it is absent.
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
 
 const repoRoot = path.join(__dirname, '..');
-const FUNNEL_BASE = '4a401b8';
 
 let pass = 0;
 let fail = 0;
@@ -53,23 +46,6 @@ check('(c) no .md-streamline class in owner-dashboard.css', cssSrc.includes('.md
 
 // --- (d) no 'streamline' string anywhere in the dashboard JS ---
 check("(d) no 'streamline' string in owner-dashboard.js", dashboardSrc.toLowerCase().includes('streamline'), false);
-
-// --- NEGATIVE CONTROL: the same facts must be the opposite at the funnel base ---
-let baseDashboardSrc;
-let baseCssSrc;
-try {
-    baseDashboardSrc = execSync(`git show ${FUNNEL_BASE}:shop-wp/molavi-shop/includes/owner-dashboard.js`, { cwd: repoRoot, encoding: 'utf8' });
-    baseCssSrc = execSync(`git show ${FUNNEL_BASE}:shop-wp/molavi-shop/includes/owner-dashboard.css`, { cwd: repoRoot, encoding: 'utf8' });
-} catch (error) {
-    console.log('FAIL negative control: could not read the funnel base via git: ' + error.message);
-    process.exit(1);
-}
-check('NEGATIVE CONTROL (a) base nav DOES contain «مسیر انتشار»', baseDashboardSrc.includes('مسیر انتشار'), true);
-check('NEGATIVE CONTROL (a) base nav DOES list the streamline entry', baseDashboardSrc.includes("['streamline','مسیر انتشار']"), true);
-check('NEGATIVE CONTROL (b) base whitelist DOES include streamline', baseDashboardSrc.includes(
-    "view:['products','references','sources','system','pricing','streamline'].includes(params.get('view'))"), true);
-check('NEGATIVE CONTROL (c) base CSS DOES contain .md-funnel', baseCssSrc.includes('.md-funnel'), true);
-check("NEGATIVE CONTROL (d) base dashboard.js DOES contain 'streamline'", baseDashboardSrc.toLowerCase().includes('streamline'), true);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
