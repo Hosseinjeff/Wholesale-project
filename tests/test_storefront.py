@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import app
-from catalog.extract import minimum_purchase, pack_count
+from catalog.extract import extract_products, minimum_purchase, pack_count
 from catalog.media import share_album_images, stamp_inbound
 from catalog.orders import format_order_notice, upsert_shop_order
 from catalog.status import command_name, orders_status, products_status, reply_for_command, store_status
@@ -84,7 +84,8 @@ class AlbumImageTests(unittest.TestCase):
             "image_file_id": "AgACAgQAAxkBAAIB",
             "image_file_unique_id": "uniq",
         }
-        result = import_product_data(store, message)
+        with patch("catalog.sync._extract_supplier_products", side_effect=extract_products):
+            result = import_product_data(store, message)
         self.assertTrue(result["success"])
         products = store.read("Products")
         headers = products[0]
@@ -173,7 +174,7 @@ class CommandTests(unittest.TestCase):
         original_send = app.send_chat_text
         sheets = app.USE_SHEETS
         app.enqueue_message = lambda data: queued.append(data) or True
-        app.send_chat_text = lambda chat_id, text: sent.append((chat_id, text))
+        app.send_chat_text = lambda chat_id, text, **options: sent.append((chat_id, text))
         app.USE_SHEETS = False
         try:
             with patch.dict('os.environ', {
