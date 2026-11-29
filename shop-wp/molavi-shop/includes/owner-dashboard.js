@@ -945,6 +945,7 @@
             const record=product.status||{};
             const source=sourceFor(product);
             const preferred=next(product);
+            const reviewSupplierChange=model.canReviewSupplierChange?.(product) || false;
             const sourceImage=preferred==='ai'||!record.latest_offer_id ? source.image_file_id
                 : record.image_file_id||(source.offer_id===record.latest_offer_id?source.image_file_id:null);
             const priceOffers=model.marketPriceOffers(product,preferred);
@@ -1109,6 +1110,7 @@
             const productSections=currentSection
                 ? (currentSection===sourceSection?[sourceSection]:[currentSection,sourceSection])
                 : preferred==='deferred'?[sourceSection]:[sourceSection,sections.at(-1)];
+            if (reviewSupplierChange) productSections.splice(1,0,sections.find(([key])=>key==='supplier_prices'));
             if(record.woo_product_id&&preferred!=='product_messages') productSections.push(['product_messages','پیام‌های کالا']);
             if (preferred==='next'&&record.latest_offer_id&&!record.source_integrity_issues?.length&&record.status!=='not_product')
                 productSections.push(['references','مرجع']);
@@ -1163,7 +1165,7 @@
                 let panel=state.panels.get(cacheKey);
                 if(!panel){
                     panel=el('div',null,'md-section-body');
-                    const hasAction=key===preferred;
+                    const hasAction=key===preferred||(key==='supplier_prices'&&reviewSupplierChange);
                     if(key==='source_integrity'){
                         if(!hasAction){
                             const offer=preferred==='ai'?(source.offer_id||record.latest_offer_id):(record.latest_offer_id||source.offer_id);
@@ -1330,7 +1332,7 @@
                 tab.id=`${panelHost.id}-${key}`;tab.setAttribute('role','tab');
                 tab.setAttribute('aria-controls',panelHost.id);tab.setAttribute('aria-selected','false');
                 tab.tabIndex=index===0?0:-1;
-                if(key===preferred){tab.dataset.attention='true';tab.setAttribute('aria-label',`${title}؛ نیازمند اقدام`);}
+                if(key===preferred||(key==='supplier_prices'&&reviewSupplierChange)){tab.dataset.attention='true';tab.setAttribute('aria-label',`${title}؛ نیازمند اقدام`);}
                 tab.addEventListener('keydown',event=>{
                     if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
                     event.preventDefault();const buttons=[...detailsMap.values()];

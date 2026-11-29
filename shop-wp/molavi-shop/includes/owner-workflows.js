@@ -1288,6 +1288,12 @@
         return current!=='next'&&workbenchIsDismissed(product,current)?'deferred':current;
     }
 
+    function workbenchCanReviewSupplierChange(product) {
+        return workbenchActionKey(product) === 'market_prices'
+            && !workbenchIsDismissed(product, 'supplier_prices')
+            && Boolean(workbenchHasChangedLinkCheck(product));
+    }
+
     function workbenchRestoreKeys(product) {
         const key=workbenchPendingAction(product);
         const candidates=[workbenchDismissalKey(product,key),workbenchCurrentDismissalKey(product,key)];
@@ -2073,7 +2079,8 @@
             return card;
         };
         const renderAction = (product, primaryKey) => {
-            if (workbenchActionKey(product)!==primaryKey) return null;
+            if (workbenchActionKey(product)!==primaryKey
+                    && !(primaryKey==='supplier_prices' && workbenchCanReviewSupplierChange(product))) return null;
             const dependency = workbenchActionSections[primaryKey]
                 || (['source_integrity','status'].includes(primaryKey) ? 'product_status' : '');
             if (dependency && workbenchErrors[dependency]) {
@@ -3352,6 +3359,7 @@
             autopilotHold,
             holdRoute: workbenchHoldRoute,
             needsPriceRegistration: workbenchNeedsPriceRegistration,
+            canReviewSupplierChange: workbenchCanReviewSupplierChange,
             // G1 follow-up — the register form for a no-revision row,
             // rendered in the source tab the card actually has. Returns
             // null when the card carries no no-revision row. `container`
