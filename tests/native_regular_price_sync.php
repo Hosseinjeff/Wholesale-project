@@ -477,5 +477,20 @@ molavi_domain_accepted_price_apply('p1','snap-3',$nowInt+52);
 cmp_check(db_row('pipeline',"SELECT post_key FROM accepted_price_watches WHERE product_id='p1'")['post_key'],'supplier:22','watch follows a different post only after its offer is accepted');
 cmp_check(sheet_consumer('p1'),155000,'switching post preserves the newly accepted price');
 
+$changed=array_replace($product,['Sale Price'=>'85000','Previous Sale Price'=>'80000']);
+$accepted=['Offer ID'=>$selectedOffer,'Consumer Price'=>'100000','Original Message'=>$message,'Source Post URL'=>$url];
+$retailRead=['offer_id'=>$selectedOffer,'source_revision'=>molavi_domain_source_revision($product),'url'=>$url,
+    'checked_at'=>$nowInt+20,'outcome'=>'changed','reason_code'=>'price_changed','route'=>'tme','lease'=>null,
+    'stored_sale_price'=>'80000','live_price'=>'85000','stored_message'=>$message,
+    'live_text'=>str_replace('80000','85000',$message)];
+cmp_check(molavi_domain_link_check_regular_deadline($changed,$accepted,$nowInt+30,$retailRead),$nowInt+20+14*86400,
+    'exact adopted supplier edit renews the explicitly repeated regular amount');
+foreach([
+    ['offer_id'=>'a separate offer'],['source_revision'=>'different'],['live_price'=>'85100'],
+    ['url'=>'https://t.me/supplier/22'],['consecutive_failures'=>1],
+    ['live_text'=>"Item p1\nقیمت فروش: 85000 تومان"],['live_text'=>str_replace('100000','105000',$retailRead['live_text'])],
+] as $mismatch)cmp_check(molavi_domain_link_check_regular_deadline($changed,$accepted,$nowInt+30,
+    array_replace($retailRead,$mismatch)),0,'changed-post renewal keeps the exact party, accepted offer and displayed amount');
+
 echo "PASS $count FAIL $fail\n";
 exit($fail === 0 ? 0 : 1);

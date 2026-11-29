@@ -314,7 +314,16 @@ function molavi_domain_request_product_publication(array $body,string $actor): a
             // (and the g5 hold row) sees that a picture is what is missing.
             if(($projected[$id]['image_hold_reason']??'')!=='')
                 molavi_domain_fail('product_publication_no_image');
-            molavi_domain_fail('product_publication_prerequisite');
+            $target=$projected[$id]??[];
+            $reason=match(true){
+                !$target=>'projection_missing',
+                !empty($target['keep_registered'])=>'pending_offer',
+                ($target['source_integrity_state']??'')==='blocked'=>'source_integrity',
+                !empty($target['sale_offer_blocker'])=>$target['sale_offer_blocker'],
+                ($target['supplier_availability']??'')==='outofstock'=>'supplier_out_of_stock',
+                default=>'publication_hold',
+            };
+            molavi_domain_fail('product_publication_prerequisite',409,['reason'=>$reason]);
         }
         // FIX no-picture gate: an already-listed product can project
         // 'sell' while its picture is gone (the projection cannot see the
