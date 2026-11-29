@@ -153,7 +153,12 @@ function molavi_domain_sheet_conflicts_api(string $method,?array $body,string $a
         $derived=molavi_domain_product_reference_review(molavi_domain_product_from_offers($matching),$latest,null,$replayClock);
         $server=array_combine($headers,molavi_domain_product_row($headers,$derived,molavi_domain_message_from_offer($latest)))[$field]??'';
         if($field==='Last Updated')$server=(string)molavi_domain_py_value($latest['Import Timestamp']??null);
-        if(!$preserved&&!molavi_domain_cells_equal($field,$server,$conflict['server']))molavi_domain_fail('server_value_changed');
+        $keepTimestamp=false;
+        if($choice==='sheet'&&$replayClock!==null&&$same){
+            $persistedAt=molavi_domain_timestamp($sheet);
+            $keepTimestamp=$persistedAt!==null&&$persistedAt>0&&$persistedAt<=microtime(true);
+        }
+        if(!$preserved&&!$keepTimestamp&&!molavi_domain_cells_equal($field,$server,$conflict['server']))molavi_domain_fail('server_value_changed');
         if(($choice==='server'&&!($same||$already))||($choice!=='server'&&!$same))molavi_domain_fail('sheet_value_changed');
         $rows=molavi_domain_sheets(['Products'],true)['Products'];$headers=array_map('strval',$rows[0]??[]);$records=molavi_domain_records($rows);$index=molavi_domain_find_product($records,$conflict['product_id']);
         if($index===null||!in_array($field,$headers,true))molavi_domain_fail('row_changed');$pre=$records[$index][$field]??'';
