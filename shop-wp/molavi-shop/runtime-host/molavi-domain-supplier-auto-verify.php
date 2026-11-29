@@ -220,7 +220,7 @@ function molavi_domain_auto_verify_check(array $record, array $offer, int $now):
     // decision, match the current offer's identity, and carry an approved
     // price role. The price itself is always re-read from the CURRENT
     // active snapshot at verify time — never trusted from the row — and
-    // must EXACTLY equal the sheet Consumer Price. The leg returns its
+    // must be within 5% of the sheet Consumer Price. The leg returns its
     // first failing reason when it does not hold, so the dry-run report
     // keeps its existing reason counts.
     $catalogLeg = static function () use ($record, $id, $now, $consumer): array {
@@ -268,8 +268,8 @@ function molavi_domain_auto_verify_check(array $record, array $offer, int $now):
         // price is returned for the supplier leg below; it is never
         // passed to the regular comparison.
         if ($catalog === null) return ['ok' => false, 'reason' => 'catalog_no_regular_price', 'supply_price' => $supply];
-        // EXACT equality, consistent with molavi_domain_reference_regular_deadline.
-        if ($catalog !== $consumer) return ['ok' => false, 'reason' => 'catalog_price_mismatch', 'supply_price' => $supply];
+        if (!molavi_domain_reference_price_agrees($catalog, $consumer))
+            return ['ok' => false, 'reason' => 'catalog_price_mismatch', 'supply_price' => $supply];
         $checkedAt = molavi_domain_timestamp($active['last_checked_at'] ?? $active['extracted_at'] ?? null);
         if ($checkedAt === null || $checkedAt > $now || $checkedAt + MOLAVI_REFERENCE_REFRESH_SECONDS <= $now)
             return ['ok' => false, 'reason' => 'catalog_stale', 'supply_price' => $supply];

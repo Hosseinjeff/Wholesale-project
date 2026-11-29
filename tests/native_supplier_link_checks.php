@@ -34,7 +34,7 @@ function molavi_domain_sheets($names, $fresh = false) { return $GLOBALS['sheets'
 function molavi_domain_http($method, $url, $args = []) { return $GLOBALS['pages'][$url] ?? ['status'=>404, 'body'=>'']; }
 $root = __DIR__.'/../shop-wp/molavi-shop/runtime-host/';
 foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-publisher',
-          'domain-products', 'domain-supplier-prices', 'domain-ai', 'domain-supplier-link-checks', 'domain-gateway'] as $module) {
+          'domain-products', 'domain-extraction', 'domain-supplier-prices', 'domain-ai', 'domain-supplier-link-checks', 'domain-gateway'] as $module) {
     require $root.'molavi-'.$module.'.php';
 }
 function check_link($condition, string $label): void { if (!$condition) throw new RuntimeException($label); echo 'PASS '.$label."\n"; }
@@ -89,7 +89,7 @@ $GLOBALS['pages'] = [
     'https://t.me/supplierchan/104?embed=1' => ['status'=>429, 'body'=>''],
     'https://t.me/supplierchan/105?embed=1' => ['status'=>200, 'body'=>tme_page("چای بهاران ۵۰۰ گرم\nموجود است")],
     'https://t.me/supplierchan/106?embed=1' => ['status'=>200, 'body'=>tme_page("چای بهاران ۵۰۰ گرم\nقیمت واحد: ۱۲۰٬۰۰۰ تومان\nقیمت بسته: ۱٬۴۴۰٬۰۰۰ تومان")],
-    'https://t.me/supplierchan/107?embed=1' => ['status'=>200, 'body'=>tme_page("چای بهاران ۵۰۰ گرم — تازه\nقیمت: ۱۲۰٬۰۰۰ تومان")],
+    'https://t.me/supplierchan/107?embed=1' => ['status'=>200, 'body'=>tme_page("چای بهاران ۵۰۰ گرم\nقیمت: ۱۲۰٬۰۰۰ تومان\nتوضیح تازه")],
 ];
 // Railway telegram-fetch replies (POST /pipeline/telegram-fetch) for the
 // same live pages, keyed by the CLEAN t.me URL the helper posts: the
@@ -106,7 +106,7 @@ $GLOBALS['railway_pages'] = [
     'https://t.me/supplierchan/104' => $railwayText(429, null),
     'https://t.me/supplierchan/105' => $railwayText(200, "چای بهاران ۵۰۰ گرم\nموجود است"),
     'https://t.me/supplierchan/106' => $railwayText(200, "چای بهاران ۵۰۰ گرم\nقیمت واحد: ۱۲۰٬۰۰۰ تومان\nقیمت بسته: ۱٬۴۴۰٬۰۰۰ تومان"),
-    'https://t.me/supplierchan/107' => $railwayText(200, "چای بهاران ۵۰۰ گرم — تازه\nقیمت: ۱۲۰٬۰۰۰ تومان"),
+    'https://t.me/supplierchan/107' => $railwayText(200, "چای بهاران ۵۰۰ گرم\nقیمت: ۱۲۰٬۰۰۰ تومان\nتوضیح تازه"),
 ];
 foreach (['reference', 'pipeline'] as $store) { $db = new SQLite3(molavi_state_root().'/'.$store.'.sqlite3'); $db->close(); }
 
@@ -118,10 +118,15 @@ check_link(molavi_domain_supplier_link_check_url('https://evil.example/supplierc
 check_link(molavi_domain_supplier_link_check_url('https://t.me/s/supplierchan/100') === null, 't.me /s/ path rejected');
 
 // --- Price extraction ---
-check_link(molavi_domain_supplier_link_check_prices('قیمت: ۱۲۰٬۰۰۰ تومان') === [120000], 'Persian digits and separators parse');
-check_link(molavi_domain_supplier_link_check_prices('قیمت ۱۲۰ هزار تومان') === [120000], 'هزار multiplier parses');
-check_link(molavi_domain_supplier_link_check_prices('قیمت ۱۲۰۰۰۰۰ ریال') === [120000], 'rial converts to toman');
-check_link(molavi_domain_supplier_link_check_prices('۲۴ عددی، ۵۰۰ گرم') === [], 'quantities below the price floor are ignored');
+$parsedAmounts = static function (string $line): array {
+    $details = [];
+    $prices = molavi_domain_supplier_item_prices("چای بهاران\n".$line, 'چای بهاران', $details);
+    return array_map('intval', array_keys($prices['sale'] ?? []));
+};
+check_link($parsedAmounts('قیمت فروش: ۱۲۰٬۰۰۰ تومان') === [120000], 'Persian digits and separators parse');
+check_link($parsedAmounts('قیمت فروش ۱۲۰ هزار تومان') === [120000], 'هزار multiplier parses');
+check_link($parsedAmounts('قیمت فروش ۱۲۰۰۰۰۰ ریال') === [120000], 'rial converts to toman');
+check_link($parsedAmounts('۲۴ عددی، ۵۰۰ گرم') === [], 'quantities are not supplier prices');
 
 // --- Stored copy alone never verifies ---
 $stored = ['url'=>'https://t.me/supplierchan/100', 'message'=>"چای بهاران ۵۰۰ گرم\nقیمت: ۱۲۰٬۰۰۰ تومان", 'sale_price'=>'120000', 'name'=>'چای بهاران ۵۰۰ گرم'];
@@ -159,8 +164,8 @@ check_link($uncheckable === ['tea-c'=>'no_url', 'tea-d'=>'bale_source', 'tea-e'=
     'tea-g'=>'fetch_blocked', 'tea-h'=>'price_not_found', 'tea-i'=>'price_ambiguous'],
     'uncheckable rows carry the right reason codes and never reach the confirm list');
 check_link(molavi_domain_read('pipeline', static fn(SQLite3 $db) => molavi_domain_row($db,
-    'SELECT next_at FROM supplier_link_checks WHERE product_id=?', ['tea-g'])['next_at']) === $now + MOLAVI_LINK_CHECK_RETRY_SECONDS,
-    'fetch-blocked rows retry in an hour, not a day');
+    'SELECT next_at FROM supplier_link_checks WHERE product_id=?', ['tea-g'])['next_at']) === $now + 6 * 3600,
+    'a blocked Telegram fetch starts its six-hour retry backoff');
 check_link($lists['uncheckable_by_reason']['no_url'][0]['product_id'] === 'tea-c', 'uncheckable report groups by reason');
 
 // --- The runner never re-verifies and never adopts a price ---
@@ -241,13 +246,15 @@ check_link(($GLOBALS['railway_last_args']['headers']['X-Molavi-Reference-Token']
     && ($GLOBALS['railway_last_args']['headers']['Content-Type'] ?? '') === 'application/json',
     'the Railway request carries the bridge token, actor and JSON content type');
 $GLOBALS['railway_pages']['https://t.me/supplierchan/201'] = $railwayReply(200, ['ok'=>false, 'error'=>'fetch_failed']);
-check_link(molavi_domain_supplier_link_check_fetch_tme('https://t.me/supplierchan/201') === ['code'=>'fetch_failed'], 'Railway ok=false is fetch_failed');
+check_link(molavi_domain_supplier_link_check_fetch_tme('https://t.me/supplierchan/201') === ['code'=>'transport_unavailable', 'transport'=>true, 'detail'=>'bad_response'],
+    'a failed bridge response keeps the transport error distinct from a supplier link failure');
 $GLOBALS['railway_pages']['https://t.me/supplierchan/202'] = $railwayOk(403, null);
 check_link(molavi_domain_supplier_link_check_fetch_tme('https://t.me/supplierchan/202') === ['code'=>'fetch_blocked', 'status'=>403], 'Railway 403 is fetch_blocked');
 $GLOBALS['railway_pages']['https://t.me/supplierchan/203'] = $railwayOk(404, null);
 check_link(molavi_domain_supplier_link_check_fetch_tme('https://t.me/supplierchan/203') === ['code'=>'post_maybe_gone', 'status'=>404], 'Railway 404 is post_maybe_gone');
 $GLOBALS['railway_pages']['https://t.me/supplierchan/204'] = $railwayReply(503, ['ok'=>false, 'error'=>'fetch_failed']);
-check_link(molavi_domain_supplier_link_check_fetch_tme('https://t.me/supplierchan/204') === ['code'=>'fetch_failed'], 'Railway non-200 is fetch_failed');
+check_link(molavi_domain_supplier_link_check_fetch_tme('https://t.me/supplierchan/204') === ['code'=>'transport_unavailable', 'transport'=>true, 'detail'=>'http_503'],
+    'a bridge HTTP outage keeps the transport error distinct from a supplier link failure');
 $GLOBALS['railway_pages']['https://t.me/supplierchan/205'] = $railwayOk(200, null);
 check_link(molavi_domain_supplier_link_check_fetch_tme('https://t.me/supplierchan/205') === ['code'=>'channel_unavailable', 'status'=>200], 'Railway 200 with no text is channel_unavailable');
 check_link(molavi_domain_supplier_link_check_channel_exists('supplierchan') === true, 'channel_exists is true when Railway reports 200');

@@ -352,12 +352,12 @@ $one5 = molavi_domain_auto_verify_one(record_for('v5', $sheetRecords), offer_for
 cmp_false($one5['ok'], '(q) one() on fresh evidence is not a write');
 cmp_check($one5['reason'] ?? null, 'already_verified', '(q) one() reason already_verified');
 cmp_check(db_count('pipeline', 'SELECT COUNT(*) n FROM supplier_price_evidence_history WHERE offer_id=?', ['v5']), $hist5Before, '(q) no duplicate history row for v5');
-// (r) catalog leg still passes when present.
+// (r) A sheet reference alone is untrusted. The independent source-message leg can still verify.
 $chk6 = molavi_domain_auto_verify_check(record_for('v6', $sheetRecords), offer_for('v6', $sheetRecords, $nowInt), $nowInt);
-cmp_true($chk6['eligible'], '(r) catalog leg still eligible (v6)');
-cmp_check($chk6['evidence']['leg'] ?? null, 'catalog', '(r) v6 evidence leg catalog');
-cmp_check($chk6['evidence']['catalog_price'] ?? null, 100000, '(r) v6 catalog price 100000');
-cmp_check($chk6['evidence']['snapshot_id'] ?? null, 'snap-1', '(r) v6 snapshot snap-1');
+cmp_true($chk6['eligible'], '(r) exact source-message evidence remains eligible (v6)');
+cmp_check($chk6['evidence']['leg'] ?? null, 'link_message', '(r) v6 uses the source-message leg');
+cmp_check($chk6['evidence']['catalog_price'] ?? null, null, '(r) v6 does not certify a catalog price');
+cmp_check($chk6['evidence']['snapshot_id'] ?? null, '', '(r) v6 does not certify a catalog snapshot');
 // (s)(t)(u) never verify.
 foreach ([['v7', 'link_check_changed', '(s) changed never verifies'],
     ['v8', 'link_check_uncheckable', '(s) uncheckable never verifies'],

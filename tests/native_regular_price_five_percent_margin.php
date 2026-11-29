@@ -35,13 +35,14 @@
 // Run: php tests/native_regular_price_five_percent_margin.php
 declare(strict_types=1);
 define('ABSPATH', '/synthetic/');
+define('MOLAVI_REFERENCE_OWNER_IDS', [7]);
 define('MOLAVI_STATE_ROOT', sys_get_temp_dir().'/molavi-regular-5pct-'.bin2hex(random_bytes(6)));
 function add_action(...$args) {}
 function add_filter(...$args) {}
 function get_option($key, $fallback = false) { return $GLOBALS['options'][$key] ?? $fallback; }
 function molavi_domain_sheets($names, $fresh = false) { return $GLOBALS['sheets']; }
-foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-reference-parser', 'domain-reference-store',
-    'domain-reference-matching', 'domain-reference-scheduler', 'domain-sheet-conflicts', 'domain-products', 'domain-publisher',
+foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-gateway', 'domain-reference-parser', 'domain-reference-store',
+    'domain-reference-matching', 'domain-reference-reviews', 'domain-reference-matches', 'domain-reference-scheduler', 'domain-sheet-conflicts', 'domain-products', 'domain-publisher',
     'domain-supplier-link-checks', 'domain-supplier-prices', 'domain-market-agreement', 'domain-sale-offers'] as $file)
     require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-'.$file.'.php';
 $autoVerifyFile = __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-supplier-auto-verify.php';
@@ -120,10 +121,12 @@ $revision = [];
 foreach ($sheetRecords as $r) $revision[(string)$r['Product ID']] = molavi_domain_source_revision($r);
 
 // Reference catalog snapshot snap-1 (fresh, 1h ago): catalog prices at
-// the margin points. 21-column rows; [0] name, [5] consumer price,
-// [16] reference id.
+// the margin points. V2 rows carry separate supply and regular amounts.
 function ref_row_5pct(string $name, int $consumer, string $refId): array {
-    $row = array_fill(0, 21, ''); $row[0] = $name; $row[5] = (string)$consumer; $row[16] = $refId; return $row;
+    $row = array_fill(0, 26, '');
+    $row[0] = $name; $row[5] = (string)$consumer; $row[16] = $refId;
+    $row[21] = 75000; $row[23] = $consumer;
+    return $row;
 }
 $refRows = [
     ref_row_5pct('Item p-49', 104900, 'ref-49'),
@@ -154,6 +157,21 @@ function seed_link_5pct(string $id, string $revision, int $checkedAt, int $nowIn
 }
 $i = 0;
 foreach (array_keys($records) as $id) seed_link_5pct($id, $revision[$id], $nowInt - 8000 + (++$i) * 1000, $nowInt);
+foreach ($sheetRecords as $record) {
+    $id = $record['Product ID'];
+    $offerId = $record['Latest Offer ID'];
+    $referenceId = $record['Reference Match ID'];
+    $signature = molavi_domain_reference_signature(molavi_domain_offer_attributes($record));
+    $decision = molavi_domain_reference_decide([
+        'case_id'=>molavi_domain_reference_case_id($offerId, 'snap-1'), 'offer_id'=>$offerId,
+        'snapshot_id'=>'snap-1', 'signature'=>$signature, 'choice'=>'match', 'reference_id'=>$referenceId,
+        'price_role'=>'unit', 'actor_id'=>'wp:7', 'note'=>'Synthetic owner match',
+    ], null, $isoNow);
+    molavi_domain_tx('reference', static fn(SQLite3 $db) => molavi_domain_sql($db,
+        "INSERT INTO reference_product_matches (product_id,source,offer_id,signature,reference_id,snapshot_id,
+            price_role,match_basis,decision_id,created_at) VALUES (?,'catalog',?,?,?,'snap-1','unit','owner_pick',?,?)",
+        [$id,$offerId,$signature,$referenceId,$decision['decision_id'],$nowInt]));
+}
 
 function offer_for_5pct(string $id, array $sheetRecords, int $nowInt): array {
     foreach (molavi_domain_freshness($sheetRecords, (float)$nowInt, false) as $offer)

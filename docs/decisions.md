@@ -684,6 +684,9 @@ Do not record suggested options, silence, or previously inferred preferences as 
   larger changes with `MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN` in its protected
   WordPress config. The default is owner review. Source identity conflicts and
   anomalous prices still require review.
+- Automatic verification can use a trusted catalog regular price within 5% of the
+  displayed regular price. The tolerance is inclusive and does not change the
+  displayed price. A supply-only catalog price cannot verify a regular price.
 - The server keeps append-only product status snapshots after completed extraction,
   AI/reference review decisions, and reference activation; it also checkpoints at most
   once per day when the owner opens the status history. Each snapshot stores product

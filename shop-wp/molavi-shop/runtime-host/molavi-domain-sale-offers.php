@@ -3,6 +3,10 @@
 declare(strict_types=1);
 defined('ABSPATH') || exit;
 
+function molavi_domain_reference_price_agrees(int $catalog, int $displayed): bool {
+    return $catalog > 0 && $displayed > 0 && abs($catalog - $displayed) <= $displayed / 20;
+}
+
 function molavi_domain_reference_regular_deadline(array $record,int $price,int $now): int {
     $id=(string)($record['Reference Match ID']??'');
     if ($id===''||empty($record['Reference Snapshot ID'])||!in_array(($record['Reference Approval State']??''),['owner_approved','approved_compatible','approved_within_margin','approved_auto_adopted'],true)) return 0;
@@ -12,10 +16,11 @@ function molavi_domain_reference_regular_deadline(array $record,int $price,int $
         foreach ($source['rows']??[] as $row) {
             if (count($row)<17) continue;
             $entry=molavi_domain_matching_reference($row);
-            $prices[$entry['reference_id']]=(int)($entry['consumer_price']??0);
+            $regular = count($row) === 26 ? $row[23] : ($entry['consumer_price'] ?? 0);
+            $prices[$entry['reference_id']]=molavi_domain_positive_price($regular);
         }
     }
-    if (($prices[$id]??0)!==$price) return 0;
+    if (!molavi_domain_reference_price_agrees($prices[$id]??0,$price)) return 0;
     $at=molavi_domain_timestamp($source['last_checked_at']??$source['extracted_at']??null);
     return $at!==null&&$at<=$now?(int)$at+MOLAVI_REFERENCE_REFRESH_SECONDS:0;
 }
@@ -85,8 +90,8 @@ function molavi_domain_regular_price_evidence(array $record,array $offer,?array 
         // Regular-price sync ledger (owner-decided 2026-11-26): a price the
         // sync recorded — catalogue-written or human-won — is current while
         // its deadline holds and the sheet price still equals it. The sync
-        // makes the two places agree, so exact equality holds after a sync;
-        // no tolerance is reintroduced here.
+        // records the exact amount it verified. The catalog comparison
+        // above independently allows the owner's 5% tolerance.
         if ($directDeadline<=$now&&function_exists('molavi_domain_regular_price_sync_deadline'))
             $directDeadline=max($directDeadline,molavi_domain_regular_price_sync_deadline($record,$raw,$now));
         // Identical-link renewal (FIX-1): a fresh 'identical' link check

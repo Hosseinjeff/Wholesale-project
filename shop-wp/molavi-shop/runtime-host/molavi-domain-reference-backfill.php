@@ -323,6 +323,18 @@ function molavi_domain_reference_backfill_decide(array $record, array $candidate
     return ['matched' => false, 'reason' => 'no_candidate'];
 }
 
+/** Resume only the backfill's own decision for the same offer and snapshot. */
+function molavi_domain_reference_backfill_pending(array $record, array $decision): bool {
+    $id = (string)($record['Reference Decision ID'] ?? '');
+    $reference = (string)($record['Reference Match ID'] ?? '');
+    $approval = (string)($record['Reference Approval State'] ?? '');
+    return ($decision['choice'] ?? '') === 'match'
+        && str_starts_with((string)($decision['note'] ?? ''), 'Auto-match backfill')
+        && (($id === '' && $reference === '')
+            || ($id === $decision['decision_id'] && $reference === $decision['reference_id']))
+        && in_array($approval, ['', 'owner_approved', 'needs_review'], true);
+}
+
 /** Scan every Products row against the active snapshot. No writes. */
 function molavi_domain_reference_backfill_scan(array $tables, array $snapshot): array {
     $rows = $snapshot['rows'] ?? [];
@@ -340,6 +352,10 @@ function molavi_domain_reference_backfill_scan(array $tables, array $snapshot): 
         $productId = (string) molavi_domain_py_value($record['Product ID'] ?? null);
         $base = ['product_id' => $productId, 'product_name' => (string) molavi_domain_py_value($record['Product Name'] ?? null),
             'row' => $index + 2, 'snapshot_id' => $snapshotId];
+        $offerId = (string) molavi_domain_py_value($record['Latest Offer ID'] ?? null);
+        $case = $offerId !== '' ? molavi_domain_reference_case_id($offerId, $snapshotId) : '';
+        $prior = $case !== '' ? molavi_domain_reference_latest($case) : null;
+        $resume = $prior && molavi_domain_reference_backfill_pending($record, $prior);
         // Kept-match-first: the kept row is the record of the match, so it
         // decides before any re-scan. An active row means the product is
         // already matched (never re-decide, never rewrite); a needs_review
@@ -350,7 +366,8 @@ function molavi_domain_reference_backfill_scan(array $tables, array $snapshot): 
         $kept = function_exists('molavi_domain_reference_match_get')
             ? molavi_domain_reference_match_get($productId, 'catalog') : null;
         $retiredKept = $kept !== null && ($kept['status'] ?? '') === 'retired';
-        if ($kept !== null && !$retiredKept && in_array($kept['status'] ?? '', ['active', 'needs_review'], true)) {
+        if ($kept !== null && !$retiredKept && (!$resume || ($kept['status'] ?? '') === 'needs_review')
+            && in_array($kept['status'] ?? '', ['active', 'needs_review'], true)) {
             $outcomes[] = $base + ['status' => 'skipped', 'reason' => [
                 'active' => 'already_matched', 'needs_review' => 'match_needs_review',
             ][$kept['status']]];
@@ -363,11 +380,11 @@ function molavi_domain_reference_backfill_scan(array $tables, array $snapshot): 
         // re-scanned for a candidate (Q7). A sheet match id naming a
         // different reference is a live sheet match and still skips.
         $staleRetiredSheet = $retiredKept && $matchId !== '' && $matchId === (string) ($kept['reference_id'] ?? '');
-        if ($matchId !== '' && $approval !== 'needs_review' && !$staleRetiredSheet) {
+        if ($matchId !== '' && $approval !== 'needs_review' && !$staleRetiredSheet && !$resume) {
             $outcomes[] = $base + ['status' => 'skipped', 'reason' => 'already_matched'];
             continue;
         }
-        if ((string) molavi_domain_py_value($record['Reference Decision ID'] ?? null) !== '') {
+        if ((string) molavi_domain_py_value($record['Reference Decision ID'] ?? null) !== '' && !$resume) {
             $adoptOffer = (string) molavi_domain_py_value($record['Latest Offer ID'] ?? null);
             $outcomes[] = $base + ['status' => 'skipped', 'reason' => 'reference_decision_exists',
                 'offer_id' => $adoptOffer,
@@ -379,14 +396,12 @@ function molavi_domain_reference_backfill_scan(array $tables, array $snapshot): 
             $outcomes[] = $base + ['status' => 'skipped', 'reason' => 'status_not_eligible'];
             continue;
         }
-        $offerId = (string) molavi_domain_py_value($record['Latest Offer ID'] ?? null);
         $offer = $offerId !== '' ? ($byOffer[$offerId] ?? null) : null;
         if (!$offer) {
             $outcomes[] = $base + ['status' => 'skipped', 'reason' => 'offer_missing'];
             continue;
         }
-        $case = molavi_domain_reference_case_id($offerId, $snapshotId);
-        if (molavi_domain_reference_latest($case)) {
+        if ($prior && !$resume) {
             $outcomes[] = $base + ['status' => 'skipped', 'reason' => 'reference_decision_exists',
                 'offer_id' => $offerId, 'case_id' => $case];
             continue;
@@ -399,6 +414,16 @@ function molavi_domain_reference_backfill_scan(array $tables, array $snapshot): 
         $signature = molavi_domain_reference_signature($attrs);
         $attrs['supplier_price'] = molavi_domain_py_value($offer['Price'] ?? null, molavi_domain_py_value($offer['Sale Price'] ?? null));
         $decision = molavi_domain_reference_backfill_decide($record, molavi_domain_reference_candidates($attrs, $rows, 20));
+        if ($resume && (empty($decision['matched']) || ($decision['reference_id'] ?? '') !== $prior['reference_id']
+            || $signature !== $prior['signature'])) {
+            if (($record['Reference Decision ID'] ?? '') === $prior['decision_id']) {
+                $scanned--;
+                $outcomes[] = $base + ['status'=>'skipped', 'reason'=>'reference_decision_exists',
+                    'offer_id'=>$offerId, 'case_id'=>$case];
+                continue;
+            }
+            $decision = ['matched'=>false, 'reason'=>'backfill_evidence_changed'];
+        }
         if ($retiredKept && !empty($decision['matched'])) {
             // Q7 carve-out: a retired match makes the product
             // candidate-only. The auto-apply tier is downgraded to a
@@ -433,9 +458,6 @@ function molavi_domain_reference_backfill_apply(array $scan, string $actor, ?str
                 $index = molavi_domain_find_product($records, $productId);
                 if ($index === null) molavi_domain_fail('product_changed', 409);
                 $record = $records[$index];
-                if ((string) molavi_domain_py_value($record['Reference Match ID'] ?? null) !== ''
-                    && (string) molavi_domain_py_value($record['Reference Approval State'] ?? null) !== 'needs_review')
-                    molavi_domain_fail('already_matched', 409);
                 // Q7 carve-out (defense in depth: scan() already
                 // downgrades retired products to candidates, so a
                 // 'matched' outcome for one should never arrive here):
@@ -445,6 +467,19 @@ function molavi_domain_reference_backfill_apply(array $scan, string $actor, ?str
                 $keptNow = function_exists('molavi_domain_reference_match_get')
                     ? molavi_domain_reference_match_get($productId, 'catalog') : null;
                 if ($keptNow !== null && ($keptNow['status'] ?? '') === 'retired') molavi_domain_fail('match_retired', 409);
+                $snapshot = molavi_domain_reference_active();
+                if (($snapshot['snapshot_id'] ?? '') !== $outcome['snapshot_id'])
+                    molavi_domain_fail('reference_snapshot_changed', 409);
+                if (molavi_domain_positive_price($record['Consumer Price'] ?? null) !== (int)($outcome['sheet_price'] ?? 0))
+                    molavi_domain_fail('product_changed', 409);
+                if ((string)($record['Latest Offer ID'] ?? '') !== $outcome['offer_id']) molavi_domain_fail('offer_changed', 409);
+                $prior = molavi_domain_reference_latest($outcome['case_id']);
+                if ($prior && (!molavi_domain_reference_backfill_pending($record, $prior)
+                    || $prior['reference_id'] !== $outcome['reference_id'] || $prior['signature'] !== $outcome['signature']))
+                    molavi_domain_fail('review_conflict', 409);
+                if (!$prior && (string) molavi_domain_py_value($record['Reference Match ID'] ?? null) !== ''
+                    && (string) molavi_domain_py_value($record['Reference Approval State'] ?? null) !== 'needs_review')
+                    molavi_domain_fail('already_matched', 409);
                 $offers = molavi_domain_records($tables['Offers']);
                 $offer = null;
                 foreach ($offers as $row)
@@ -453,7 +488,10 @@ function molavi_domain_reference_backfill_apply(array $scan, string $actor, ?str
                         break;
                     }
                 if (!$offer) molavi_domain_fail('offer_missing', 409);
-                if (molavi_domain_reference_latest($outcome['case_id'])) molavi_domain_fail('review_conflict', 409);
+                $linkedProduct = (string)($offer['Product ID'] ?? '');
+                if (($linkedProduct !== '' && $linkedProduct !== $productId)
+                    || molavi_domain_reference_signature(molavi_domain_offer_attributes($offer)) !== $outcome['signature'])
+                    molavi_domain_fail('offer_changed', 409);
                 $name = (string) molavi_domain_py_value($outcome['reference_name'], $outcome['reference_id']);
                 $short = function_exists('mb_substr') ? mb_substr($name, 0, 80, 'UTF-8') : substr($name, 0, 80);
                 $tier = (string) ($outcome['tier'] ?? 'high');
@@ -470,38 +508,16 @@ function molavi_domain_reference_backfill_apply(array $scan, string $actor, ?str
                     $note = sprintf('Auto-match backfill: single catalog candidate %s (%s), name similarity %.4f, all provided attributes match, catalog consumer price %d within %.2f%% of sheet consumer price %d.',
                         $short, $outcome['reference_id'], $outcome['name_similarity'], $outcome['catalog_price'], $outcome['price_ratio'] * 100, $outcome['sheet_price']);
                 }
-                $decision = molavi_domain_reference_decide([
+                $decision = $prior ?? molavi_domain_reference_decide([
                     'case_id' => $outcome['case_id'], 'offer_id' => $outcome['offer_id'], 'snapshot_id' => $outcome['snapshot_id'],
                     'signature' => $outcome['signature'], 'choice' => 'match', 'reference_id' => $outcome['reference_id'],
                     'price_role' => 'unit', 'actor_id' => $actor,
                     'note' => $note,
                 ], null, $now);
-                $matching = molavi_domain_offers_for_product($offers,
-                    (string) molavi_domain_py_value($record['Product Name'] ?? null),
-                    (string) molavi_domain_py_value($record['Channel Username'] ?? null),
-                    molavi_domain_offer_identity_fields($record));
-                if (!$matching) molavi_domain_fail('offer_missing', 409);
                 molavi_domain_refresh_conflict_product(['product_id' => $productId,
                     'product_name' => (string) molavi_domain_py_value($record['Product Name'] ?? null),
                     'channel' => (string) molavi_domain_py_value($record['Channel Username'] ?? null)],
-                    $record, $headers, $matching, $now);
-                // Kept match, same publication lock as the decision + the
-                // projection above. A recording failure must not undo the
-                // auto-match: adoption rebuilds it from the decision row on
-                // the next run, so log and continue.
-                if(function_exists('molavi_domain_reference_match_record'))try{
-                    $snapshot = molavi_domain_reference_active();
-                    $match = $snapshot ? molavi_domain_reference_match_from_snapshot([
-                        'product_id' => $productId, 'source' => 'catalog', 'offer_id' => $outcome['offer_id'],
-                        'signature' => $outcome['signature'], 'reference_id' => $outcome['reference_id'],
-                        'price_role' => 'unit', 'snapshot_id' => $outcome['snapshot_id'],
-                        'decision_id' => $decision['decision_id'], 'match_basis' => 'backfill',
-                        'score' => $outcome['score'] ?? null, 'name_similarity' => $outcome['name_similarity'] ?? null,
-                        'sheet_consumer_price' => isset($outcome['sheet_price']) ? (int) $outcome['sheet_price'] : null,
-                        'title' => (string) molavi_domain_py_value($record['Product Name'] ?? null),
-                    ], $snapshot) : null;
-                    if ($match !== null) molavi_domain_reference_match_record($match, $actor);
-                }catch(Throwable $e){error_log('[molavi-native] reference_match_record_failed product='.$productId);}
+                    $record, $headers, [$offer], $now);
                 // The projection records the decision as owner_approved; the
                 // backfill's basis is the 5% reference margin for the
                 // price-checked tiers, so restate it as approved_within_margin
@@ -532,7 +548,10 @@ function molavi_domain_reference_backfill_apply(array $scan, string $actor, ?str
                 }
                 molavi_domain_sheet_cells('Products', $cells);
                 $verified = molavi_domain_records(molavi_domain_sheets(['Products'], true, true)['Products']);
-                $check = $verified[$freshIndex] ?? [];
+                $verifiedIndex = molavi_domain_find_product($verified, $productId);
+                $check = $verifiedIndex === null ? [] : $verified[$verifiedIndex];
+                if (($check['Reference Decision ID'] ?? '') !== $decision['decision_id'])
+                    molavi_domain_fail('reference_product_receipt_mismatch', 503);
                 foreach ($fields as $field => $value) {
                     $actual = $check[$field] ?? '';
                     $matches = is_int($value) || is_float($value)
@@ -540,6 +559,20 @@ function molavi_domain_reference_backfill_apply(array $scan, string $actor, ?str
                         : ((string) $actual === (string) $value);
                     if (!$matches) molavi_domain_fail('reference_product_receipt_mismatch', 503);
                 }
+                // Kept match, after the sheet receipt verifies. The
+                // backfill can adopt the decision if the kept-match write fails.
+                if(function_exists('molavi_domain_reference_match_record'))try{
+                    $match = $snapshot ? molavi_domain_reference_match_from_snapshot([
+                        'product_id' => $productId, 'source' => 'catalog', 'offer_id' => $outcome['offer_id'],
+                        'signature' => $outcome['signature'], 'reference_id' => $outcome['reference_id'],
+                        'price_role' => 'unit', 'snapshot_id' => $outcome['snapshot_id'],
+                        'decision_id' => $decision['decision_id'], 'match_basis' => 'backfill',
+                        'score' => $outcome['score'] ?? null, 'name_similarity' => $outcome['name_similarity'] ?? null,
+                        'sheet_consumer_price' => isset($outcome['sheet_price']) ? (int) $outcome['sheet_price'] : null,
+                        'title' => (string) molavi_domain_py_value($record['Product Name'] ?? null),
+                    ], $snapshot) : null;
+                    if ($match !== null) molavi_domain_reference_match_record($match, $actor);
+                }catch(Throwable $e){error_log('[molavi-native] reference_match_record_failed product='.$productId);}
                 return ['decision_id' => $decision['decision_id']];
             }, 'pipeline');
             $results[] = $outcome + ['written' => true, 'decision_id' => $written['decision_id']];

@@ -17,6 +17,7 @@ foreach($cases as $index=>$case){$db=molavi_domain_db();
   same_order($rows,$data['rows'],$index.'/state/'.$table);}$db->close();
 }
 $catalog=json_decode(file_get_contents(__DIR__.'/fixtures/native-order-catalog-parity.json'),true,128,JSON_THROW_ON_ERROR);
+// Native order quotes use the WooCommerce band before buyer-specific discount caps.
 foreach($catalog['catalogs'] as $index=>$case)same_order(molavi_domain_order_catalog($case['tables']),$case['expected'],'order catalog/'.$index);
 foreach($catalog['suggestions'] as $index=>$case){$a=$case['args'];same_order(molavi_domain_owned_substitutes($a['target_line'],$a['shortfall'],$a['products'],$a['lots'],$a['excluded_skus'],$a['limit']),$case['expected'],'owned substitutes/'.$index);}
 function molavi_domain_sheets($names,$fresh=false,$raw=false){return $GLOBALS['api_tables'];}

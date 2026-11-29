@@ -2,7 +2,7 @@
 /** Reference auto-match backfill — looser matching harness.
  *
  * Proves the tiered rule: tier 1 (>= 0.92, price within 5%) auto-applies as
- * before; tier 2 (no tier-1 candidate, exactly one candidate >= 0.80, price
+ * before; tier 2 (no tier-1 candidate, exactly two candidates >= 0.80, price
  * within 5%, no attribute conflict) auto-applies; a product with no sheet
  * Consumer Price auto-applies only on a near-exact unique name (>= 0.98)
  * and is otherwise a candidate for the owner; ambiguity, a price outside
@@ -90,7 +90,7 @@ $catalog = [
     catalog_row('برنج هاشمی گیلان', 'REF-EX', 300000, 290000, 300000, '', 'برنج', '', '5 کیلوگرم'),
     catalog_row('چای سیاه احمدی', 'REF-NEAR', 100000, 95000, 100000, 'احمد', 'چای'),
     catalog_row('تن ماهی محفل', 'REF-AMB1', 180000, 175000, 180000, 'محفل', 'کنسرو'),
-    catalog_row('تن ماهی محفل', 'REF-AMB2', 190000, 185000, 190000, 'محفل', 'کنسرو'),
+    catalog_row('تن ماهی محفل', 'REF-AMB2', 181000, 175000, 181000, 'محفل', 'کنسرو'),
     catalog_row('آبمیوه سانی', 'REF-OUT', 100000, 95000, 100000, 'سانی نس', 'آبمیوه'),
     catalog_row('سس هزار جزیره', 'REF-CONF', 120000, 115000, 120000, 'روژین', 'سس', 'ملایم'),
 ];
@@ -176,7 +176,7 @@ $decideFor = static function (array $record, array $offer) use ($catalog): array
 /* Tier 1 is unchanged: an exact name with an agreeing price auto-applies. */
 $d = $decideFor($byId('p_tier1'), $offerById('offer-t1'));
 check_true($d['matched'], 'tier1: exact name with agreeing price matches');
-check($d['tier'], 'high', 'tier1: tier is high');
+check($d['tier'], 'full_identity', 'tier1: the full identity takes priority');
 check($d['reference_id'], 'REF-T1', 'tier1: reference id');
 check($d['name_similarity'], 1.0, 'tier1: name similarity 1.0');
 /* Tier 2, just above the 0.80 floor (0.8148): auto-applies on price agreement. */
@@ -188,7 +188,7 @@ check($d['name_similarity'], 0.8148, 'tier2-low: name similarity 0.8148');
 /* Tier 2, mid-band (0.8571). */
 $d = $decideFor($byId('p_tier2_mid'), $offerById('offer-t2b'));
 check_true($d['matched'], 'tier2-mid: 0.8571 name with agreeing price matches');
-check($d['tier'], 'lower_similarity', 'tier2-mid: tier is lower_similarity');
+check($d['tier'], 'full_identity', 'tier2-mid: matching product identity takes priority over text similarity');
 check($d['reference_id'], 'REF-T2B', 'tier2-mid: reference id');
 check($d['name_similarity'], 0.8571, 'tier2-mid: name similarity 0.8571');
 /* Tier 2, just below the 0.92 tier-1 bar (0.9091): matches, but as tier 2, not tier 1. */
@@ -216,18 +216,19 @@ check($d['catalog_price'], 300000.0, 'exact-name: catalog price recorded');
 $d = $decideFor($byId('p_near_candidate'), $offerById('offer-near'));
 check($d['matched'], false, 'near-candidate: 0.963 name with no sheet price does not auto-apply');
 check_true($d['candidate'] ?? false, 'near-candidate: it is a candidate for the owner');
-check($d['reason'], 'unique_name_candidate_no_sheet_price', 'near-candidate: reason');
-check($d['tier'], 'name_candidate', 'near-candidate: tier is name_candidate');
+check($d['reason'], 'identity_match_no_sheet_price', 'near-candidate: reason');
+check($d['tier'], 'identity_candidate', 'near-candidate: tier is name_candidate');
 check($d['reference_id'], 'REF-NEAR', 'near-candidate: reference id');
 check($d['name_similarity'], 0.963, 'near-candidate: name similarity 0.963');
 check($d['catalog_price'], 100000.0, 'near-candidate: catalog price shown to the owner');
 /* Ambiguity: two catalog rows with the same name at 1.0 — nothing matches. */
 $d = $decideFor($byId('p_ambiguous'), $offerById('offer-amb'));
-check($d, ['matched' => false, 'reason' => 'multiple_high_candidates', 'candidate_count' => 2], 'ambiguous: two high candidates left for the owner');
+check($d, ['matched' => false, 'reason' => 'multiple_identity_candidates', 'candidate_count' => 2], 'ambiguous: two high candidates left for the owner');
 /* Tier-2 name (0.88) but the catalog price is 50% off the sheet price: does not match. */
 $d = $decideFor($byId('p_price_out'), $offerById('offer-out'));
 check($d['matched'], false, 'price-out: tier-2 name with a disagreeing price does not match');
-check($d['reason'], 'price_outside_margin', 'price-out: reason');
+check($d['reason'], 'identity_match_price_outside_margin', 'price-out: reason');
+check_true($d['candidate'], 'price-out: mismatch remains an owner candidate');
 check($d['price_ratio'], 0.5, 'price-out: ratio 0.5');
 /* Tier-2 name (0.8125) but a provided attribute conflicts: does not match. */
 $d = $decideFor($byId('p_conflict'), $offerById('offer-conf'));
@@ -245,15 +246,15 @@ check($dry['dry_run'], true, 'dry-run flag echoes true');
 check($dry['snapshot_id'], $snapshotId, 'dry-run reports the active snapshot');
 check($dry['scanned'], 12, 'dry-run scans the 12 undecided products');
 check($dry['matched'], 6, 'dry-run matches six');
-check($dry['candidates'], 1, 'dry-run surfaces one owner candidate');
+check($dry['candidates'], 2, 'dry-run surfaces two owner candidates');
 check(array_column($dry['matches'], 'product_id'),
     ['p_tier1', 'p_tier2_low', 'p_tier2_mid', 'p_tier2_high', 'p_boundary', 'p_exact_name'], 'dry-run match list');
-check(array_column($dry['candidate_list'], 'product_id'), ['p_near_candidate'], 'dry-run candidate list');
+check(array_column($dry['candidate_list'], 'product_id'), ['p_near_candidate','p_price_out'], 'dry-run candidate list');
 check($dry['candidate_list'][0]['reference_id'], 'REF-NEAR', 'dry-run candidate reference');
-check($dry['candidate_list'][0]['tier'], 'name_candidate', 'dry-run candidate tier');
+check($dry['candidate_list'][0]['tier'], 'identity_candidate', 'dry-run candidate tier');
 check($dry['matches'][5]['tier'], 'exact_name', 'dry-run exact-name match tier');
 check($dry['matches'][1]['tier'], 'lower_similarity', 'dry-run tier-2 match tier');
-check($dry['skipped'], ['no_candidate' => 2, 'multiple_high_candidates' => 1, 'price_outside_margin' => 1,
+check($dry['skipped'], ['no_candidate' => 2, 'multiple_identity_candidates' => 1,
     'attribute_conflict' => 1, 'already_matched' => 1], 'dry-run skip reasons');
 check(molavi_domain_json($GLOBALS['backfill_tables']), $beforeTables, 'dry-run leaves the sheets untouched');
 check(molavi_domain_read('reference', static fn(SQLite3 $db) => count(molavi_domain_rows($db, 'SELECT * FROM reference_item_decisions'))), 0, 'dry-run records no decisions');
@@ -261,14 +262,14 @@ check(molavi_domain_read('reference', static fn(SQLite3 $db) => count(molavi_dom
 /* --- API: dry-run is the default when dry_run is omitted --- */
 $default = molavi_domain_reference_api(['action' => 'backfill_reference_matches'], 'wp:7');
 check($default['dry_run'], true, 'omitted dry_run defaults to dry-run');
-check($default['candidates'], 1, 'default dry-run still surfaces the candidate');
+check($default['candidates'], 2, 'default dry-run still surfaces the candidate');
 check(molavi_domain_json($GLOBALS['backfill_tables']), $beforeTables, 'default dry-run leaves the sheets untouched');
 
 /* --- API: write run --- */
 $write = molavi_domain_reference_api(['action' => 'backfill_reference_matches', 'dry_run' => false], 'wp:7');
 check($write['dry_run'], false, 'write run echoes dry_run false');
 check($write['matched'], 6, 'write run matches six');
-check($write['candidates'], 1, 'write run still reports the candidate');
+check($write['candidates'], 2, 'write run still reports the candidate');
 check($write['written'], 6, 'write run writes six');
 check($write['failures'], [], 'write run has no failures');
 check_true(is_string($write['publish_job'] ?? null) && ($write['publish_job'] ?? '') !== '', 'write run queues a publish job for the projection change');
@@ -312,8 +313,8 @@ check($evidenceExact['state'], 'missing', 'evidence: exact-name match without a 
 $again = molavi_domain_reference_api(['action' => 'backfill_reference_matches', 'dry_run' => false], 'wp:7');
 check($again['matched'], 0, 'second run matches nothing');
 check($again['written'], 0, 'second run writes nothing');
-check($again['candidates'], 1, 'second run still surfaces the one candidate');
-check(array_column($again['candidate_list'], 'product_id'), ['p_near_candidate'], 'second run candidate is the same product');
+check($again['candidates'], 2, 'second run still surfaces the two candidates');
+check(array_column($again['candidate_list'], 'product_id'), ['p_near_candidate','p_price_out'], 'second run retains both owner candidates');
 check($again['skipped']['already_matched'] ?? 0, 7, 'second run reports the six matched products plus the pre-existing one as already matched');
 check(molavi_domain_read('reference', static fn(SQLite3 $db) => count(molavi_domain_rows($db, 'SELECT * FROM reference_item_decisions'))), 6, 'second run records no further decisions');
 

@@ -291,7 +291,7 @@ check(step_fact($s, 'تعداد نقل‌قول') === 3, 'cappuccino three marke
 check(abs((float)step_fact($s, 'پراکندگی نقل‌قول‌ها') - 0.236) < 0.001, 'cappuccino quote spread 23.6%');
 check(step_fact($s, 'نتیجهٔ پراکندگی') === 'خارج از باند مجاز', 'cappuccino quote spread outside the 5% band');
 $s = trace_step($capp, 'admission');
-check($s['status'] === 'bad' && $s['status_label'] === 'مسدود', 'cappuccino admission blocked by hold');
+check($s['status'] === 'bad' && $s['status_label'] === 'توقف پذیرش بعدی', 'cappuccino admission blocked by hold');
 check(step_fact($s, 'نتیجه') === 'همهٔ گیت‌ها سبز — آمادهٔ پذیرش', 'cappuccino shadow evaluation still shown');
 check(step_fact($s, 'توقف فعلی') === 'کالا در توقف است.', 'cappuccino current hold shown');
 check(abs((float)step_fact($s, 'نزدیکی به آستانه') - -3.7207) < 0.0001, 'cappuccino closeness -3.7207');
@@ -317,7 +317,7 @@ $s = trace_step($coffee, 'market_agreement');
 check($s['status'] === 'warn', 'coffee market agreement disagrees');
 check(abs((float)step_fact($s, 'پراکندگی نقل‌قول‌ها') - 0.747) < 0.001, 'coffee quote spread 74.7%');
 $s = trace_step($coffee, 'admission');
-check($s['status'] === 'bad' && $s['status_label'] === 'مسدود', 'coffee admission blocked');
+check($s['status'] === 'bad' && $s['status_label'] === 'توقف پذیرش بعدی', 'coffee admission blocked');
 check(step_fact($s, 'توقف فعلی') === 'اختلاف قیمت برای تخفیف کافی نیست.', 'coffee Arm 7 hold reason shown');
 $s = trace_step($coffee, 'verdict');
 check($s['status'] === 'info' && step_fact($s, 'داوری') === 'هنوز داوری ثبت نشده', 'coffee has no verdict yet');

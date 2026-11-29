@@ -114,6 +114,7 @@ function molavi_domain_reference_refresh_view(SQLite3 $db,float $now): ?array {
     $row['stalled']=$row['state']==='running'&&$lockExpired
         &&(($updated>0&&$now-$updated>600)||($updated===0&&$last!==null&&$now-$last>600));
     if($row['stalled'])$row['retry_at']=$row['lock_expires']!==null?(int)max((int)$now,(int)$row['lock_expires']):(int)$now;
+    if($row['state']!=='running')unset($row['stalled'],$row['lock_expires']);
     return $row;
 }
 function molavi_domain_reference_refresh(bool $force=false,?callable $fetch=null,?float $clock=null,?string $expected=null,bool $checkExpected=false): array {

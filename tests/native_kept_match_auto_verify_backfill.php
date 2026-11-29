@@ -100,9 +100,9 @@ function cleanup() {
     @rmdir($root);
 }
 
-$now = molavi_domain_timestamp('2026-11-26T12:00:00+00:00');
+$now = time();
 $nowInt = (int) $now;
-$isoNow = '2026-11-26T12:00:00+00:00';
+$isoNow = gmdate('Y-m-d\TH:i:s+00:00', $nowInt);
 $freshIso = gmdate('Y-m-d\TH:i:s+00:00', $nowInt - 3600);
 
 /* --- 26-column catalog rows (schema v2): [0]-[20] as v1, [21]-[25] new --- */

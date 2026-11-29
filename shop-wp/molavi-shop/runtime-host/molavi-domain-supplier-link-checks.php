@@ -394,6 +394,9 @@ function molavi_domain_supplier_item_prices(string $text, string $productName, a
         $line=trim(molavi_domain_extract_label_text($line));
         if($line==='')continue;
         $labels=molavi_domain_extract_price_labels($line);
+        if (!$labels && preg_match('/^قیمت\s*[:：]\s*/u', $line, $label)) {
+            $labels = [['role'=>'stated', 'start'=>0, 'end'=>strlen($label[0])]];
+        }
         $prefix=$labels?substr($line,0,$labels[0]['start']):$line;
         $lineKey = $titleKey($prefix);
         $withoutCount = preg_replace('~\s+'.$count.'$~uD', '', $lineKey);
@@ -420,6 +423,7 @@ function molavi_domain_supplier_item_prices(string $text, string $productName, a
             $end=$labels[$i+1]['start']??strlen($line);
             $suffix=substr($line,$label['end'],$end-$label['end']);
             if(!preg_match($money,$suffix,$m))continue;
+            if ($role === 'stated' && empty($m['currency'])) continue;
             $raw=$m['amount'];
             $grouped=preg_match('~^\d{1,3}(?:[,٬٫./]\d{3})+$~uD',$raw);
             $value=(float)($grouped?preg_replace('/\D/','',$raw):str_replace('٫','.',$raw));

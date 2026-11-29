@@ -19,6 +19,10 @@ function molavi_domain_sheet_fields($name, $row, $headers, $values) {
     foreach ($values as $field => $value) $GLOBALS['backfill_tables'][$name][$row - 1][array_search($field, $headers, true)] = $value;
 }
 function molavi_domain_sheet_cells($name, $updates) {
+    if (!empty($GLOBALS['backfill_interrupt_once'])) {
+        $GLOBALS['backfill_interrupt_once'] = false;
+        throw new MolaviWorkflowError('fixture_sheet_write_failed', 503);
+    }
     foreach ($updates as $update) {
         if (!preg_match('/^([A-Z]+)(\d+)$/D', $update['range'], $m)) throw new RuntimeException('unsupported range ' . $update['range']);
         $col = 0;
@@ -156,10 +160,11 @@ check_true($d['matched'], '(a2) single candidate within 5% matches');
 check($d['reference_id'], 'REF-002', '(a2) reference id');
 check($d['price_ratio'], 0.0196, '(a2) price ratio ~2%');
 $d = $decideFor($byId('p_multiple'), $offerById('offer-3'));
-check($d, ['matched' => false, 'reason' => 'multiple_high_candidates', 'candidate_count' => 2], '(b) multiple high candidates left for the owner');
+check($d, ['matched' => false, 'reason' => 'multiple_identity_candidates', 'candidate_count' => 2], '(b) multiple high candidates left for the owner');
 $d = $decideFor($byId('p_price_out'), $offerById('offer-4'));
 check($d['matched'], false, '(c) price outside 5% not matched');
-check($d['reason'], 'price_outside_margin', '(c) reason');
+check($d['reason'], 'identity_match_price_outside_margin', '(c) reason');
+check_true($d['candidate'], '(c) differing price remains an owner candidate');
 $d = $decideFor($byId('p_no_candidate'), $offerById('offer-5'));
 check($d, ['matched' => false, 'reason' => 'no_candidate'], '(d) no candidate not matched');
 $d = $decideFor($byId('p_no_price'), $offerById('offer-6'));
@@ -178,11 +183,11 @@ check($dry['dry_run'], true, 'dry-run flag echoes true');
 check($dry['snapshot_id'], $snapshotId, 'dry-run reports the active snapshot');
 check($dry['scanned'], 7, 'dry-run scans the 7 undecided products');
 check($dry['matched'], 3, 'dry-run matches exactly the three unambiguous products (two price-agreed, one exact name without a sheet price)');
-check($dry['candidates'], 0, 'dry-run surfaces no owner candidates in this fixture set');
+check(array_column($dry['candidate_list'], 'product_id'), ['p_price_out'], 'dry-run surfaces the outside-margin item for the owner');
 check(array_column($dry['matches'], 'product_id'), ['p_match_exact', 'p_match_margin', 'p_no_price'], 'dry-run match list');
 check($dry['matches'][0]['reference_id'], 'REF-001', 'dry-run match reference');
 check($dry['matches'][0]['price_ratio'], 0.0, 'dry-run match ratio');
-check($dry['skipped'], ['multiple_high_candidates' => 1, 'price_outside_margin' => 1, 'no_candidate' => 1,
+check($dry['skipped'], ['multiple_identity_candidates' => 1, 'no_candidate' => 1,
     'attribute_conflict' => 1, 'already_matched' => 1], 'dry-run skip reasons');
 check(molavi_domain_json($GLOBALS['backfill_tables']), $beforeTables, 'dry-run leaves the sheets untouched');
 check(molavi_domain_read('reference', static fn(SQLite3 $db) => count(molavi_domain_rows($db, 'SELECT * FROM reference_item_decisions'))), 0, 'dry-run records no decisions');
@@ -193,6 +198,14 @@ check($default['dry_run'], true, 'omitted dry_run defaults to dry-run');
 check(molavi_domain_json($GLOBALS['backfill_tables']), $beforeTables, 'default dry-run leaves the sheets untouched');
 
 /* --- API: write run --- */
+$scan = molavi_domain_reference_backfill_scan($GLOBALS['backfill_tables'], molavi_domain_reference_active());
+$firstMatch = array_values(array_filter($scan['outcomes'], static fn($row) => $row['status'] === 'matched'))[0];
+$GLOBALS['backfill_interrupt_once'] = true;
+$interrupted = molavi_domain_reference_backfill_apply(['outcomes'=>[$firstMatch]], 'wp:7')[0];
+check($interrupted['error'], 'fixture_sheet_write_failed', 'interrupted approval stamping is reported');
+$priorDecision = molavi_domain_reference_latest($firstMatch['case_id']);
+check_true($priorDecision !== null, 'an interrupted write retains its audited decision');
+check(molavi_domain_reference_match_get($firstMatch['product_id']), null, 'no kept match precedes the sheet receipt');
 $write = molavi_domain_reference_api(['action' => 'backfill_reference_matches', 'dry_run' => false], 'wp:7');
 check($write['dry_run'], false, 'write run echoes dry_run false');
 check($write['matched'], 3, 'write run matches three');
@@ -208,6 +221,7 @@ check($exact['Reference Price Role'], 'unit', 'write: price role unit (consumer 
 check((float) $exact['Reference Price Change Percent'], 0.0, 'write: change percent 0 for exact agreement');
 check_true($exact['Reference Price Checked At'] !== '', 'write: checked-at stamped');
 check_true($exact['Reference Decision ID'] !== '', 'write: decision id on the card');
+check($exact['Reference Decision ID'], $priorDecision['decision_id'], 'retry uses the original decision receipt');
 check($exact['Reference Review Reason'], '', 'write: review reason cleared');
 $margin = $byId('p_match_margin');
 check($margin['Reference Match ID'], 'REF-002', 'write: margin match id on the card');
@@ -238,7 +252,7 @@ check($evidenceExact['amount'], 100000, 'evidence: current amount is the sheet c
  * sheet price, so a within-5% but unequal match is recorded yet stays unverified until the
  * deadline is relaxed to the margin. The backfill does not paper over this. */
 $evidenceMargin = molavi_domain_regular_price_evidence($byId('p_match_margin'), $offerById('offer-2'), null, time());
-check($evidenceMargin['state'], 'unverified', 'evidence: within-5% but unequal match stays unverified under the exact-equality deadline');
+check($evidenceMargin['state'], 'current', 'evidence: a trusted catalog reference within 5% verifies the displayed amount');
 
 /* Known limit, asserted honestly: the exact-name match records the reference but the product has
  * no sheet Consumer Price, so the evidence is still missing until the regular-price sync writes

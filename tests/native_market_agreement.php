@@ -226,12 +226,14 @@ try {
     check_agreement($e->getMessage() === 'verification_rejected', 'an unknown method is rejected');
 }
 
-// --- Supplier-prices GET attaches the agreement check to the card ---
+// --- Current evidence is available on the dedicated market agreement route ---
 $priceOffers = molavi_domain_supplier_prices_api('GET', null, 'wp:7')['offers'];
-$cardA = array_values(array_filter($priceOffers, static fn($row) => $row['product_id'] === 'agree-a'))[0];
-check_agreement(($cardA['market_agreement']['outcome'] ?? '') === 'agree'
-    && ($cardA['market_agreement']['check_ref'] ?? '') === molavi_domain_market_agreement_ref('agree-a', $now),
-    'supplier-prices GET carries the market agreement onto the product card');
+check_agreement(!in_array('agree-a', array_column($priceOffers, 'product_id'), true),
+    'supplier-prices GET excludes the already current offer');
+$marketDetail = molavi_domain_market_agreement_api('GET', ['product_id'=>'agree-a'], null, 'wp:7');
+check_agreement(($marketDetail['check']['outcome'] ?? '') === 'agree'
+    && ($marketDetail['check']['check_ref'] ?? '') === molavi_domain_market_agreement_ref('agree-a', $now),
+    'market agreement GET carries the verification receipt for the individual product');
 
 // --- Revision re-arms: a changed supplier price is due again and re-verifies ---
 $saleIndex = array_search('Sale Price', $headers, true);
