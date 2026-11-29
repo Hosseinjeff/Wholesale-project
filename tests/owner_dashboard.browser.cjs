@@ -298,7 +298,7 @@ const fixtures={
   const product=fixtures['/pipeline/product-status-snapshots'].products[0];
   product.sale_offer_blocker='regular_price';
   const offer=fixtures['/pipeline/supplier-price-evidence'].offers[0];
-  offer.link_check={outcome:'changed',live_price:127000,checked_at:Math.round(Date.now()/1000)};
+  offer.link_check={outcome:'changed',offer_id:product.latest_offer_id,live_price:127000,checked_at:Math.round(Date.now()/1000)};
   await mount('&product_id=1');
   const card=page.locator('.md-product-card').filter({hasText:product.product_name});
   const regular=card.getByRole('tab',{name:'قیمت عادی؛ نیازمند اقدام'});
@@ -319,6 +319,17 @@ const fixtures={
   assert.equal(await form.locator('[name="sale_price"]').inputValue(),'127000');
   assert.equal(await card.getByRole('button',{name:'بازگرداندن همین بررسی',exact:true}).count(),1);
 
+  dashboardDismissals=[{task_key:'market_prices|product%3A1'}];
+  product.sale_offer_blocker='regular_price';
+  await mount('&product_id=1');
+  await card.getByRole('button',{name:'بررسی قیمت تازه',exact:true}).click();
+  await form.getByRole('button',{name:'پذیرفتن قیمت تازه و تأیید',exact:true}).waitFor();
+
+  offer.link_check.offer_id='a-different-offer';
+  await mount('&product_id=1');
+  assert.equal(await card.getByRole('button',{name:'بررسی قیمت تازه',exact:true}).count(),0);
+
+  offer.link_check.offer_id=product.latest_offer_id;
   product.source_integrity_issues=['offer_not_found'];
   await mount('&product_id=1');
   await card.getByRole('tab',{name:'پیام تأمین‌کننده؛ نیازمند اقدام'}).waitFor();

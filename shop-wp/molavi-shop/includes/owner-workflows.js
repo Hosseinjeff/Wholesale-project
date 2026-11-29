@@ -1289,10 +1289,17 @@
     }
 
     function workbenchCanReviewSupplierChange(product) {
-        if (!workbenchHasChangedLinkCheck(product)) return false;
-        const dismissed = workbenchIsDismissed(product, 'supplier_prices');
-        if (workbenchPendingAction(product) === 'supplier_prices') return dismissed;
-        return workbenchActionKey(product) === 'market_prices' && !dismissed;
+        const change = workbenchHasChangedLinkCheck(product);
+        if (!change) return false;
+        const action = workbenchActionKey(product);
+        if (action === 'market_prices') return !workbenchIsDismissed(product, 'supplier_prices');
+        // The saved dismissal still governs the queue. The card can show
+        // a verified price for its current offer alongside that dismissal.
+        return action === 'deferred'
+            && Boolean(product.status?.latest_offer_id)
+            && change.link_check.offer_id === product.status.latest_offer_id
+            && !product.status.source_integrity_issues?.length
+            && !product.conflicts.length;
     }
 
     function workbenchRestoreKeys(product) {
