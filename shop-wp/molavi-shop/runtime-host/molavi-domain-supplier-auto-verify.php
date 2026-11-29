@@ -197,6 +197,7 @@ function molavi_domain_auto_verify_check(array $record, array $offer, int $now):
     // a price the supplier leg has nothing to certify. The operator
     // path still applies: once a real price is registered (G1), the
     // primary revision takes over and the checks re-arm on it.
+    if (!function_exists('molavi_domain_source_revision_primary')) return $no('source_revision_unavailable');
     if (molavi_domain_source_revision_primary($record) === '') return $no('no_supplier_price');
     // Idempotency at the gate, so the dry-run count equals the live write
     // count — but freshness-aware: evidence verified within the 14-day
@@ -591,6 +592,8 @@ function molavi_domain_auto_verify_one(array $record, array $offer, int $now, ?s
  */
 function molavi_domain_auto_verify_tick(int $now, ?string $isoNow = null, bool $dryRun = false,
     int $cap = MOLAVI_AUTO_VERIFY_PER_TICK): array {
+    if (!function_exists('molavi_domain_source_revision_primary'))
+        return ['ok'=>false, 'dry_run'=>$dryRun, 'error'=>'source_revision_unavailable'];
     $isoNow = $isoNow ?? molavi_domain_now();
     $cap = max(0, $cap);
     $queue = molavi_domain_read('pipeline', static fn(SQLite3 $db) => molavi_domain_rows($db,
