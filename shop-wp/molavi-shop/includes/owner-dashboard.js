@@ -1549,8 +1549,100 @@
             }
             const panel=el('div');view.append(panel);(hooks.renderSources||model.renderSources)(panel,context);return view;
         }
+        function workflowReportView() {
+            const report=el('section',null,'md-source-context');
+            report.append(el('h2','گزارش دریافت تا پذیرش'));
+            const linkChecks=model.data.supplier_link_checks;
+            const checks=linkChecks?.counts;
+            if (checks) report.append(el('p',
+                `${fa(checks.confirmed)} تأیید شده · ${fa(checks.pending)} در صف دریافت · ${fa(checks.escalated)} نیازمند پیگیری`));
+            if (linkChecks?.transport?.paused) {
+                const retry=Number(linkChecks.transport.next_retry_at);
+                report.append(el('p','دریافت پیام‌های تأمین‌کننده موقتاً متوقف است.'
+                    +(retry>0?' تلاش بعدی: '+localDateTime.format(retry*1000):'')));
+            }
+            const autopilot=model.data.autopilot;
+            if (autopilot?.settings) {
+                const {master_enabled:master,rule_modes:modes,shadow_enabled:shadow}=autopilot.settings;
+                const mode=master&&modes?.gA==='live'?'پذیرش خودکار فعال است.'
+                    :shadow?'پذیرش در حالت ارزیابی است.':'پذیرش خودکار غیرفعال است.';
+                report.append(el('p',mode));
+            }
+            const tick=autopilot?.ticks?.find(item=>item.provenance==='live');
+            if (tick?.created_at>0) {
+                report.append(el('p',`آخرین اجرای خودکار · ${localDateTime.format(tick.created_at*1000)} · ${fa(tick.live)} اقدام · ${fa(tick.holds)} توقف`));
+            }
+            if (!Array.isArray(model.data.product_status?.products)) {
+                report.append(el('p','وضعیت محصولات هنوز دریافت نشده است.'));
+                return report;
+            }
+            const updated=model.formatDate(model.data.product_status.generated_at);
+            if (updated) report.append(el('p','زمان دریافت وضعیت محصولات: '+updated));
+            const errors=model.errors;
+            if (['product_status','ai_confirmations','reference_items','supplier_link_checks','autopilot']
+                .some(key=>errors[key])) {
+                report.append(el('p','بخشی از داده‌ها در دسترس نیست؛ این گزارش ممکن است کامل یا به‌روز نباشد.'));
+            }
+            const groups=new Map([
+                ['retrieval',{label:'پیگیری منبع',products:[]}],
+                ['assessment',{label:'ارزیابی مشخصات و قیمت',products:[]}],
+                ['admission',{label:'در انتظار پذیرش',products:[]}],
+                ['held',{label:'توقف پذیرش یا انتشار',products:[]}],
+                ['admitted',{label:'پذیرفته‌شده، در انتظار انتشار',products:[]}],
+                ['published',{label:'منتشرشده',products:[]}],
+                ['excluded',{label:'رد یا کنارگذاشته‌شده',products:[]}],
+                ['unknown',{label:'بدون نتیجهٔ ثبت‌شده',products:[]}],
+            ]);
+            for (const product of model.products) {
+                if (product.listing) continue;
+                const source=sourceFor(product);
+                const id=product.product_id||source.offer_id||source.case_id;
+                if (!id) continue;
+                const action=next(product);
+                const record=product.status;
+                const admission=record?.step_trace?.autopilot;
+                let group='admission';
+                if (action==='deferred'||record?.status==='not_product') group='excluded';
+                else if (action==='source_integrity') group='retrieval';
+                else if (['ai','references','supplier_prices','market_prices','conflicts'].includes(action)) group='assessment';
+                else if (action==='stock'||saleClosed(product)||product.holds.length||admission?.state==='blocked'||model.autopilotHold?.(product))
+                    group='held';
+                else if (published(product)) group='published';
+                else if (admission?.state==='admitted') group='admitted';
+                else if (!admission) group='unknown';
+                groups.get(group).products.push({product,source,id});
+            }
+            for (const {label,products} of groups.values()) {
+                const title=`${label} · ${fa(products.length)}`;
+                if (!products.length) {
+                    report.append(el('p',title));
+                    continue;
+                }
+                const details=el('details',null,'md-workflow-group');
+                const list=el('ul');
+                const pageSize=24;
+                let offset=0;
+                const more=button('موارد بیشتر',()=>appendCases(),'md-link');
+                function appendCases() {
+                    for (const {product,source,id} of products.slice(offset,offset+pageSize)) {
+                        const row=el('li');
+                        const kind=product.product_id?'product_id':source.offer_id?'offer_id':'case_id';
+                        row.append(button(product.name||id,()=>reviewInboxItem(kind,String(id)),'md-link'),
+                            el('span',' · '+stateLabel(product)[0]));
+                        list.append(row);
+                    }
+                    offset+=pageSize;
+                    more.hidden=offset>=products.length;
+                }
+                details.addEventListener('toggle',()=>{if(details.open&&offset===0)appendCases();});
+                details.append(el('summary',title),list,more);
+                report.append(details);
+            }
+            return report;
+        }
         function systemView() {
             const view=el('section');view.append(el('h1','وضعیت سیستم'));
+            view.append(workflowReportView());
             if (hooks.readActivity) view.appendChild(systemActivity);
             const operations=model.data.operations?.operations;
             const counts=operations?.by_state && {...operations.by_state};
@@ -1807,7 +1899,7 @@
         }
         async function reviewInboxItem(kind,id,fallbackProduct='') {
             clearSelection(true);
-            state.scope='all';state.action='';state.search='';state.channel='';
+            state.scope='all';state.action='';state.search='';state.channel='';state.risk='';state.held=false;state.step='';state.stepReason='';
             state.focusType=kind;state.focus=id;
             const product=model.products.find(matches);
             function openCard(current) {

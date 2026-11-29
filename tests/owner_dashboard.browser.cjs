@@ -294,6 +294,32 @@ const fixtures={
   for(const file of ['reference-snapshots.js','owner-dashboard.js','owner-workflows.js'])await page.addScriptTag({content:fs.readFileSync(base+file,'utf8')});
   await page.waitForSelector('.md-product-card');
  }
+ if (process.env.MOLAVI_WORKFLOW_REPORT_ONLY==='1') {
+  const products=fixtures['/pipeline/product-status-snapshots'].products;
+  for (let index=1;index<=26;index++) {
+   products.push({product_id:'admitted-'+index,product_name:'کالای آزمایشی '+index,
+    latest_offer_id:'admitted-offer-'+index,status:'imported',publication_needed:true,
+    step_trace:{autopilot:{state:'admitted',tier:'green'},steps:[]}});
+  }
+  await mount('&risk=none');
+  await page.getByRole('button',{name:'وضعیت سیستم',exact:true}).click();
+  await page.getByRole('heading',{name:'گزارش دریافت تا پذیرش'}).waitFor();
+  const group=page.locator('.md-workflow-group').filter({hasText:'پذیرفته‌شده، در انتظار انتشار'});
+  await group.getByText('پذیرفته‌شده، در انتظار انتشار · ۲۶',{exact:true}).click();
+  await group.getByRole('button',{name:'کالای آزمایشی 24',exact:true}).waitFor();
+  assert.equal(await group.locator('li').count(),24);
+  await group.getByRole('button',{name:'موارد بیشتر'}).click();
+  assert.equal(await group.locator('li').count(),26);
+  await group.getByRole('button',{name:'کالای آزمایشی 26',exact:true}).click();
+  await page.locator('.md-product-card').filter({hasText:'کالای آزمایشی 26'}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('product_id'),'admitted-26');
+  assert.equal(new URL(page.url()).searchParams.has('risk'),false);
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(writes,[]);
+  console.log('PASS workflow report counts, paginated drill-down, and read-only product navigation');
+  await browser.close();
+  return;
+ }
  await mount();
  assert.equal(await page.locator('.md-product-card').count(),2,'ready work includes extraction with no active reference');
  assert.match(await page.locator('.md-product-card').first().innerText(),/بیسکویت شکلاتی/);
