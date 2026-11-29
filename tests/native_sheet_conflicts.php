@@ -29,4 +29,24 @@ foreach($fixture['api'] as $case){conflict_seed('pipeline',$case['seed']);$GLOBA
     try{$actual=molavi_domain_sheet_conflicts_api($case['method'],$case['body'],'wp:7');$status=200;}catch(MolaviWorkflowError $e){$actual=['ok'=>false,'error'=>$e->getMessage()]+$e->details;$status=$e->status;}
     conflict_same($status,$case['status'],'API status/'.$case['name']);conflict_same($actual,$case['expected'],'API receipt/'.$case['name']);
     conflict_same(conflict_state(),$case['after'],'durable audit/'.$case['name']);conflict_same($GLOBALS['conflict_tables'],$case['after_tables'],'cell writes/'.$case['name']);}
+$review=$fixture['reviews'][0];
+conflict_seed('reference',$review['seed']);
+conflict_seed('pipeline',[]);
+$offer=$review['offer'];
+$headers=molavi_domain_product_headers();
+$product=molavi_domain_product_row($headers,$review['product'],molavi_domain_message_from_offer($offer),$clock);
+$field='Reference Price Checked At';
+$posted='2026-11-17T00:30:00+00:00';
+$product[array_search($field,$headers,true)]=$posted;
+$row=array_combine($headers,$product);
+$GLOBALS['conflict_tables']=['Products'=>[$headers,$product],'Offers'=>[array_keys($offer),array_values($offer)]];
+$GLOBALS['conflict_reads']=0;
+$GLOBALS['conflict_mode']='';
+$id=molavi_domain_record_sheet_conflict(['product_id'=>$row['Product ID'],'product_name'=>$row['Product Name'],
+    'channel'=>$row['Channel Username'],'field'=>$field,'source_revision'=>$offer['Offer ID']],'',$clock,$posted);
+$body=['conflict_id'=>$id,'choice'=>'server','note'=>'Replay the saved reference check','expected_revision'=>$offer['Offer ID']];
+$receipt=molavi_domain_sheet_conflicts_api('POST',$body,'wp:7');
+conflict_same($receipt['ok'],true,'timestamp-only conflict can resolve against the stored observation clock');
+conflict_same(molavi_domain_records($GLOBALS['conflict_tables']['Products'])[0][$field],$clock,'resolution preserves the original observation time');
+conflict_same(molavi_domain_sheet_conflicts_api('POST',$body,'wp:7')['idempotent'],true,'the same timestamp decision can be retried');
 foreach(glob($root.'/*') as $file)unlink($file);rmdir($root);echo 'PASS native Sheet conflicts '.$count." checks\n";
