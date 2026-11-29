@@ -41,16 +41,42 @@ function molavi_domain_link_check_regular_deadline(array $record,array $offer,in
         if (!function_exists('molavi_domain_read')||!function_exists('molavi_domain_supplier_link_check_row')) return 0;
         $check=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>molavi_domain_supplier_link_check_row($db,$id));
     }
-    if (!$check||($check['outcome']??'')!=='unchanged'||($check['reason_code']??'')!=='identical') return 0;
+    if (!$check) return 0;
     $checkedAt=(int)($check['checked_at']??0);
     if ($checkedAt<=0||$checkedAt>$now||$checkedAt+14*86400<=$now) return 0;
     $sheetSale=(string)molavi_domain_py_value($record['Sale Price']??null);
-    if ((string)($check['stored_sale_price']??'')!==$sheetSale) return 0;
     $raw=molavi_domain_positive_price($record['Consumer Price']??null)?:molavi_domain_positive_price($record['Actual Price']??null);
     $offerPrice=molavi_domain_positive_price($offer['Consumer Price']??null)?:molavi_domain_positive_price($offer['Actual Price']??null);
     if ($raw<=0||$offerPrice!==$raw) return 0;
     if (($offer['Offer ID']??null)!==($record['Latest Offer ID']??'')) return 0;
-    return $checkedAt+14*86400;
+    $deadline=$checkedAt+14*86400;
+    if(($check['outcome']??'')==='unchanged'&&($check['reason_code']??'')==='identical')
+        return (string)($check['stored_sale_price']??'')===$sheetSale?$deadline:0;
+
+    // The accepted post can change its supplier amount while explicitly
+    // repeating the same regular amount. Renew the displayed regular
+    // value only when the exact checked supplier transition has landed.
+    if(($check['outcome']??'')!=='changed'||($check['reason_code']??'')!=='price_changed'
+        ||!empty($check['lease'])||!empty($check['consecutive_failures'])||empty($check['route'])
+        ||empty($check['live_text'])||empty($check['stored_message'])
+        ||($check['offer_id']??null)!==$offer['Offer ID']
+        ||!function_exists('molavi_domain_accepted_price_post_key'))return 0;
+    $sourceUrl=(string)(($record['Source Post URL']??'')?:($offer['Source Post URL']??''));
+    $checkedPost=molavi_domain_accepted_price_post_key((string)($check['url']??''));
+    if($checkedPost===''||($sourceUrl!==''&&molavi_domain_accepted_price_post_key($sourceUrl)!==$checkedPost))return 0;
+    $original=trim((string)($record['Original Message']??''));
+    if($original===''||trim((string)$check['stored_message'])!==$original
+        ||trim((string)($offer['Original Message']??''))!==$original)return 0;
+    $previous=molavi_domain_positive_price($record['Previous Sale Price']??null);
+    $sale=molavi_domain_positive_price($sheetSale);
+    if($previous<=0||$sale<=0||$sale>=$raw||$previous===$sale
+        ||$previous!==molavi_domain_positive_price($check['stored_sale_price']??null)
+        ||$sale!==molavi_domain_positive_price($check['live_price']??null))return 0;
+    $before=array_replace($record,['Sale Price'=>$check['stored_sale_price']]);
+    if(($check['source_revision']??'')!==molavi_domain_source_revision($before))return 0;
+    $spec=[];
+    $prices=molavi_domain_supplier_item_prices((string)$check['live_text'],(string)($record['Product Name']??''),$spec,true);
+    return array_keys($prices['consumer']??[])===[$raw]?$deadline:0;
 }
 
 function molavi_domain_regular_price_evidence(array $record,array $offer,?array $market,int $now): array {
