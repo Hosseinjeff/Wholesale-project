@@ -28,5 +28,19 @@ foreach($fixture['backlog_api'] as $case){recovery_seed($case['seed']);$GLOBALS[
 $intruder=['store'=>'pipeline','name'=>'publication','owner'=>str_repeat('f',32),'action'=>'acquire'];
 $nested=molavi_domain_lock('publication',static fn()=>molavi_domain_lock('publication',static fn()=>molavi_state_lease($intruder)['acquired']));
 recover_same($nested,false,'nested publication work retains its one shared lease');recover_same(molavi_state_lease($intruder)['acquired'],true,'outer callback releases the lease after nested work');$intruder['action']='release';molavi_state_lease($intruder);
+$intruder['action']='acquire';
+molavi_state_lease($intruder);
+try{molavi_domain_lock('publication',static fn()=>false);$blocked=false;}
+catch(MolaviWorkflowError $e){$blocked=$e->getMessage()==='workflow_busy_retry';}
+recover_same($blocked,true,'native recovery cannot revoke an external lease');
+molavi_state_lease(array_replace($intruder,['action'=>'release']));
+$file=fopen(molavi_state_path('pipeline').'.publication.lock','c');
+flock($file,LOCK_EX);
+molavi_state_lease($intruder,true);
+try{molavi_domain_lock('publication',static fn()=>false);$blocked=false;}
+catch(MolaviWorkflowError $e){$blocked=$e->getMessage()==='workflow_busy_retry';}
+recover_same($blocked,true,'active native lease stays fenced by its file lock');
+fclose($file);
+recover_same(molavi_domain_lock('publication',static fn()=>true),true,'new native worker recovers a terminated native lease immediately');
 foreach([['0.0',-1],['0',0],[0.5,0],[true,1],['invalid',-1],[null,0],['۱_۰',10]] as [$value,$expected])recover_same(molavi_domain_recovery_images_left($value),$expected,'strict image receipt conversion');
 foreach(glob($root.'/*') as $file)unlink($file);rmdir($root);echo 'PASS native publication recovery '.$count." cases\n";
