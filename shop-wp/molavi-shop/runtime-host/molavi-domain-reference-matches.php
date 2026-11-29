@@ -77,8 +77,8 @@ const MOLAVI_REFERENCE_MATCH_BASES = ['auto_exact', 'auto_price_agreed', 'auto_e
 const MOLAVI_REFERENCE_MATCH_STATUSES = ['active', 'needs_review', 'retired'];
 // The 5% rule shared with molavi_domain_reference_product_changes() and
 // MOLAVI_REFERENCE_BACKFILL_MARGIN: a reference price move at or under
-// this margin is ledger-only. Larger moves require review unless the site
-// explicitly enables automatic adoption for kept matches.
+// this margin is ledger-only. A larger clean move goes to the accepted
+// supplier post verifier on hosts where that workflow is available.
 const MOLAVI_REFERENCE_MATCH_MARGIN = 0.05;
 // Near-exact name bar for a code-change relink, the same bar as
 // MOLAVI_REFERENCE_BACKFILL_EXACT_NAME_SIMILARITY.
@@ -453,7 +453,8 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
     if ($newId === '') molavi_domain_fail('invalid_snapshot', 400);
     $nowIso = $clock ?? molavi_domain_now();
     $now = (int) (molavi_domain_timestamp($nowIso) ?? time());
-    $autoAdopt = defined('MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN')
+    $autoAdopt = !function_exists('molavi_domain_accepted_price_watch_request')
+        && defined('MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN')
         && MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN === true;
     $summary = $active['change_summary'] ?? [];
     $changeIds = [];
@@ -491,7 +492,7 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
     $counts = ['checked' => 0, 'unchanged' => 0, 'retained' => 0, 'relinked' => 0, 'needs_review' => 0,
         'removed' => 0, 'auto_retired' => 0, 'removed_waiting' => 0, 'removed_returned' => 0,
         'identity_changed' => 0, 'price_unavailable' => 0, 'outside_margin' => 0,
-        'auto_adopted' => 0,
+        'auto_adopted' => 0, 'waiting_for_accepted_post' => 0,
         'skipped_needs_review' => 0, 'already_current' => 0, 'sheet_skipped' => 0];
     $outcomes = [];
     $rolePrice = static function (array $match, string $role): ?int {
@@ -723,6 +724,14 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
         }
         $saleNotBelowRegular = (count($newRow) === 26 && (string) ($newRow[25] ?? '') === 'sale_not_below_regular')
             || ($newRegular !== null && $newRole >= $newRegular);
+        if(!$saleNotBelowRegular&&$product!==null&&function_exists('molavi_domain_accepted_price_watch_request')){
+            $cataloguePrice=molavi_domain_positive_price($newRow[5]??null);
+            if($cataloguePrice>0&&molavi_domain_accepted_price_watch_request($product['record'],$referenceId,$newId,$cataloguePrice,$now)){
+                $outcomes[]=array_merge($base,['outcome'=>'waiting_for_accepted_post','db_prices'=>$newPricesRow,'db_snapshot'=>$newId]);
+                $counts['waiting_for_accepted_post']++;
+                continue;
+            }
+        }
         if (!$autoAdopt || $saleNotBelowRegular) {
             $code = $saleNotBelowRegular ? 'sale_not_below_regular' : 'outside_margin';
             $reason = $saleNotBelowRegular

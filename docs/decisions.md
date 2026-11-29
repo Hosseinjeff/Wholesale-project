@@ -686,10 +686,10 @@ Do not record suggested options, silence, or previously inferred preferences as 
   unchanged, adopt a valid catalog value and notify the owner. Subsequent price
   checks follow the same post, including edits to it. Switch to a different post
   automatically when it becomes the accepted source on the product card.
-- The selected-message rule is pending implementation. The release candidate
-  defaults to owner review for larger moves and allows a protected configuration
-  to opt into the existing catalog adoption behavior. Source identity conflicts
-  and anomalous prices require review.
+- The candidate records the selected-post check before changing a price. Its
+  receipt ties the check to the accepted offer and the current catalog snapshot,
+  and records an informational report entry if the catalog value is adopted.
+  Source identity conflicts and anomalous prices require review.
 - Automatic verification can use a trusted catalog regular price within 5% of the
   displayed regular price. The tolerance is inclusive and does not change the
   displayed price. A supply-only catalog price cannot verify a regular price.

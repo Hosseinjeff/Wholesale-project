@@ -141,7 +141,11 @@ function molavi_domain_reference_complete(array $snapshot,?array $previous,bool 
                     $table=molavi_domain_sheets(['Products'],true)['Products'];$headers=$table[0]??[];
                     foreach(molavi_domain_records($table) as $record){$source=(string)($record['Reference Snapshot ID']??'');
                         if($source!==''&&$source!==$snapshot['snapshot_id']&&$source!==($previous['snapshot_id']??null)&&!array_key_exists($source,$older))$older[$source]=molavi_domain_reference_snapshot($source)??[];}
-                    $changes=molavi_domain_reference_product_changes(molavi_domain_records($table),$previous,$snapshot,$older,$affected);
+                    $deferred=function_exists('molavi_domain_accepted_price_watches')
+                        ?molavi_domain_read('pipeline','molavi_domain_accepted_price_watches'):[];
+                    $eligible=array_filter(molavi_domain_records($table),
+                        static fn(array $record):bool=>!isset($deferred[(string)($record['Product ID']??'')]));
+                    $changes=molavi_domain_reference_product_changes($eligible,$previous,$snapshot,$older,$affected);
                     $cells=[];foreach($changes['updates'] as $update){
                         // Keep each product's reference fields in the same atomic Sheets request.
                         if($cells&&count($cells)+count($update['fields'])>500){molavi_domain_sheet_cells('Products',$cells);$cells=[];}

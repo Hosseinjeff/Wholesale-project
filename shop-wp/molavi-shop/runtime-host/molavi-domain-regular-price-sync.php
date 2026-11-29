@@ -367,6 +367,11 @@ function molavi_domain_regular_price_sync_tick(int $now, ?string $isoNow = null,
     $tables = molavi_domain_sheets(['Products', 'Offers'], true);
     $headers = array_map('strval', $tables['Products'][0] ?? []);
     $records = molavi_domain_records($tables['Products'] ?? []);
+    [$watches,$checks]=function_exists('molavi_domain_accepted_price_watches')
+        ?molavi_domain_read('pipeline',static function(SQLite3 $db):array {
+            $watches=molavi_domain_accepted_price_watches($db);
+            return [$watches,$watches?array_column(molavi_domain_rows($db,'SELECT * FROM supplier_link_checks'),null,'product_id'):[]];
+        }):[[],[]];
     $offersById = [];
     foreach (molavi_domain_records($tables['Offers'] ?? []) as $offer) {
         $oid = (string)molavi_domain_py_value($offer['Offer ID'] ?? null);
@@ -377,10 +382,30 @@ function molavi_domain_regular_price_sync_tick(int $now, ?string $isoNow = null,
     $decisions = []; $actions = []; $skipped = [];
     $sheetCells = [];
     $ledgerRows = [];
+    $watchAttempts=0;
     foreach ($records as $index => $record) {
         $productId = (string)molavi_domain_py_value($record['Product ID'] ?? null);
         if ($productId === '') continue;
         $scanned++;
+        if(isset($watches[$productId])){
+            $watch=$watches[$productId];
+            $check=$checks[$productId]??null;
+            $state=$watch['state']==='watching'?'accepted_post_watched':'accepted_post_pending';
+            $decisions[]=['product_id'=>$productId,'action'=>$state,'price'=>0,'source'=>'','reason'=>$state];
+            $actions[$state]=($actions[$state]??0)+1;
+            if(!$dryRun&&$watchAttempts<min(3,$cap)&&($watch['plan']!==null
+                    ||molavi_domain_accepted_price_plan($watch,$record,$check,$now)
+                    ||($watch['offer_id']!==($record['Latest Offer ID']??null)
+                        &&molavi_domain_accepted_price_current_check($record,$check)))){
+                $watchAttempts++;
+                try{molavi_domain_accepted_price_apply($productId,$snapshotId,$now);}
+                catch(Throwable $e){
+                    $skipped['accepted_post_retry']=($skipped['accepted_post_retry']??0)+1;
+                    error_log('[molavi-native] accepted_post_price_retry '.($e instanceof MolaviWorkflowError?$e->getMessage():get_class($e)));
+                }
+            }
+            continue;
+        }
         $sheet = molavi_domain_positive_price($record['Consumer Price'] ?? null);
         $refId = trim((string)molavi_domain_py_value($record['Reference Match ID'] ?? null));
         $approval = (string)molavi_domain_py_value($record['Reference Approval State'] ?? null);

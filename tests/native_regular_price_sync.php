@@ -69,6 +69,10 @@ function molavi_domain_sheet_column($number) {
     while ($number > 0) { $number--; $out = chr(65+$number%26).$out; $number = intdiv($number, 26); }
     return $out;
 }
+function molavi_domain_sheet_fields($name,$row,$headers,$fields) {
+    foreach($fields as $field=>$value)$GLOBALS['sync_tables'][$name][$row-1][array_search($field,$headers,true)]=$value;
+    if(!empty($GLOBALS['lose_accepted_price_response']))throw new RuntimeException('simulated Sheets response loss');
+}
 
 foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-reference-parser', 'domain-reference-store',
     'domain-reference-matching', 'domain-reference-scheduler', 'domain-sheet-conflicts', 'domain-products', 'domain-publisher',
@@ -410,5 +414,68 @@ molavi_domain_sheet_cells('Products', [['range' => molavi_domain_sheet_column($a
 $tickQ2 = molavi_domain_regular_price_sync_tick($nowInt, $isoNow, false);
 cmp_check(sheet_consumer('p1'), 100000, '(q) outside_margin control: p1 sheet NOT overwritten by the catalogue price');
 cmp_check($tickQ2['actions']['catalogue_wins'] ?? 0, 1, '(q) outside_margin control: only p3 catalogue-wins (p1 falls back to sheet-only)');
+
+foreach(['domain-accepted-source-prices','domain-extraction'] as $file)
+    require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-'.$file.'.php';
+reset_state();
+$message="Item p1\nقیمت فروش: 80000 تومان\nقیمت مصرف کننده: 100000 تومان";
+$product=record_for('p1');
+$selectedOffer=$product['Latest Offer ID'];
+$url=$product['Source Post URL'];
+molavi_domain_sheet_fields('Products',2,$GLOBALS['sync_tables']['Products'][0],['Original Message'=>$message]);
+molavi_domain_sheet_fields('Offers',2,$GLOBALS['sync_tables']['Offers'][0],['Original Message'=>$message,'Channel Username'=>'supplier']);
+$product=record_for('p1');
+molavi_domain_supplier_link_check_seed($nowInt);
+cmp_true(molavi_domain_accepted_price_watch_request($product,'ref-p1','snap-2',130000,$nowInt),'large catalog move requests a reread');
+$pending=molavi_domain_regular_price_sync_tick($nowInt,$isoNow);
+cmp_check($pending['actions']['accepted_post_pending']??0,1,'catalogue writer waits for the accepted post');
+cmp_check(sheet_consumer('p1'),100000,'unread post cannot advance catalogue price');
+
+function store_post_result(array $product,string $stored,string $text,int $at,int $failures=0): void {
+    $id=$product['Product ID'];
+    $decision=molavi_domain_supplier_link_check_classify(['url'=>$product['Source Post URL'],'message'=>$stored,
+        'sale_price'=>$product['Sale Price'],'name'=>$product['Product Name']],['text'=>$text,'route'=>'tme']);
+    molavi_domain_tx('pipeline',static fn(SQLite3 $db)=>molavi_domain_sql($db,
+        'UPDATE supplier_link_checks SET checked_at=?,stored_message=?,live_text=?,outcome=?,reason_code=?,
+         live_price=?,route=?,consecutive_failures=?,lease=NULL WHERE product_id=?',
+        [$at,$stored,$text,$decision['outcome'],$decision['reason_code'],$decision['live_price'],'tme',$failures,$id]));
+}
+store_post_result($product,$message,$message,$nowInt+10,1);
+cmp_false(molavi_domain_accepted_price_apply('p1','snap-2',$nowInt+20),'failed reread does not reuse a preserved observation');
+store_post_result($product,$message,$message,$nowInt+20);
+cmp_false(molavi_domain_accepted_price_apply('p1','snap-3',$nowInt+20),'outdated reference snapshot does not adopt');
+$GLOBALS['lose_accepted_price_response']=true;
+try{molavi_domain_accepted_price_apply('p1','snap-2',$nowInt+30);$lost=false;}
+catch(RuntimeException $e){$lost=$e->getMessage()==='simulated Sheets response loss';}
+cmp_true($lost,'recoverable response loss occurs after the prepared write');
+$GLOBALS['lose_accepted_price_response']=false;
+cmp_true(molavi_domain_accepted_price_apply('p1','snap-2',$nowInt+31),'prepared write can be verified after a lost response');
+cmp_check(sheet_consumer('p1'),130000,'unchanged post authorizes the valid first catalogue value');
+cmp_check(db_count('reference',"SELECT COUNT(*) n FROM reference_match_events WHERE code='outside_margin_auto_adopted'"),1,'catalogue adoption sends one notice through the digest');
+cmp_true(molavi_domain_accepted_price_watch_request(record_for('p1'),'ref-p1','snap-3',160000,$nowInt+32),'same accepted post remains watched');
+cmp_false(molavi_domain_accepted_price_apply('p1','snap-3',$nowInt+32),'old observation is not applied a second time');
+cmp_check(sheet_consumer('p1'),130000,'a later catalog value cannot override the same accepted post');
+
+$edited=str_replace(['80000','100000'],['85000','145000'],$message);
+store_post_result(record_for('p1'),$message,$edited,$nowInt+40);
+cmp_true(molavi_domain_accepted_price_apply('p1','snap-3',$nowInt+40),'verified edit in the same Telegram post takes precedence');
+cmp_check((int)record_for('p1')['Sale Price'],85000,'verified supplier cost from Telegram edit is recorded');
+cmp_check(sheet_consumer('p1'),145000,'verified regular amount from the same Telegram edit is recorded');
+cmp_check(molavi_domain_accepted_price_deadline(record_for('p1'),145000),$nowInt+40+14*86400,'price evidence follows the accepted post');
+molavi_domain_supplier_link_check_seed($nowInt+42);
+cmp_check(db_row('pipeline',"SELECT stored_message FROM supplier_link_checks WHERE product_id='p1'")['stored_message'],$edited,'reseed follows the last verified edit');
+
+$newOffer='owner-confirm:'.hash('sha256','later-p1');
+$newMessage=str_replace('145000','155000',$edited);
+molavi_domain_sheet_fields('Products',2,$GLOBALS['sync_tables']['Products'][0],
+    ['Latest Offer ID'=>$newOffer,'Source Post URL'=>'https://t.me/supplier/22','Original Message'=>$newMessage,'Consumer Price'=>155000]);
+molavi_domain_sheet_fields('Offers',2,$GLOBALS['sync_tables']['Offers'][0],
+    ['Offer ID'=>$newOffer,'Source Post URL'=>'https://t.me/supplier/22','Original Message'=>$newMessage]);
+cmp_false(molavi_domain_accepted_price_apply('p1','snap-3',$nowInt+50),'accepting a different offer fences the old post immediately');
+molavi_domain_supplier_link_check_seed($nowInt+51);
+molavi_domain_accepted_price_apply('p1','snap-3',$nowInt+52);
+cmp_check(db_row('pipeline',"SELECT post_key FROM accepted_price_watches WHERE product_id='p1'")['post_key'],'supplier:22','watch follows a different post only after its offer is accepted');
+cmp_check(sheet_consumer('p1'),155000,'switching post preserves the newly accepted price');
+
 echo "PASS $count FAIL $fail\n";
 exit($fail === 0 ? 0 : 1);
