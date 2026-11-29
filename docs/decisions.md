@@ -680,10 +680,15 @@ Do not record suggested options, silence, or previously inferred preferences as 
   link carries forward to a new reference snapshot only when the linked role price
   changes by no more than the user's confirmed **5%**. A larger change, missing link,
   or unavailable comparison price sets the product to review and shows its source post.
-- For persisted catalog matches, an installation can explicitly opt into adopting
-  larger changes with `MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN` in its protected
-  WordPress config. The default is owner review. Source identity conflicts and
-  anomalous prices still require review.
+- For a trusted catalog match whose price moves more than 5%, the owner wants
+  the selected bot message checked first. Use verified updates from that message
+  when its content has changed. When a successful read confirms the message is
+  unchanged, adopt a valid catalog value and notify the owner. Subsequent price
+  checks follow that message until a replacement is selected.
+- The selected-message rule is pending implementation. The release candidate
+  defaults to owner review for larger moves and allows a protected configuration
+  to opt into the existing catalog adoption behavior. Source identity conflicts
+  and anomalous prices require review.
 - Automatic verification can use a trusted catalog regular price within 5% of the
   displayed regular price. The tolerance is inclusive and does not change the
   displayed price. A supply-only catalog price cannot verify a regular price.
