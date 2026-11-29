@@ -1363,7 +1363,24 @@ function molavi_domain_autopilot_rehold_live_admission(array $row,float $now): a
     return $out;
 }
 
-function molavi_domain_autopilot_run_verdicts(array $settings,float $now): array {
+function molavi_domain_autopilot_carton_equivalent(array $record,array $offer): bool {
+    $offerId=(string)($record['Latest Offer ID']??'');
+    $unit=molavi_domain_positive_price($record['Sale Price']??null);
+    $carton=molavi_domain_positive_price($record['Previous Sale Price']??null);
+    $countText=(string)($record['Package Count']??'');
+    $offerCount=(string)($offer['Package Count']??'');
+    $count=(int)$countText;
+    $currency=strtoupper(trim((string)($record['Currency']??'')));
+    return $offerId!==''&&$offerId===($offer['Offer ID']??null)
+        &&($record['Original Message']??'')!==''&&$record['Original Message']===($offer['Original Message']??null)
+        &&strtolower((string)($offer['Price Type']??''))==='unit'
+        &&in_array($currency,['IRT','TOMAN'],true)&&$currency===strtoupper(trim((string)($offer['Currency']??'')))
+        &&ctype_digit($countText)&&ctype_digit($offerCount)&&$count>1&&$count<=10000&&$count===(int)$offerCount
+        &&$unit>0&&$unit===molavi_domain_positive_price($offer['Sale Price']??null)
+        &&$carton===$unit*$count&&$carton===molavi_domain_positive_price($offer['Package Price']??null);
+}
+
+function molavi_domain_autopilot_run_verdicts(array $settings,float $now,array $tables=[]): array {
     $counts=['checked'=>0,'approved'=>0,'flagged'=>0,'not_run'=>0,'reheld'=>0];
     $sampling=(string)($settings['verdict_sampling']??'all');
     if($sampling==='off')return $counts;
@@ -1421,7 +1438,7 @@ function molavi_domain_autopilot_run_verdicts(array $settings,float $now): array
     // a flagged hold would vanish on the next tick unless re-asserted here.
     // Re-assert flags from the last 7 days (skipping overridden decisions).
     $flagged=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
-        molavi_domain_rows($db,"SELECT product_id, gate, verdict_reason FROM autopilot_log AS flag
+        molavi_domain_rows($db,"SELECT product_id, gate, rule_id, action, created_at, inputs_json, verdict_reason FROM autopilot_log AS flag
             WHERE verdict='flag' AND rule_id<>'' AND action IN ('shadow','live')
             AND result NOT IN ('overridden','reverted') AND created_at>=?
             AND NOT (flag.gate='admission' AND flag.action='shadow' AND EXISTS (
@@ -1430,11 +1447,34 @@ function molavi_domain_autopilot_run_verdicts(array $settings,float $now): array
                 AND newer.provenance='live' AND newer.verdict='ok'))
             ORDER BY created_at ASC, id ASC",
             [$now-7*86400]));
+    $products=array_column(molavi_domain_records($tables['Products']??[]),null,'Product ID');
+    $offers=array_column(molavi_domain_records($tables['Offers']??[]),null,'Offer ID');
     foreach($flagged as $flag) {
         $productId=(string)($flag['product_id']??'');
         $gate=(string)($flag['gate']??'');
         $reason=(string)($flag['verdict_reason']??'');
         if($productId===''||$gate===''||$reason==='')continue;
+        if($gate==='supplier_price'&&$flag['rule_id']==='g3'&&$flag['action']==='shadow'&&isset($products[$productId])){
+            $record=$products[$productId];
+            $offer=$offers[$record['Latest Offer ID']??'']??[];
+            if(molavi_domain_autopilot_carton_equivalent($record,$offer)
+                &&function_exists('molavi_domain_accepted_price_current_check')){
+                $input=json_decode((string)$flag['inputs_json'],true);
+                $check=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>molavi_domain_supplier_link_check_row($db,$productId));
+                $revision=molavi_domain_source_revision($record);
+                $unit=molavi_domain_positive_price($record['Sale Price']);
+                if(($input['source_revision']??'')===$revision&&(int)($input['supplier_price']??0)===$unit
+                    &&(int)($input['previous_price']??0)===molavi_domain_positive_price($record['Previous Sale Price'])
+                    &&molavi_domain_accepted_price_current_check($record,$check)
+                    &&$check['outcome']==='unchanged'&&$check['reason_code']==='identical'
+                    &&$check['lease']===null&&empty($check['consecutive_failures'])&&!empty($check['route'])
+                    &&(int)$check['checked_at']>=(int)$flag['created_at']&&(int)$check['checked_at']<=$now
+                    &&(int)$check['checked_at']+86400>$now&&molavi_domain_positive_price($check['live_price'])===$unit){
+                    $counts['unit_basis_confirmed']=($counts['unit_basis_confirmed']??0)+1;
+                    continue;
+                }
+            }
+        }
         molavi_domain_tx('pipeline',static function(SQLite3 $db)use($gate,$productId,$reason,$now): void {
             molavi_domain_autopilot_hold($db,$gate,$productId,$reason,1.0,0.0,0.0,$now);
         });
@@ -1488,7 +1528,7 @@ function molavi_domain_autopilot_tick(?float $clock=null,string $provenance='liv
             $summary['verdict']=['checked'=>0,'approved'=>0,'flagged'=>0,'not_run'=>0];
         } else {
             try {
-                $summary['verdict']=molavi_domain_autopilot_run_verdicts($settings,$now);
+                $summary['verdict']=molavi_domain_autopilot_run_verdicts($settings,$now,$tables);
                 if(!empty($summary['verdict']['error']))
                     $summary['errors']['verdict']=(string)$summary['verdict']['error'];
             } catch(Throwable $e) {
@@ -1928,6 +1968,11 @@ function molavi_domain_autopilot_rule_supplier_price(array $settings,array $tabl
         // the model can check the revision match (it never decides).
         $inputs['supplier_price']=(int)$value;
         $inputs['previous_price']=(int)molavi_domain_positive_price($record['Previous Sale Price']??null);
+        if(molavi_domain_autopilot_carton_equivalent($record,$offer)){
+            $inputs['previous_carton_price']=$inputs['previous_price'];
+            $inputs['carton_units']=(int)$record['Package Count'];
+            $inputs['previous_price']=(int)$value;
+        }
         if(!$live) {
             if(!$shadow)continue;
             $recent=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
