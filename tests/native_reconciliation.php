@@ -10,11 +10,35 @@ $root=molavi_state_root();$initial=new SQLite3($root.'/pipeline.sqlite3');$initi
 foreach($cases['receipts'] as $index=>$case){$db=molavi_domain_db();$db->exec('DELETE FROM jobs');$db->exec('DELETE FROM inbox');foreach($case['seed'] as $step)molavi_domain_sql($db,$step['sql'],$step['params']);$db->close();same_report(molavi_domain_json(molavi_domain_receipt_data($case['limit'])),$case['expected_json'],'receipt join/'.$index);}
 class WP_REST_Request {public array $params=[];function __construct(public $method,public $route){}function set_query_params($params){$this->params=$params;}}
 class SyntheticStoreResponse {function __construct(public $status,public $rows,public $pages=1){}function get_status(){return $this->status;}function get_data(){return $this->rows;}function get_headers(){return ['X-WP-TotalPages'=>$this->pages];}}
+class SyntheticStoreApi {
+    const IDENTIFIER='products';
+    static function container(){return new self();}
+    function get($identifier){return $this;}
+    function set_namespace($namespace){}
+    function get_path(){return '/products';}
+    function get_args(){return [];}
+    function get_routes(){return $GLOBALS['store_routes'];}
+}
+class_alias(SyntheticStoreApi::class,'Automattic\WooCommerce\StoreApi\StoreApi');
+class_alias(SyntheticStoreApi::class,'Automattic\WooCommerce\StoreApi\Routes\V1\Products');
 function is_wp_error($value){return $value instanceof RuntimeException;}
-function rest_do_request($request){$GLOBALS['store_calls'][]=$request->params;return $GLOBALS['store_pages'][$request->params['page']]??new SyntheticStoreResponse(503,[]);}
+function rest_get_server(){return new SyntheticStoreApi();}
+function register_rest_route($namespace,$path,$args){$GLOBALS['store_routes']['/'.$namespace.$path]=true;}
+function rest_do_request($request){
+    $GLOBALS['store_calls'][]=$request->params;
+    if(empty($GLOBALS['store_routes'][$request->route]))return new SyntheticStoreResponse(404,[]);
+    return $GLOBALS['store_pages'][$request->params['page']]??new SyntheticStoreResponse(503,[]);
+}
 function molavi_catalog_identity_snapshot(){return [['sku'=>'synthetic-sku','published'=>true,'purchasable'=>true]];}
+$GLOBALS['store_routes']=['/wc/store/v1/products'=>true];
 $GLOBALS['store_calls']=[];$GLOBALS['store_pages']=[1=>new SyntheticStoreResponse(200,[['sku'=>'synthetic-sku','is_purchasable'=>true,'is_in_stock'=>true]],2),2=>new SyntheticStoreResponse(200,[],2)];$catalog=molavi_domain_woo_catalog('2026-11-17T00:00:00+00:00');
 same_report($catalog['state'],'checked','in-process Store API succeeds');same_report(count($GLOBALS['store_calls']),2,'Store API pagination stays inside WordPress');same_report($catalog['products']['synthetic-sku']['purchasable'],true,'public visibility fact');same_report(count($catalog['identity_records']),1,'private durable identity read needs no legacy secret');
+$GLOBALS['store_routes']=[];$GLOBALS['store_calls']=[];
+same_report(molavi_domain_woo_catalog()['state'],'checked','missing Store API route is loaded during owner request');
+same_report(count($GLOBALS['store_calls']),3,'only the missing first page needs redispatch');
+$GLOBALS['store_pages']=[1=>new SyntheticStoreResponse(404,[])];$GLOBALS['store_calls']=[];
+same_report(molavi_domain_woo_catalog()['store_api_status'],404,'404 from a registered route remains unavailable');
+same_report(count($GLOBALS['store_calls']),1,'registered route is never replaced');
 $GLOBALS['store_pages']=[1=>new SyntheticStoreResponse(503,[])];
 $catalog=molavi_domain_woo_catalog();
 same_report($catalog['state'],'unavailable','controller failure stays partial');

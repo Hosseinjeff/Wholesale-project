@@ -727,7 +727,9 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
         if(!$saleNotBelowRegular&&$product!==null&&function_exists('molavi_domain_accepted_price_watch_request')){
             $cataloguePrice=molavi_domain_positive_price($newRow[5]??null);
             if($cataloguePrice>0&&molavi_domain_accepted_price_watch_request($product['record'],$referenceId,$newId,$cataloguePrice,$now)){
-                $outcomes[]=array_merge($base,['outcome'=>'waiting_for_accepted_post','db_prices'=>$newPricesRow,'db_snapshot'=>$newId]);
+                $outcomes[]=array_merge($base,['outcome'=>'waiting_for_accepted_post','db_prices'=>$newPricesRow,'db_snapshot'=>$newId,
+                    'event'=>['kind'=>'price_updated','code'=>'accepted_post_check_pending','old_reference_id'=>$referenceId,
+                        'new_reference_id'=>$referenceId,'old_price'=>$oldRolePrice,'new_price'=>$newRole,'change_ratio'=>$signedRatio]]);
                 $counts['waiting_for_accepted_post']++;
                 continue;
             }

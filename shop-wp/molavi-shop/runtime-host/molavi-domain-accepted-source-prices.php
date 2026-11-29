@@ -36,7 +36,8 @@ function molavi_domain_accepted_price_watch_request(array $product,string $refer
     $offer=(string)($product['Latest Offer ID']??'');
     $text=trim((string)($product['Original Message']??''));
     $url=trim((string)($product['Source Post URL']??''));
-    if($id===''||$offer===''||$text===''||$price<=0||$reference===''||$snapshot===''
+    $cost=molavi_domain_positive_price($product['Sale Price']??null);
+    if($id===''||$offer===''||$text===''||$cost<=0||$price<=$cost||$reference===''||$snapshot===''
         ||($url!==''&&molavi_domain_accepted_price_post_key($url)===''))return false;
     return molavi_domain_tx('pipeline',static function(SQLite3 $db)use($product,$id,$offer,$text,$reference,$snapshot,$price,$now):bool {
         molavi_domain_accepted_price_watch_ensure($db);
@@ -214,7 +215,7 @@ function molavi_domain_accepted_price_apply(string $id,string $activeSnapshot,in
                 molavi_domain_fail('accepted_price_receipt_mismatch',503);
         }
         if($plan['origin']==='catalogue'){
-            $eventId=molavi_domain_hash([$id,$offerId,$watch['snapshot_id'],$plan['at'],'accepted_post_catalogue']);
+            $eventId=substr(molavi_domain_hash([$id,$offerId,$watch['snapshot_id'],$plan['at'],'accepted_post_catalogue']),0,32);
             $price=(int)$plan['regular'];
             $old=(int)$plan['old_regular'];
             $ratio=$old>0?($price-$old)/$old:null;

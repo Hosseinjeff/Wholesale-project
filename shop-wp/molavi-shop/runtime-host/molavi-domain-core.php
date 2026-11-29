@@ -94,7 +94,7 @@ function molavi_domain_db(string $store='pipeline'):SQLite3 {
             ['market_product_sources','matched_at','INTEGER'],['market_product_sources','match_status',"TEXT NOT NULL DEFAULT 'active'"]];
         foreach($migrations as [$table,$column,$definition]){
             $columns=array_column(molavi_domain_rows($db,'PRAGMA table_info('.$table.')'),'name');
-            if(!in_array($column,$columns,true)){
+            if($columns&&!in_array($column,$columns,true)){
                 $db->exec('ALTER TABLE '.$table.' ADD COLUMN '.$column.' '.$definition);
                 if ($table==='market_product_sources'&&$column==='verified_at')
                     $db->exec('UPDATE market_product_sources SET verified_at=checked_at WHERE regular_price>0 AND failure IS NULL');
@@ -110,13 +110,20 @@ function molavi_domain_tx(string $store,callable $write){
 function molavi_domain_lock(string $name,callable $work,string $store='pipeline'){
     $key=$store.':'.$name;
     if(isset($GLOBALS['molavi_domain_locks'][$key])){
-        if(!molavi_state_lease($GLOBALS['molavi_domain_locks'][$key])['acquired'])molavi_domain_fail('workflow_busy_retry',409);
+        if(!molavi_state_lease($GLOBALS['molavi_domain_locks'][$key],true)['acquired'])molavi_domain_fail('workflow_busy_retry',409);
         return $work();
     }
+    if(!in_array($name,['publication','activation','refresh'],true))throw new InvalidArgumentException('Invalid lease');
+    $file=fopen(molavi_state_path($store).'.'.$name.'.lock','c');
+    if($file===false)molavi_domain_fail('workflow_lock_unavailable',503);
+    if(!flock($file,LOCK_EX|LOCK_NB)){fclose($file);molavi_domain_fail('workflow_busy_retry',409);}
     $lease=['store'=>$store,'name'=>$name,'owner'=>bin2hex(random_bytes(16)),'action'=>'acquire'];
-    if(!molavi_state_lease($lease)['acquired'])molavi_domain_fail('workflow_busy_retry',409);
-    $GLOBALS['molavi_domain_locks'][$key]=$lease;
-    try{return $work();}finally{unset($GLOBALS['molavi_domain_locks'][$key]);$lease['action']='release';molavi_state_lease($lease);}
+    try {
+        if(!molavi_state_lease($lease,true)['acquired'])molavi_domain_fail('workflow_busy_retry',409);
+        $GLOBALS['molavi_domain_locks'][$key]=$lease;
+        try{return $work();}
+        finally{unset($GLOBALS['molavi_domain_locks'][$key]);$lease['action']='release';molavi_state_lease($lease);}
+    } finally{fclose($file);}
 }
 function molavi_domain_actor():string {
     $id=function_exists('get_current_user_id')?(int)get_current_user_id():0;
