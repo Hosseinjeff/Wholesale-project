@@ -387,16 +387,18 @@ function molavi_domain_publish_shop(array $tables,bool $imagesOnly=false,int $ma
         }
         if(empty($result['ok'])){$result['pushed']=false;return $result;}
         $pending=is_array($result['pending']??null)?$result['pending']:[];$rounds=0;
-        while($pending&&$rounds<max(0,min(40,$maxRounds))){
+        $imageAttempts=max(count($pending),(int)($result['images_left']??0));
+        $imageBlocks=array_column($result['image_blocked']??[],'reason','product');
+        $imageRetry=[];
+        while($pending&&$rounds<min($imageAttempts,max(0,min(40,$maxRounds)))){
             molavi_domain_worker_progress($GLOBALS['molavi_native_job_current']??null);
             $item=is_array($pending[0])?$pending[0]:[];$file=(string)($item['file']??'');$photo=null;$mime='image/jpeg';$dead=false;
-            if(preg_match('/^[A-Za-z0-9_-]{8,300}$/D',$file)){
+            if(!isset($imageRetry[$file])&&preg_match('/^[A-Za-z0-9_-]{8,300}$/D',$file)){
                 try{$response=molavi_domain_http('GET',rtrim(MOLAVI_REFERENCE_SERVER_URL,'/').'/media/file/'.rawurlencode($file),['timeout'=>30,'limit_response_size'=>4000001]);
                     $body=wp_remote_retrieve_body($response);$type=(string)wp_remote_retrieve_header($response,'content-type');
                     $status=wp_remote_retrieve_response_code($response);
                     if($status===200&&strlen($body)>0&&strlen($body)<=4000000){$photo=$body;
-                        if(str_starts_with($type,'image/png'))$mime='image/png';elseif(str_starts_with($type,'image/webp'))$mime='image/webp';
-                        if(function_exists('molavi_clear_image_404_suspect'))molavi_clear_image_404_suspect($file);}
+                        if(str_starts_with($type,'image/png'))$mime='image/png';elseif(str_starts_with($type,'image/webp'))$mime='image/webp';}
                     // 404/410: the file MAY be gone from the reference server
                     // — but the media endpoint returns 404 for every failure
                     // (Telegram timeout/rate-limit, restart), so a single 404
@@ -406,10 +408,16 @@ function molavi_domain_publish_shop(array $tables,bool $imagesOnly=false,int $ma
                     // other transient failure. A genuinely missing file still
                     // ends up dead, one run later.
                     elseif(in_array($status,[404,410],true)){
-                        if(function_exists('molavi_image_404_outcome')&&function_exists('molavi_suspect_image_files')
-                            &&molavi_image_404_outcome($file,time(),molavi_suspect_image_files())==='dead'){
-                            $dead=true;if(function_exists('molavi_mark_image_dead'))molavi_mark_image_dead($file);
-                        }elseif(function_exists('molavi_note_image_404_suspect'))molavi_note_image_404_suspect($file,time());
+                        if(function_exists('molavi_image_404_outcome')&&function_exists('molavi_suspect_image_files')){
+                            $now=time();$suspects=molavi_suspect_image_files();
+                            $dead=molavi_image_404_outcome($file,$now,$suspects)==='dead';
+                            if($dead){if(function_exists('molavi_mark_image_dead'))molavi_mark_image_dead($file);}
+                            elseif(function_exists('molavi_note_image_404_suspect')){
+                                molavi_note_image_404_suspect($file,$now);
+                                $confirmDelay=defined('MOLAVI_IMAGE_404_CONFIRM_SECONDS')?MOLAVI_IMAGE_404_CONFIRM_SECONDS:3600;
+                                $imageRetry[$file]=min($now+300,($suspects[$file]??$now)+$confirmDelay);
+                            }
+                        }
                     }
                 }catch(MolaviWorkflowError $e){$photo=null;}
             }
@@ -417,8 +425,12 @@ function molavi_domain_publish_shop(array $tables,bool $imagesOnly=false,int $ma
             $next=molavi_receive_images($payload);if(empty($next['ok']))break;
             $result['attached']=(int)($result['attached']??0)+(int)($next['attached']??0);$result['images_left']=(int)($next['images_left']??0);
             $pending=is_array($next['pending']??null)?$next['pending']:[];$rounds++;
+            if(!empty($next['attached'])&&($imageBlocks[(int)($item['product']??0)]??'')==='suspect_image'){
+                $result['image_projection_pending']=true;
+            }
             if($photo!==null&&(int)($next['attached']??0)<=0)break;
         }
+        if($imageRetry&&!empty($result['images_left']))$result['image_retry_at']=min($imageRetry);
         // FIX dead-image re-validation (round-3 follow-up, 2026-11-28):
         // dead files are never fetched again by the attach loop above
         // (apply excludes them from the image queue), so a file condemned
@@ -460,6 +472,7 @@ function molavi_domain_publish_shop(array $tables,bool $imagesOnly=false,int $ma
                 }
             }
             if($recheckResult['checked']>0)$result['image_rechecks']=$recheckResult;
+            if($recheckResult['cleared'])$result['image_projection_pending']=true;
         }
         // FIX no-picture gate: after the attach loop, any product this run
         // (re-)published that still has no usable picture attached is
@@ -495,7 +508,7 @@ function molavi_domain_publish_job(array $payload): array {
         return ['ok'=>true,'pushed'=>true,'images_left'=>0,'superseded'=>true];
     }
     $result=molavi_domain_publish_shop($tables,false,(int)($payload['max_rounds']??8));
-    if(!empty($result['ok'])&&!empty($result['pushed'])&&(int)($result['images_left']??0)===0){
+    if(!empty($result['ok'])&&!empty($result['pushed'])&&empty($result['image_projection_pending'])&&(int)($result['images_left']??0)===0){
         $after=molavi_domain_projection_digest(molavi_domain_sheets(['Products','Shop'],true));
         if($before!==$after){molavi_domain_observe_projection($after);
             // FIX dead-image surfacing (round-4 follow-up): a superseded
