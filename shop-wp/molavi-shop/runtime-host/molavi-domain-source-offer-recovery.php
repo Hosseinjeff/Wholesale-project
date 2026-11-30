@@ -75,39 +75,41 @@ function molavi_domain_offer_recovery_same_cells(array $actual,array $expected):
     return true;
 }
 
+function molavi_domain_offer_recovery_prepare(array $plan,string $actor): void {
+    molavi_domain_tx('pipeline',static function(SQLite3 $db)use($plan,$actor):void {
+        $db->exec("CREATE TABLE IF NOT EXISTS source_offer_recoveries (
+            product_id TEXT NOT NULL,missing_offer_id TEXT NOT NULL,offer_id TEXT NOT NULL UNIQUE,
+            digest TEXT NOT NULL,checked_at INTEGER NOT NULL,regular_price INTEGER NOT NULL,actor TEXT NOT NULL,
+            state TEXT NOT NULL,plan TEXT NOT NULL,receipt TEXT,PRIMARY KEY(product_id,missing_offer_id))");
+        molavi_domain_sql($db,"INSERT OR IGNORE INTO source_offer_recoveries VALUES (?,?,?,?,?,?,?,'prepared',?,NULL)",
+            [$plan['product_id'],$plan['missing_offer_id'],$plan['offer_id'],$plan['digest'],$plan['checked_at'],
+                $plan['regular_price'],$actor,molavi_domain_json($plan)]);
+    });
+}
+
 function molavi_domain_offer_recovery_apply(array $plan,string $actor): array {
     return molavi_domain_lock('publication',static function()use($plan,$actor):array {
         $id=$plan['product_id'];$missing=$plan['missing_offer_id'];$new=$plan['offer_id'];
         $saved=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>molavi_domain_offer_recovery_receipt($db,$id,$missing));
-        if($saved&&$saved['digest']!==$plan['digest'])molavi_domain_fail('offer_recovery_changed',409);
-        if($saved){
-            if($saved['state']==='done')return molavi_domain_decode($saved['receipt'])+['idempotent'=>true];
-            $plan=molavi_domain_decode($saved['plan']);
-        }
+        if(!$saved||$saved['digest']!==$plan['digest'])molavi_domain_fail('offer_recovery_changed',409);
+        if($saved['state']==='done')return molavi_domain_decode($saved['receipt'])+['idempotent'=>true];
+        $plan=molavi_domain_decode($saved['plan']);
         $tables=molavi_domain_sheets(['Products','Offers'],true,true);
         $products=molavi_domain_records($tables['Products']);
         $matches=array_filter($products,static fn($row)=>($row['Product ID']??null)===$id);
         if(count($matches)!==1)molavi_domain_fail('offer_recovery_changed',409);
         $index=array_key_first($matches);$row=$products[$index];
         $target=array_replace($plan['before'],$plan['fields']);
-        if(!molavi_domain_offer_recovery_same_cells($row,$plan['before'])
-            &&(!$saved||!molavi_domain_offer_recovery_same_cells($row,$target)))molavi_domain_fail('offer_recovery_changed',409);
+        $stillMissing=molavi_domain_offer_recovery_same_cells($row,$plan['before']);
+        if(!$stillMissing&&!molavi_domain_offer_recovery_same_cells($row,$target))molavi_domain_fail('offer_recovery_changed',409);
         $offers=molavi_domain_records($tables['Offers']);
         $linked=array_values(array_filter($offers,static fn($r)=>($r['Offer ID']??null)===$new));
-        if(!$saved){
+        if($stillMissing){
             $issues=array_values(array_filter(molavi_domain_source_issues($products,$offers),static fn($item)=>$item['product_id']===$id));
-            if(!$issues||$issues[0]['codes']!==['offer_not_found']||$linked
-                ||array_filter($offers,static fn($r)=>($r['Product ID']??null)===$id))
+            if(!$issues||$issues[0]['codes']!==['offer_not_found'])
                 molavi_domain_fail('offer_recovery_changed',409);
-            molavi_domain_tx('pipeline',static function(SQLite3 $db)use($plan,$actor,$id,$missing,$new):void {
-                $db->exec("CREATE TABLE IF NOT EXISTS source_offer_recoveries (
-                    product_id TEXT NOT NULL,missing_offer_id TEXT NOT NULL,offer_id TEXT NOT NULL UNIQUE,
-                    digest TEXT NOT NULL,checked_at INTEGER NOT NULL,regular_price INTEGER NOT NULL,actor TEXT NOT NULL,
-                    state TEXT NOT NULL,plan TEXT NOT NULL,receipt TEXT,PRIMARY KEY(product_id,missing_offer_id))");
-                molavi_domain_sql($db,"INSERT INTO source_offer_recoveries VALUES (?,?,?,?,?,?,?,'prepared',?,NULL)",
-                    [$id,$missing,$new,$plan['digest'],$plan['checked_at'],$plan['regular_price'],$actor,molavi_domain_json($plan)]);
-            });
-        }elseif(array_filter($offers,static fn($r)=>($r['Offer ID']??null)===$missing
+        }
+        if(array_filter($offers,static fn($r)=>($r['Offer ID']??null)===$missing
                     ||(($r['Product ID']??null)===$id&&($r['Offer ID']??null)!==$new)))
             molavi_domain_fail('offer_recovery_changed',409);
 
@@ -134,8 +136,11 @@ function molavi_domain_offer_recovery_apply(array $plan,string $actor): array {
         if($index===null||!molavi_domain_offer_recovery_same_cells($rows[$index],$target))
             molavi_domain_fail('offer_recovery_unconfirmed',503);
         $revision=molavi_domain_source_revision($rows[$index]);
-        return molavi_domain_tx('pipeline',static function(SQLite3 $db)use($plan,$id,$missing,$new,$actor,$revision):array {
-            molavi_domain_verify_price_in_transaction($db,$id,$revision,$actor,
+        $result=molavi_domain_tx('pipeline',static function(SQLite3 $db)use($plan,$id,$missing,$new,$actor,$revision):array {
+            $evidence=molavi_domain_row($db,'SELECT source_revision,verified_at FROM supplier_price_evidence WHERE offer_id=?',[$id]);
+            $alreadyCurrent=($evidence['source_revision']??'')===$revision
+                &&(molavi_domain_timestamp($evidence['verified_at']??null)??0)>=$plan['checked_at'];
+            if(!$alreadyCurrent)molavi_domain_verify_price_in_transaction($db,$id,$revision,$actor,
                 'Supplier price confirmed from the recovered accepted Telegram post.',
                 gmdate('c',$plan['checked_at']),$plan['digest'],'auto');
             $job=molavi_domain_queue_in_transaction($db,'publish',$new,['product_id'=>$id,'source_revision'=>$revision]);
@@ -145,6 +150,12 @@ function molavi_domain_offer_recovery_apply(array $plan,string $actor): array {
                 [molavi_domain_json($result),$id,$missing]);
             return $result;
         });
+        try{
+            molavi_domain_status_capture(molavi_domain_sheets(['Products','Offers'],true),'accepted_offer_recovery:'.$new);
+        }catch(Throwable $e){
+            error_log('[molavi-native] offer_recovery_status_capture_pending '.get_class($e));
+        }
+        return $result;
     });
 }
 
@@ -177,6 +188,9 @@ function molavi_domain_offer_recovery_api(array $body,string $actor,?callable $f
         $plan=molavi_domain_offer_recovery_plan($product,$live['text'],time());
         if($expected!==null){
             if($plan['digest']!==$expected)molavi_domain_fail('offer_recovery_changed',409);
+            // Preserve the verified read before taking the shared publication
+            // lock so a busy writer cannot force another Telegram fetch.
+            molavi_domain_offer_recovery_prepare($plan,$actor);
             return molavi_domain_offer_recovery_apply($plan,$actor);
         }
     }
