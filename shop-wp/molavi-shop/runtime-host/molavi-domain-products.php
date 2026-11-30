@@ -301,6 +301,18 @@ function molavi_domain_status_api(string $method,array $query,?array $body,strin
                 unset($product);
             } catch(Throwable $e) {}
         }
+        // Message conflicts ride on the live product payload (the
+        // path the owner dashboard actually loads:
+        // /pipeline/product-status-snapshots?view=current), under
+        // 'message_conflicts' — open conflicts only, and only when
+        // the product_id matches exactly one product (duplicate
+        // product_ids get no key; fail closed). The status snapshots
+        // deliberately do NOT carry them: snapshotting volatile
+        // conflict rows would mark every snapshot changed. See
+        // molavi_domain_conflict_attach_cards().
+        if(function_exists('molavi_domain_conflict_attach_cards'))
+            $current['products']=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
+                molavi_domain_conflict_attach_cards($current['products'],$db));
         return array_merge(['ok'=>true],$current);
     }
     if($method==='POST'){

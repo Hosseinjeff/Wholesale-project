@@ -778,6 +778,54 @@
             const unreviewed=Number(model.data.autopilot?.unreviewed_decisions)||0;
             if(unreviewed>0)title.append(el('small',`بازبینی‌نشده: ${fa(unreviewed)} تصمیم`,'md-unreviewed'));
             view.append(title);
+            // Message conflicts (slice 3) — serving-branch fix for main:
+            // main has no 'autopilot' tab view (view=autopilot falls back
+            // to this Products view), so the aggregated §(d) report renders
+            // here, above the cards, fed by data.autopilot.conflict_digest
+            // — the same GET /pipeline/autopilot dispatch as risk_digest.
+            // Omitted entirely when there is nothing new, per the design
+            // note. Each entry links to its product card (the card carries
+            // the accept/keep actions); an auto-settled entry offers the
+            // one-click reversal here via model.reverseMessageConflict.
+            const conflictDigest=model.data.autopilot?.conflict_digest||null;
+            if(conflictDigest&&Number(conflictDigest.total_new)>0){
+                const conflictSection=el('section',null,'card molavi-product-subsection');
+                conflictSection.append(el('h2','تعارض پیام‌ها'));
+                const conflictParts=[['auto_settled','خودکار حل شد'],['unresolved','در انتظار تصمیم شما'],['skipped','خودکار حل نشد — دلیل']];
+                const conflictSummary=conflictParts
+                    .filter(([key])=>conflictDigest.sections?.[key]?.total_new>0)
+                    .map(([key,label])=>`${label}: ${fa(conflictDigest.sections[key].total_new)}`);
+                if(conflictSummary.length)conflictSection.append(el('p',conflictSummary.join(' · ')));
+                const conflictPrice=value=>Number.isFinite(Number(value))?`${fa(value)} تومان`:'ثبت نشده';
+                conflictParts.forEach(([key,label])=>{
+                    const group=conflictDigest.sections?.[key];if(!group||!group.total_new)return;
+                    conflictSection.append(el('h3',`${label} (${fa(group.total_new)} مورد)`));
+                    (group.entries||[]).forEach(entry=>{
+                        const item=el('details',null,'molavi-conflict-row');
+                        const cardProduct=model.products.find(row=>String(row.product_id)===String(entry.product_id||''));
+                        item.append(el('summary',`${entry.product_name||cardProduct?.name||entry.product_id||'—'} — ${conflictPrice(entry.old_price)} ← ${conflictPrice(entry.new_price)}`));
+                        if(entry.why)item.append(el('p',entry.why));
+                        if(entry.code)item.append(el('p',`دلیل: ${entry.code}`));
+                        if(entry.decided_at)item.append(el('p',`تصمیم: ${model.formatDate(Math.floor(Number(entry.decided_at)))}${entry.decided_by?` — ${entry.decided_by}`:''}`));
+                        if(cardProduct)item.append(button('باز کردن کارت کالا',()=>{
+                            state.scope='all';state.action='';state.search='';state.channel='';
+                            state.focusType='product_id';state.focus=cardProduct.product_id;state.active=cardProduct.key;
+                            navigate('products');
+                        },'md-button'));
+                        if(key==='auto_settled'&&entry.conflict_id&&model.reverseMessageConflict){
+                            const reverseStatus=el('p','');
+                            const reverseButton=button('بازگردانی به قیمت قبلی',async event=>{
+                                event.currentTarget.disabled=true;reverseStatus.textContent='در حال بازگردانی…';
+                                try{await model.reverseMessageConflict(entry);}
+                                catch(error){reverseStatus.textContent=error.message||'بازگردانی ناموفق بود.';event.currentTarget.disabled=false;}
+                            },'md-button');
+                            item.append(reverseButton,reverseStatus);
+                        }
+                        conflictSection.append(item);
+                    });
+                });
+                view.append(conflictSection);
+            }
             const policyNotice=extractionPolicyNotice();
             if (policyNotice) view.append(policyNotice);
             const pendingBatches=model.systemHolds || [];
@@ -1089,6 +1137,34 @@
                 hold.gate==='admission_owner'&&String(hold.product_id)===String(product.product_id));
             const awaitingPublication=admission?.state==='admitted'&&admission.current_offer_match===true
                 &&!publishFailure&&!autopilotHold&&!priceBlocked(product)&&!published(product);
+            // Message conflicts (slice 3): open conflicts only, same
+            // shape as the failed-publish / hold lines above. Each
+            // message, price, date, and live/deleted state is shown;
+            // the two actions call the slice-2 owner resolve through
+            // model.resolveMessageConflict (server reconstructs the
+            // readings — the card sends only the id + choice).
+            const messageConflicts = Array.isArray(product.messageConflicts) ? product.messageConflicts : [];
+            messageConflicts.forEach(conflict => {
+                const line = el('div', null, 'notice notice-warning');
+                const detectedId = conflict.detected_message_id ? `پیام ${conflict.detected_message_id}` : 'پیام تازه';
+                const confirmedId = conflict.confirmed_message_id ? `پیام ${conflict.confirmed_message_id}` : 'پیام تأییدشده';
+                const liveness = conflict.source_deleted ? 'پیام منبع حذف شده است.'
+                    : conflict.link_check_outcome === 'changed' || conflict.link_check_outcome === 'unchanged' ? 'پیام منبع هنوز در دسترس است.' : '';
+                const when = conflict.created_at ? model.formatDate(Math.floor(Number(conflict.created_at))) : '';
+                line.append(el('p', `تعارض پیام: قیمت شناسایی‌شده ${fa(conflict.new_price)} تومان (${detectedId}) در برابر قیمت تأییدشده ${fa(conflict.old_price)} تومان (${confirmedId})${when ? ` — ${when}` : ''}${liveness ? ` — ${liveness}` : ''}${conflict.why ? ` — ${conflict.why}` : conflict.code ? ` — ${conflict.code}` : ''}`));
+                if (model.resolveMessageConflict) {
+                    const status = el('p', '');
+                    const resolve = async (choice, control, other) => {
+                        control.disabled = true; other.disabled = true; status.textContent = 'در حال ثبت تصمیم…';
+                        try { await model.resolveMessageConflict(conflict, choice); }
+                        catch (error) { status.textContent = error.message || 'ثبت تصمیم ناموفق بود.'; control.disabled = false; other.disabled = false; }
+                    };
+                    const acceptButton = button('پذیرش قیمت شناسایی‌شده', event => resolve('accept_detected', event.currentTarget, keepButton), 'md-button md-primary');
+                    const keepButton = button('نگه‌داشتن قیمت تأییدشده', event => resolve('keep_confirmed', event.currentTarget, acceptButton), 'md-button');
+                    line.append(acceptButton, keepButton, status);
+                }
+                card.append(line);
+            });
             const nextLine=el('div',null,'md-next-action');
             if(preferred==='deferred'){
                 const keys=model.restoreKeys(product);

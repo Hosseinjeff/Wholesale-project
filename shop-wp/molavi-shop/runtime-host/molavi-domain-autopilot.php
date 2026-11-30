@@ -60,6 +60,13 @@ function molavi_autopilot_defaults(): array {
         'ai_price_tolerance'=>0.03,
         'supplier_price_tolerance'=>0.02,
         'reference_margin'=>0.05,
+        // Conflict tolerance (message-conflict system §(e)): a
+        // detected-vs-confirmed difference at or below this band is
+        // recorded ledger-only and the confirmed price stands — it is
+        // NOT auto-settled on tolerance alone. Deliberately NOT aliased
+        // to reference_margin: changing this must never silently change
+        // kept-match inheritance.
+        'conflict_tolerance'=>0.05,
         'precedent_mechanical'=>5,
         'precedent_judgement'=>10,
         'cap_per_gate_per_day'=>20,
@@ -1521,6 +1528,21 @@ function molavi_domain_autopilot_tick(?float $clock=null,string $provenance='liv
                 error_log('[molavi-native] autopilot_rule_failed gate='.$gate);
             }
         }
+        // Message-conflict tick (slice 3): seeds a link check for an
+        // open conflicted product that has none, re-runs decide, and
+        // settles only when decide returns auto_settled. It runs here
+        // — after the link-check tick has had its minute to fetch due
+        // checks, and inside the autopilot tick path, so no new
+        // scheduler exists. A conflict-tick failure never fails the
+        // autopilot tick; its counts land in $summary['conflict'].
+        if(function_exists('molavi_domain_conflict_tick')) {
+            try {
+                $summary['conflict']=molavi_domain_conflict_tick($now,$provenance);
+            } catch(Throwable $e) {
+                $summary['errors']['conflict']='conflict_tick_failed';
+                error_log('[molavi-native] conflict_tick_failed');
+            }
+        }
         // Post-decision verdicts. A verdict never fails the tick: its own
         // errors are recorded under errors['verdict'] and the rows stay pending.
         if(!function_exists('molavi_domain_gemini_generate')) {
@@ -2583,9 +2605,22 @@ function molavi_domain_autopilot_api(string $method,array $query,?array $body,st
         foreach($matchDigest['entries'] as &$entry)
             $entry['product_name']=$matchNames[$entry['product_id']]??($entry['product_name']??'');
         unset($entry);
+        // The digest's conflict section (message-conflict system,
+        // slice 3): the aggregated §(d) report — auto-settled since
+        // the last conflict watch, the open owner queue, and the
+        // fail-closed skips. Same dispatch branch as risk_digest: the
+        // 09:25 digest worker reads this field and, after composing,
+        // POSTs record_conflict_digest_watch so the settled window
+        // advances. Null when the conflicts module is not loaded; the
+        // GET never fails for a missing module.
+        $conflictDigest=function_exists('molavi_domain_conflict_digest')
+            ?molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
+                molavi_domain_conflict_digest($db,null,$settings))
+            :null;
         return ['ok'=>true,'settings'=>$settings,'rules'=>$rules,'log'=>$log,'holds'=>$holds,
             'admission_evidence'=>$evidence,'ticks'=>$ticks,'digest_watches'=>$watches,
             'admission_rollout'=>$rollout,'risk_digest'=>$riskDigest,'match_digest'=>$matchDigest,
+            'conflict_digest'=>$conflictDigest,
             'unreviewed_decisions'=>$unreviewed];
     }
     if($method!=='POST'||!is_array($body))molavi_domain_fail('invalid_body',400);
@@ -2848,6 +2883,84 @@ function molavi_domain_autopilot_api(string $method,array $query,?array $body,st
             return molavi_domain_reference_match_record_digest_watch($db,(string)$body['digest_date'],$note,$now);
         });
         return ['ok'=>true,'digest_date'=>(string)$body['digest_date'],'watch_id'=>$watchId];
+    }
+    if($action==='record_conflict_digest_watch') {
+        // Called by the 09:25 digest worker after it has watched the
+        // conflict evidence, so the auto-settled section's "new" window
+        // advances exactly once. The worker passes the counts from the
+        // conflict_digest it just read (auto_settled = that section's
+        // total_new, open_count = unresolved + skipped totals).
+        // settings_version/note are optional. This is a separate watch
+        // from the risk watch — the two windows must never advance
+        // each other. The cron edit that calls this is outside the
+        // repo (parent-level follow-up).
+        if(!function_exists('molavi_domain_conflict_record_digest_watch'))
+            molavi_domain_fail('conflict_unavailable',503);
+        $unknown=array_diff(array_keys($body),['action','digest_date','auto_settled','open_count','settings_version','note']);
+        if($unknown)molavi_domain_fail('invalid_body',400);
+        foreach(['digest_date','auto_settled','open_count'] as $key)
+            if(!array_key_exists($key,$body))molavi_domain_fail('invalid_body',400);
+        if(!is_string($body['digest_date'])||!is_int($body['auto_settled'])||!is_int($body['open_count']))
+            molavi_domain_fail('invalid_body',400);
+        $settingsVersion=is_string($body['settings_version']??null)?(string)$body['settings_version']:'';
+        $note=is_string($body['note']??null)?(string)$body['note']:'';
+        if(molavi_domain_strlen($note)>500)molavi_domain_fail('invalid_body',400);
+        $watchId=molavi_domain_tx('pipeline',static function(SQLite3 $db)use($body,$settingsVersion,$note,$now): int {
+            return molavi_domain_conflict_record_digest_watch($db,(string)$body['digest_date'],
+                (int)$body['auto_settled'],(int)$body['open_count'],$settingsVersion,$note,$now);
+        });
+        return ['ok'=>true,'digest_date'=>(string)$body['digest_date'],'watch_id'=>$watchId];
+    }
+    if($action==='resolve_conflict') {
+        // The owner acts on a conflict from its product card (or the
+        // dashboard report, which links to the card): accept the
+        // detected price or keep the confirmed price. The readings
+        // (revisions, regular price, Woo id) are reconstructed
+        // server-side from the Products sheet + stored evidence, so
+        // the client sends only the conflict id and the choice — it
+        // never supplies a price or a revision. Read-handle calling
+        // convention, as execute_settle: owner_resolve opens its own
+        // transactions for verify + queue.
+        if(!function_exists('molavi_domain_conflict_owner_resolve')
+            ||!function_exists('molavi_domain_conflict_owner_readings'))
+            molavi_domain_fail('conflict_unavailable',503);
+        $unknown=array_diff(array_keys($body),['action','conflict_id','choice','case_id','woo_product_id']);
+        if($unknown)molavi_domain_fail('invalid_body',400);
+        foreach(['conflict_id','choice'] as $key)
+            if(!array_key_exists($key,$body))molavi_domain_fail('invalid_body',400);
+        if(!is_string($body['conflict_id'])||!preg_match('/^mc-[a-f0-9]{32}$/D',$body['conflict_id'])
+            ||!in_array($body['choice']??null,['accept_detected','keep_confirmed'],true))
+            molavi_domain_fail('invalid_body',400);
+        if(isset($body['case_id'])&&!is_string($body['case_id']))molavi_domain_fail('invalid_body',400);
+        if(isset($body['woo_product_id'])&&!is_int($body['woo_product_id']))molavi_domain_fail('invalid_body',400);
+        $conflictId=(string)$body['conflict_id'];
+        $choice=(string)$body['choice'];
+        $result=molavi_domain_read('pipeline',static function(SQLite3 $db)use($conflictId,$choice,$actor,$now,$body): array {
+            $row=molavi_domain_conflict_get($db,$conflictId);
+            if(!$row)molavi_domain_fail('conflict_not_found',404);
+            $readings=molavi_domain_conflict_owner_readings($db,$row);
+            $opts=['detected'=>$readings['detected'],'confirmed'=>$readings['confirmed'],
+                'regular_price'=>$readings['regular_price'],'case_id'=>(string)($body['case_id']??$readings['case_id']),
+                'woo_product_id'=>(int)($body['woo_product_id']??$readings['woo_product_id'])];
+            return molavi_domain_conflict_owner_resolve($db,$conflictId,$choice,$actor,$now,'live',$opts);
+        });
+        return array_merge(['ok'=>true],$result);
+    }
+    if($action==='reverse_conflict') {
+        // One-click reversal of an auto-settled (or owner-accepted)
+        // conflict, from the dashboard report: restore the prior
+        // confirmed price and block the settled value so it is never
+        // re-adopted. A keep_confirmed resolution changed no price
+        // and reports reversed=false / nothing_to_restore.
+        if(!function_exists('molavi_domain_conflict_reverse'))
+            molavi_domain_fail('conflict_unavailable',503);
+        molavi_domain_body_keys($body,['action','conflict_id']);
+        if(!is_string($body['conflict_id'])||!preg_match('/^mc-[a-f0-9]{32}$/D',$body['conflict_id']))
+            molavi_domain_fail('invalid_body',400);
+        $conflictId=(string)$body['conflict_id'];
+        $result=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
+            molavi_domain_conflict_reverse($db,$conflictId,$actor,$now,'live'));
+        return array_merge(['ok'=>true],$result);
     }
     if($action==='advance_admission_rollout') {
         // Advance the staged live rollout one step (first -> three ->

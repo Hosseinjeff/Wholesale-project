@@ -19,6 +19,14 @@ function molavi_domain_verify_price_in_transaction(SQLite3 $db, string $product,
     string $note, string $now, ?string $command, string $method, ?string $checkRef = null): array {
     if($product===''||$revision===''||$actor===''||trim($note)===''||molavi_domain_strlen($note)>1000)molavi_domain_fail('verification_rejected');
     if(!in_array($method,['manual','market','auto'],true))molavi_domain_fail('verification_rejected');
+    // DELIBERATE POLICY CHANGE (message-conflicts slice 2, approved for
+    // conflict auto-settlement): method 'auto' is now allowed. Only the
+    // conflict settle/reverse paths (molavi_domain_conflict_execute_settle,
+    // molavi_domain_conflict_reverse) and the auto99 settle paths may pass
+    // it, always with actor 'system:conflict' (or 'system:auto-adopt') and
+    // a note naming the conflict/link-check evidence. No other caller may
+    // invent an 'auto' verification: the evidence must come from a fresh
+    // link-check re-read that passed the deterministic §(c) bar.
     if($command!==null&&!preg_match('/^[a-f0-9]{64}$/D',$command))molavi_domain_fail('verification_rejected');
     $stamp=molavi_domain_timestamp($now);if($stamp===null)molavi_domain_fail('verification_rejected');
     if($command!==null){$prior=molavi_domain_row($db,'SELECT * FROM supplier_price_verification_commands WHERE command_id=?',[$command]);

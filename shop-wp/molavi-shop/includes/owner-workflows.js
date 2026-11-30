@@ -423,8 +423,10 @@
         pause_review:'توقف تطبیق',use_last_snapshot:'ادامه با فهرست ذخیره‌شده',capture:'ثبت وضعیت محصولات',
         confirm:'تأیید مشخصات',not_product:'رد پیشنهاد',save_discount_policy:'به‌روزرسانی تخفیف‌ها',
         reopen_products:'بازگشایی بررسی',review_publication:'بازبینی برای انتشار',request_publication:'درخواست انتشار',choose_product_message:'رسیدگی به پیام کالا',
+        resolve_conflict:'رفع تعارض پیام',reverse_conflict:'بازگردانی تعارض پیام',
     };
     const routeNames = {supplier_prices:'تأیید قیمت تأمین‌کننده',sheet_conflicts:'رفع تعارض',
+        autopilot:'تصمیم‌های خودکار',
         publication_holds:'ثبت تصمیم انتشار',telegram_operators:'ثبت تصمیم حساب ربات',
         reference_items:'ثبت تصمیم مرجع',ai_confirmations:'ثبت تصمیم مشخصات'};
     function startAction(label,payload,controller) {
@@ -1905,7 +1907,7 @@
                         : `${recordType}:${recordId || products.length}`;
                 product = {key, product_id:productId, name:String(item && (item.product_name || item.name) || 'کالای بدون نام'),
                     channel:String(item && (item.channel || item.channel_username) || ''),
-                    status:null, ai:[], references:[], supplierPrices:[], conflicts:[], holds:[]};
+                    status:null, ai:[], references:[], supplierPrices:[], conflicts:[], holds:[], messageConflicts:[]};
                 products.push(product);
             }
             if (!product.product_id && productId) product.product_id = productId;
@@ -1921,7 +1923,11 @@
         };
 
         (data.product_status && Array.isArray(data.product_status.products) ? data.product_status.products : [])
-            .forEach(item => { const product = ensureProduct(item,'product_status'); product.status = item; });
+            .forEach(item => { const product = ensureProduct(item,'product_status'); product.status = item;
+                // Open message conflicts ride on the live product
+                // payload (molavi_domain_status_api view=current);
+                // sheet-sync conflicts stay in product.conflicts.
+                if (Array.isArray(item.message_conflicts)) product.messageConflicts.push(...item.message_conflicts); });
         (data.ai_confirmations && Array.isArray(data.ai_confirmations.cases) ? data.ai_confirmations.cases : [])
             .forEach(item => ensureProduct(item,'ai').ai.push(item));
         (data.reference_items && Array.isArray(data.reference_items.cases) ? data.reference_items.cases : [])
@@ -3421,6 +3427,33 @@
                 const response=await request('POST',{action:'release_hold',product_id:String(product.product_id)},undefined,'autopilot');
                 if (response.product_id!==String(product.product_id)||response.held!==false) throw new Error('invalid_receipt');
                 await dashboard('توقف پذیرش رفع شد.','success',['product_status','autopilot','operations']);
+            },
+            // Message-conflict owner actions (slice 3): the two card
+            // buttons send only the conflict id + choice; the server
+            // reconstructs the readings (revisions, regular price, Woo
+            // id) from the Products sheet + stored evidence, so the
+            // client never supplies a price or a revision.
+            resolveMessageConflict:async (conflict,choice)=>{
+                const result=await request('POST',{action:'resolve_conflict',
+                    conflict_id:String(conflict.conflict_id),choice},undefined,'autopilot');
+                if (!result || result.resolved!==true) throw new Error('invalid_receipt');
+                await dashboard(choice==='accept_detected'?'قیمت شناسایی‌شده پذیرفته شد.':'قیمت تأییدشده نگه داشته شد؛ قیمت شناسایی‌شده دیگر به‌کار نمی‌رود.',
+                    'success',['autopilot','product_status','ai_confirmations']);
+                return result;
+            },
+            // One-click reversal of an auto-settled conflict, from the
+            // aggregated report on the Products view (main has no separate
+            // autopilot-tab view, so the report lives there — see the
+            // productsView conflict section in owner-dashboard.js).
+            // Only auto-settled entries offer it; a keep_confirmed
+            // resolution changed no price and reports reversed=false.
+            reverseMessageConflict:async entry=>{
+                const result=await request('POST',{action:'reverse_conflict',
+                    conflict_id:String(entry.conflict_id)},undefined,'autopilot');
+                if (!result || result.reversed!==true) throw new Error('invalid_receipt');
+                await dashboard('تعارض بازگردانده شد؛ قیمت قبلی برگشت و مقدار حل‌شده دیگر به‌کار نمی‌رود.',
+                    'success',['autopilot','product_status']);
+                return result;
             },
             dismissalTask:(product,key)=>({task_key:workbenchCurrentDismissalKey(product,key),queue:key,
                 stage:workbenchDismissalStage(key),label:workbenchTaskMeta(product,key).label,

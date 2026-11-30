@@ -294,6 +294,54 @@ CREATE TABLE IF NOT EXISTS regular_price_sync_state (
     updated_at REAL NOT NULL
 )
 SQL,
+        // Message conflicts (slice 1): one row per detected-vs-confirmed
+        // disagreement, mirroring sheet_sync_conflicts. Detection and
+        // recording only — no price field is ever written from here (the
+        // settle write path is slice 2). state: 'open' | 'auto_settled' |
+        // 'owner_resolved' | 'superseded'. An 'auto_settled' row records the
+        // DECISION that the §(c) bar held; the sheet/evidence write that
+        // executes it lands in slice 2.
+        <<<'SQL'
+CREATE TABLE IF NOT EXISTS message_conflicts (
+    conflict_id TEXT PRIMARY KEY, product_id TEXT, product_name TEXT,
+    kind TEXT NOT NULL,
+    detected_price INTEGER, confirmed_price INTEGER,
+    detected_offer_id TEXT, detected_message_id TEXT,
+    confirmed_offer_id TEXT, confirmed_message_id TEXT,
+    basis TEXT NOT NULL DEFAULT '', pack_count INTEGER,
+    link_check_ref TEXT, market_ref TEXT, match_ref TEXT,
+    state TEXT NOT NULL DEFAULT 'open', decided_by TEXT, decided_at REAL,
+    decision_id INTEGER, reversal TEXT,
+    created_at REAL NOT NULL, resolved_at REAL, note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS message_conflicts_product ON message_conflicts(product_id, state);
+CREATE INDEX IF NOT EXISTS message_conflicts_state ON message_conflicts(state, created_at);
+CREATE TABLE IF NOT EXISTS message_conflict_events (
+    id TEXT PRIMARY KEY, conflict_id TEXT NOT NULL, product_id TEXT NOT NULL,
+    kind TEXT NOT NULL, old_price INTEGER, new_price INTEGER,
+    code TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
+    occurred_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS message_conflict_events_recent ON message_conflict_events(occurred_at);
+CREATE INDEX IF NOT EXISTS message_conflict_events_product ON message_conflict_events(product_id, occurred_at);
+CREATE TABLE IF NOT EXISTS conflict_digest_watches (
+    id INTEGER PRIMARY KEY, digest_date TEXT NOT NULL UNIQUE,
+    watched_at REAL NOT NULL, auto_settled INTEGER NOT NULL DEFAULT 0,
+    open_count INTEGER NOT NULL DEFAULT 0, settings_version TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT ''
+);
+SQL,
+        // auto99 owner-override contract (shared by the auto99 rules and
+        // the conflict coordinator): a rule refuses to adopt a value the
+        // owner rejected for that product+rule. A different value may
+        // still be adopted. Idempotent, merge-safe.
+        <<<'SQL'
+CREATE TABLE IF NOT EXISTS auto99_overrides (
+    product_id TEXT NOT NULL, rule TEXT NOT NULL, rejected_value TEXT NOT NULL,
+    actor TEXT NOT NULL, decided_at REAL NOT NULL,
+    PRIMARY KEY(product_id, rule, rejected_value)
+);
+SQL,
     ];
     case 'reference': return [
         // reference_import/decisions.py
