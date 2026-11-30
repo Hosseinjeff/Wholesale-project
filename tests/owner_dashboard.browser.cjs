@@ -214,6 +214,11 @@ const fixtures={
      if(query.get('view')==='inbox-offers'){
       inboxOfferReads++;
       return await route.fulfill({json:query.get('message_id')==='702'?{ok:true,outcome:'no_product',offers:[]}
+       :query.get('message_id')==='704'?{ok:true,outcome:'offers',offers:[
+        {offer_id:'offer-target',product_id:'10',product_name:'سس کچاپ',name:'سس گوجه',relationship:'known',
+         registered:[{woo_product_id:20,product_id:'10',name:'سس کچاپ'}]},
+        {offer_id:'offer-unlinked',product_id:'',name:'پیشنهاد بدون مقصد',relationship:'new'}
+       ]}
        :{ok:true,outcome:'offers',offers:[{offer_id:'offer-inbox',product_id:'10',name:'پیشنهاد تازهٔ ربات',relationship:'known'}]}});
      }
     }
@@ -293,6 +298,24 @@ const fixtures={
     ['product_status','/pipeline/product-status-snapshots'],['ai_confirmations','/pipeline/ai-confirmations'],['reference_items','/reference/item-reviews'],['supplier_prices','/pipeline/supplier-price-evidence'],['sheet_conflicts','/pipeline/sheet-conflicts'],['publication_holds','/pipeline/publication-holds'],['reference_decisions','/reference/decisions'],['reconciliation','/pipeline/reconciliation']].map(([key,path])=>[key,{url:'https://api.test'+path}]))},{dashboardBootstrap,dashboardActivity,dashboardDismissals,ownerCacheKey});
   for(const file of ['reference-snapshots.js','owner-dashboard.js','owner-workflows.js'])await page.addScriptTag({content:fs.readFileSync(base+file,'utf8')});
   await page.waitForSelector('.md-product-card');
+ }
+ if (process.env.MOLAVI_SOURCE_CARD_ONLY==='1') {
+  inboxMessages=[{received_at:now,batch_id:'recent-batch',channel:'@supplier',state:'needs_review',
+   receipt_id:704,source_id:'704',excerpt:'متن پیام چندکالایی',hold_id:'recent-batch'}];
+  await mount();
+  await page.getByRole('button',{name:'پیام‌های منبع',exact:true}).click();
+  const inbox=page.locator('.molavi-inbox');
+  await inbox.getByText('پردازش متوقف شده',{exact:false}).click();
+  await inbox.getByText('کارت کالای مرتبط با این پیشنهاد تأیید نشده است.',{exact:true}).waitFor();
+  assert.equal(await inbox.getByRole('button',{name:/باز کردن کارت/}).count(),1);
+  await inbox.getByRole('button',{name:'باز کردن کارت «سس کچاپ»',exact:true}).click();
+  await page.locator('.md-product-card').getByRole('heading',{name:'سس کچاپ',exact:true}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('product_id'),'10');
+  assert.equal(inboxOfferReads,1,'expanding a held row reads its saved offer results once');
+  assert.deepEqual(errors,[]);
+  await browser.close();
+  console.log('PASS source message opens the exact product card');
+  return;
  }
  if (process.env.MOLAVI_RECOVERED_PRICE_FORM_ONLY==='1') {
   const product=fixtures['/pipeline/product-status-snapshots'].products[0];

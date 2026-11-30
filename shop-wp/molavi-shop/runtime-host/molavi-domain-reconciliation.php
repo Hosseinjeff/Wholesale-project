@@ -219,7 +219,7 @@ function molavi_domain_inbox_offer_summary(array $offers,array $products,string 
                 array_flip(['Variation Type','Volume','Weight','Packaging','Package Count']))),static fn($value)=>$value!=='')),
             'identity'=>$identity,
         ];
-        $current[$id][]=$identity;
+        $current[$id][]=['identity'=>$identity,'name'=>(string)($product['Product Name']??'')];
     }
     $result=[];
     foreach($offers as $offer) {
@@ -242,8 +242,10 @@ function molavi_domain_inbox_offer_summary(array $offers,array $products,string 
             if (count($similar)>=3) break;
         }
         $productId=trim((string)($offer['Product ID']??''));
+        $candidates=$current[$productId]??[];
+        $target=count($candidates)===1&&$candidates[0]['identity']===$identity?$candidates[0]:null;
         $result[]=['offer_id'=>$id,'name'=>(string)($offer['Product Name']??''),
-            'product_id'=>($current[$productId]??[])===[$identity]?$productId:'',
+            'product_id'=>$target?$productId:'','product_name'=>$target['name']??'',
             'relationship'=>isset($previous[$key])?'known':($similar?'compare':'new'),
             'similar'=>$similar];
     }

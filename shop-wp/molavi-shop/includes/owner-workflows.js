@@ -5509,6 +5509,13 @@
                 open.type='button';
                 open.addEventListener('click',()=>dashboardApp.reviewInboxItem('offer_id',offer.offer_id,offer.product_id));
                 card.append(node('p',`${offer.name} · ${labels[offer.relationship]}`));
+                if (offer.product_id) {
+                    const name=offer.product_name||offer.name||offer.product_id;
+                    const target=node('button',`باز کردن کارت «${name}»`,'button button-primary');
+                    target.type='button';
+                    target.addEventListener('click',()=>dashboardApp.reviewInboxItem('product_id',String(offer.product_id)));
+                    card.append(target);
+                } else card.append(node('p','کارت کالای مرتبط با این پیشنهاد تأیید نشده است.'));
                 if (offer.registered?.length) for (const listing of offer.registered) {
                     const related=node('button','پیام‌های '+listing.name,'button');related.type='button';
                     related.addEventListener('click',()=>openProductMessages(listing));card.append(related);
@@ -5646,7 +5653,8 @@
                 : item.state==='failed'||item.extraction_state==='error' ? ['بررسی وضعیت پردازش',()=>dashboardApp.navigate('system')] : null;
             if (followup) {
                 const button=node('button',followup[0],'button');button.type='button';button.addEventListener('click',followup[1]);row.appendChild(button);
-            } else if (item.batch_id && item.source_id && ['done','needs_review'].includes(item.state)) {
+            }
+            if (item.batch_id && item.source_id && ['done','needs_review'].includes(item.state)) {
                 const offers=node('div');
                 row.appendChild(offers);
                 row.addEventListener('toggle',()=>{
