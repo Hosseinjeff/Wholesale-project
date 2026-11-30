@@ -4230,6 +4230,21 @@
     // flag is informational only — an explicit owner pick still wins
     // (owner-override rule); the line only says why the quote is not
     // trusted, so the owner picks with eyes open. '' when unflagged.
+    function marketQuoteVerificationLine(quote) {
+        const status = quote?.verification_status || 'verified';
+        if (status === 'verified') return '';
+        const reasons = {no_product_data:'صفحه دادهٔ کالا ندارد',name_mismatch:'نام کالا در صفحه مطابقت ندارد',pack_mismatch:'بستهٔ صفحه با بستهٔ کالا فرق دارد',size_mismatch:'اندازهٔ صفحه با کالا فرق دارد',page_unreachable:'صفحه باز نشد',invalid_format:'پیوند معتبر نیست',no_price:'صفحه قیمت ندارد'};
+        if (status === 'multi_seller') {
+            const min = Number(quote.observed_price_min), max = Number(quote.observed_price_max);
+            const range = Number.isFinite(min)&&Number.isFinite(max)&&min>0&&max>0?` از ${amount(min)} تا ${amount(max)}`:'';
+            return `چند فروشنده${range} — قیمت در انتظار تأیید شماست.`;
+        }
+        let text = `پیوند تأیید نشده: ${reasons[quote.verification_reason] || 'نیاز به بررسی دارد'}`;
+        if (Number(quote.observed_pack)>1) text += ` · بستهٔ صفحه ${new Intl.NumberFormat('fa-IR').format(Number(quote.observed_pack))} عددی`;
+        if (Number(quote.observed_price)>0) text += ` · قیمت مشاهده‌شده ${amount(quote.observed_price)}`;
+        return text + ' — قیمت در انتظار تأیید شماست.';
+    }
+
     function marketQuoteSanityLine(quote) {
         const flag = quote?.sanity_flag;
         const spread = Number(quote?.implied_spread);
@@ -4306,9 +4321,10 @@
         function quoteRow(quote, result, selector) {
             const row = node('section',null,'molavi-market-quote');
             const link = node('a',quote.merchant,'molavi-market-source');
-            const url = new URL(quote.url);
-            if (url.protocol !== 'https:') return row;
-            link.href = url.href;link.target = '_blank';link.rel = 'noopener noreferrer';
+            let url = null;
+            try { url = new URL(quote.url); } catch (error) { url = null; }
+            if (url) { link.href = url.href;link.target = '_blank';link.rel = 'noopener noreferrer'; }
+            else link.textContent = quote.url || quote.merchant;
             link.title = quote.title;
             const selected = quote.url === result.selected_url;
             const regular = Number(quote.regular_unit_price);
@@ -4325,10 +4341,13 @@
             const choice=node('label',null,'molavi-market-choice');
             choice.append(selector,node('strong',quote.title));listing.append(choice,link);
             heading.append(listing);row.append(heading);
-            const observed = node('div',null,'molavi-market-observed');
-            observed.append(node('span',regular>0?'قیمت عادی هر واحد':'قیمت فروش مشاهده‌شده برای هر واحد'),
-                node('strong',amount(regular>0?regular:quote.unit_price)));
-            row.append(observed);
+            const observedPrice = regular>0?regular:Number(quote.unit_price)>0?quote.unit_price:Number(quote.observed_unit_price)>0?quote.observed_unit_price:0;
+            if (observedPrice>0) {
+                const observed = node('div',null,'molavi-market-observed');
+                observed.append(node('span',regular>0?'قیمت عادی هر واحد':(quote.verification_status&&quote.verification_status!=='verified')?'قیمت مشاهده‌شده برای هر واحد':'قیمت فروش مشاهده‌شده برای هر واحد'),
+                    node('strong',amount(observedPrice)));
+                row.append(observed);
+            }
             const notes = [];
             if (regular>0 && Number(quote.unit_price)!==regular) notes.push(`فروش هر واحد ${amount(quote.unit_price)}`);
             if (pack>1&&Number(quote.regular_price)>0) {
@@ -4340,6 +4359,8 @@
             if (notes.length) row.append(node('small',notes.join(' · ')));
             const sanityLine = marketQuoteSanityLine(quote);
             if (sanityLine) row.append(node('small', sanityLine, 'molavi-market-sanity-flag'));
+            const verificationLine = marketQuoteVerificationLine(quote);
+            if (verificationLine) row.append(node('small', verificationLine, 'molavi-market-verification-flag'));
             const source = node('div',null,'molavi-market-source-line');
             row.append(source);
             if (selected) source.append(node('span','مرجع انتخاب‌شده'));
@@ -4364,7 +4385,7 @@
             const group=node('fieldset');
             group.append(node('legend','منبع قیمت عادی'));
             const submit=node('button','انتخاب پیوند','button button-primary');submit.type='submit';
-            const selected=quotes.some(row=>row.url===result.selected_url)?result.selected_url:recommended.url;
+            const selected=quotes.some(row=>row.url===result.selected_url)?result.selected_url:recommended?.url;
             for (const quote of quotes) {
                 const input=document.createElement('input');
                 input.type='radio';input.name='market_quote';input.value=quote.url;input.checked=quote.url===selected;

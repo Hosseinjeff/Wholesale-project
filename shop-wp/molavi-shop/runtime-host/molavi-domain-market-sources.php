@@ -135,6 +135,17 @@ function molavi_domain_market_refresh_source(int $now,?callable $check=null): bo
         return $row;
     });
     if (!$source) return false;
+    $storedQuote=molavi_domain_decode($source['quote_json']??null);
+    if (is_array($storedQuote)&&($storedQuote['verification_status']??'verified')!=='verified') {
+        // An owner-confirmed flagged link has no price to keep current: the
+        // daily check leaves it exactly as the owner left it — no failure,
+        // no event, no deadline — until the owner re-registers the link and
+        // it verifies. Re-adding the same URL re-places it.
+        molavi_domain_tx('reference',static fn(SQLite3 $db)=>molavi_domain_sql($db,
+            'UPDATE market_product_sources SET lease=NULL,next_at=? WHERE target=? AND lease=?',
+            [$now+MOLAVI_MARKET_SOURCE_CHECK_SECONDS,$source['target'],$lease]));
+        return true;
+    }
     $quote=null;$failure=null;$price=null;
     try {
         $quote=($check??'molavi_domain_market_check_url')($source['url'],molavi_domain_decode($source['identity_json']));

@@ -215,6 +215,9 @@ function molavi_domain_market_agreement_quotes(array $record): array {
     if (!is_array($quotes)) return [];
     $priced = [];
     foreach ($quotes as $quote) {
+        // Flagged placements carry no price fields by construction; the
+        // status check is defence-in-depth so one can never be picked.
+        if (($quote['verification_status'] ?? 'verified') !== 'verified') continue;
         $unit = (int)($quote['regular_unit_price'] ?? $quote['unit_price'] ?? 0);
         if ($unit > 0) $priced[] = $quote;
     }

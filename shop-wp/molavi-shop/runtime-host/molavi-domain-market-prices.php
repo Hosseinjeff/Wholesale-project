@@ -134,6 +134,269 @@ function molavi_domain_market_toman($price,string $currency): int {
     return (int)round((float)$price/(in_array($currency,['IRR','ریال'],true)?10:1));
 }
 
+// The listing image for a market page: the structured product image first,
+// the social preview image when the listing carries none. Shared by the
+// strict verifier and the place-a-link path so both show the same photo.
+function molavi_domain_market_page_image(string $html,string $url,$img): ?string {
+    if (is_array($img)&&array_is_list($img)) $img=$img[0]??null;
+    if (is_array($img)) $img=$img['contentUrl']??$img['url']??null;
+    if (!is_string($img)||$img==='') {
+        preg_match_all('~<meta\b[^>]{1,1200}>~i',$html,$meta);
+        foreach (array_slice($meta[0],0,100) as $tag) {
+            if (preg_match('~\b(?:property|name)\s*=\s*["\']og:image(?::secure_url)?["\']~i',$tag)
+                && preg_match('~\bcontent\s*=\s*(["\'])(.*?)\1~i',$tag,$value)) {$img=$value[2];break;}
+        }
+    }
+    if (!is_string($img)||$img==='') return null;
+    $img=html_entity_decode($img,ENT_QUOTES|ENT_HTML5,'UTF-8');
+    if (str_starts_with($img,'//')) $img='https:'.$img;
+    elseif (str_starts_with($img,'/')) $img='https://'.parse_url($url,PHP_URL_HOST).$img;
+    return molavi_domain_market_photo_url($img);
+}
+
+function molavi_domain_market_page_title(string $html): string {
+    preg_match_all('~<meta\b[^>]{1,1200}>~i',$html,$meta);
+    foreach (array_slice($meta[0],0,100) as $tag) {
+        if (preg_match('~\b(?:property|name)\s*=\s*["\']og:title["\']~i',$tag)
+            && preg_match('~\bcontent\s*=\s*(["\'])(.*?)\1~i',$tag,$value)
+            && trim($value[2])!=='') return trim(html_entity_decode(strip_tags($value[2]),ENT_QUOTES|ENT_HTML5,'UTF-8'));
+    }
+    if (preg_match('~<title[^>]*>(.*?)</title\s*>~is',$html,$m)&&trim($m[1])!=='')
+        return trim(html_entity_decode(strip_tags($m[1]),ENT_QUOTES|ENT_HTML5,'UTF-8'));
+    return '';
+}
+
+// Fuzzy Persian name matching for a shop listing. Spaces and half-spaces
+// vanish (آب جو is آبجو), Arabic letter variants are unified, and known
+// synonyms are canonicalised (ماءالشعیر is آبجو). Every identity term must
+// survive as a substring of the squashed page title; a term that only
+// appears inside a longer word can still slip through (e.g. جو inside
+// جوان), so this is verification of a link the owner pasted, not proof on
+// its own — the strict verifier keeps its own token check for discovery.
+function molavi_domain_market_fuzzy_name(string $value): string {
+    $value=molavi_domain_digits($value);
+    $value=strtr($value,['ي'=>'ی','ك'=>'ک','ة'=>'ه','ؤ'=>'و','إ'=>'ا','أ'=>'ا','ٱ'=>'ا']);
+    $value=preg_replace('/[\x{064B}-\x{0652}\x{0670}\x{0640}\x{200C}\x{200D}\s]+/u','',$value);
+    $value=str_replace(['ماءالشعیر','ماءالشعير'],'آبجو',$value);
+    $value=preg_replace('/[^\pL\pN]/u','',$value);
+    return function_exists('mb_strtolower')?mb_strtolower($value,'UTF-8'):strtolower($value);
+}
+
+function molavi_domain_market_name_matches(array $identity,string $pageName,string $brand=''): bool {
+    $hay=molavi_domain_market_fuzzy_name($pageName.' '.$brand);
+    if ($hay==='') return false;
+    foreach ($identity['terms'] as $term) {
+        $needle=molavi_domain_market_fuzzy_name($term);
+        if ($needle===''||!str_contains($hay,$needle)) return false;
+    }
+    return true;
+}
+
+// In-stock, supported-currency sale prices on one structured listing:
+// single Offers and AggregateOffer ranges (Torob lists several sellers on
+// one page). Values are toman. Regular/SRP prices are deliberately not
+// collected here: a flagged placement never carries a regular price.
+function molavi_domain_market_page_prices(array $product): array {
+    $offers=$product['offers']??null;
+    if (!is_array($offers)) return [];
+    $prices=[];
+    foreach (array_is_list($offers)?$offers:[$offers] as $offer) {
+        if (!is_array($offer)) continue;
+        $type=(array)($offer['@type']??[]);
+        $currency=strtoupper(is_string($offer['priceCurrency']??null)?trim($offer['priceCurrency']):'');
+        if (!in_array($currency,['IRR','IRT','TMN','تومان','ریال'],true)) continue;
+        if (in_array('AggregateOffer',$type,true)) {
+            foreach (['lowPrice','highPrice'] as $field) {
+                $toman=molavi_domain_market_toman($offer[$field]??null,$currency);
+                if ($toman) $prices[]=$toman;
+            }
+            continue;
+        }
+        if (!in_array('Offer',$type,true)) continue;
+        $availability=is_string($offer['availability']??null)?$offer['availability']:'';
+        if (!preg_match('~(?:^|/)InStock$~i',$availability)) continue;
+        $toman=molavi_domain_market_toman($offer['price']??null,$currency);
+        if ($toman) $prices[]=$toman;
+    }
+    return $prices;
+}
+
+// The verified quote for a listing whose name already matched (strictly or
+// fuzzily), with the regular price only when the page tags exactly one
+// SRP-style price. Null when the matching offer carries no usable price.
+function molavi_domain_market_verified_quote(array $product,string $url,int $pack,int $toman,?string $image): ?array {
+    $offers=$product['offers']??null;
+    if (!is_array($offers)) return null;
+    $currency='';$regular=[];
+    foreach (array_is_list($offers)?$offers:[$offers] as $offer) {
+        if (!is_array($offer)||!in_array('Offer',(array)($offer['@type']??[]),true)) continue;
+        $availability=is_string($offer['availability']??null)?$offer['availability']:'';
+        if (!preg_match('~(?:^|/)InStock$~i',$availability)) continue;
+        $cur=strtoupper(is_string($offer['priceCurrency']??null)?trim($offer['priceCurrency']):'');
+        if (!in_array($cur,['IRR','IRT','TMN','تومان','ریال'],true)) continue;
+        if (molavi_domain_market_toman($offer['price']??null,$cur)!==$toman) continue;
+        $currency=$cur;
+        $specs=$offer['priceSpecification']??[];
+        if (is_array($specs)) foreach (array_is_list($specs)?$specs:[$specs] as $spec) {
+            if (!is_array($spec)||!is_string($spec['priceType']??null)
+                ||!preg_match('~(?:^|/|#)(?:SRP|ListPrice|StrikethroughPrice|RegularPrice)$~i',$spec['priceType'])
+                ||strtoupper((string)($spec['priceCurrency']??$cur))!==$cur) continue;
+            $value=molavi_domain_market_toman($spec['price']??null,$cur);
+            if ($value>=$toman) $regular[$value]=true;
+        }
+    }
+    if ($currency==='') return null;
+    $name=trim(html_entity_decode(strip_tags((string)($product['name']??'')),ENT_QUOTES|ENT_HTML5,'UTF-8'));
+    $quote=['title'=>$name,'url'=>$url,'merchant'=>strtolower((string)parse_url($url,PHP_URL_HOST)),
+        'unit_price'=>(int)round($toman/$pack),'current_price'=>$toman,'pack_count'=>$pack,
+        'source_currency'=>$currency,'image_url'=>$image];
+    if (count($regular)===1) {
+        $quote['regular_price']=(int)array_key_first($regular);
+        $quote['regular_unit_price']=(int)round($quote['regular_price']/$pack);
+    }
+    return $quote;
+}
+
+// Place a manually registered shop link on the card. NEVER refuses: the
+// link always lands with a verification status, and only 'verified' carries
+// prices the system may use. Flagged placements keep what the page showed
+// under observed_* keys only — unit_price / regular_unit_price are never
+// set on them, so no price, regular-price or autopilot reader can pick
+// them up. An unverified or flagged link never changes a sale price, a
+// regular price, or any autopilot decision; the owner confirms it, or it
+// verifies on a later re-place.
+function molavi_domain_market_place_url(string $url,array $identity,int $now=0): array {
+    $now=$now?:time();
+    $base=['url'=>$url,'merchant'=>strtolower((string)(parse_url($url,PHP_URL_HOST)?:'')),
+        'verification_status'=>'unverified','verification_reason'=>'invalid_format','verified_at'=>$now];
+    $strict=molavi_domain_market_url($url);
+    if (!$strict) return $base;
+    if ($id=molavi_domain_basalam_listing_id($strict)) {
+        $quote=molavi_domain_basalam_quote($id,$identity);
+        if ($quote) {$quote['verification_status']='verified';$quote['verified_at']=$now;return $quote;}
+        $base['verification_reason']='no_product_data';
+        return $base;
+    }
+    try {
+        $page=molavi_domain_http_exact('GET',$strict,['timeout'=>8,'limit_response_size'=>600000]);
+    } catch (Throwable $e) {
+        $base['verification_reason']='page_unreachable';
+        return $base;
+    }
+    if (wp_remote_retrieve_response_code($page)!==200) {$base['verification_reason']='page_unreachable';return $base;}
+    return molavi_domain_market_place_page((string)wp_remote_retrieve_body($page),$strict,$identity,$now,$base);
+}
+
+function molavi_domain_market_place_page(string $html,string $url,array $identity,int $now,array $base): array {
+    $record=$base;
+    $record['verification_reason']='no_product_data';
+    $title=molavi_domain_market_page_title($html);
+    if ($title!=='') {
+        $record['title']=$title;
+        $pack=molavi_domain_title_count($title,true)??molavi_domain_title_count($title);
+        if ($pack) $record['observed_pack']=$pack;
+    }
+    preg_match_all('~<script\b[^>]*\btype\s*=\s*["\']application/ld\+json["\'][^>]*>(.*?)</script\s*>~is',$html,$matches);
+    $nodes=[];
+    foreach (array_slice($matches[1],0,15) as $json) {
+        $schema=json_decode($json,true,48);
+        if (!is_array($schema)) continue;
+        foreach (molavi_domain_market_product_nodes($schema) as $product) {
+            if (is_string($product['name']??null)&&is_array($product['offers']??null)) $nodes[]=$product;
+        }
+    }
+    // A page with no structured product data (a Digikala shell) is still a
+    // reference link: unverified, no price, never a price source.
+    if (!$nodes) return $record;
+    // Prefer the node whose name matches the product; otherwise report the
+    // first node as the mismatch, so the owner sees what the page is.
+    $product=$nodes[0];
+    foreach ($nodes as $node) {
+        $brand=$node['brand']??'';$brand=is_array($brand)?($brand['name']??''):$brand;
+        $name=trim(html_entity_decode(strip_tags((string)$node['name']),ENT_QUOTES|ENT_HTML5,'UTF-8'));
+        if (!array_diff($identity['terms'],molavi_domain_market_terms($name.' '.(is_string($brand)?$brand:'')))
+            ||molavi_domain_market_name_matches($identity,$name,(string)$brand)) {$product=$node;break;}
+    }
+    $name=trim(html_entity_decode(strip_tags((string)$product['name']),ENT_QUOTES|ENT_HTML5,'UTF-8'));
+    $brand=$product['brand']??'';$brand=is_array($brand)?($brand['name']??''):$brand;
+    $record['title']=$name;
+    $pack=molavi_domain_title_count($name,true)??molavi_domain_title_count($name)??max(1,molavi_domain_pack_count('',$name));
+    if ($pack>1) $record['observed_pack']=$pack;
+    $image=molavi_domain_market_page_image($html,$url,$product['image']??null);
+    if ($image) $record['image_url']=$image;
+    foreach ($identity['sizes'] as $kind=>$size) {
+        if (molavi_domain_measure_key('',$name,$kind)!==molavi_domain_measure_key($size,'',$kind)) {
+            $record['verification_status']='mismatch';$record['verification_reason']='size_mismatch';
+            return $record;
+        }
+    }
+    $nameOk=!array_diff($identity['terms'],molavi_domain_market_terms($name.' '.(is_string($brand)?$brand:'')))
+        ||molavi_domain_market_name_matches($identity,$name,(string)$brand);
+    if (!$nameOk) {
+        $record['verification_status']='mismatch';$record['verification_reason']='name_mismatch';
+        $prices=molavi_domain_market_page_prices($product);
+        if ($prices) $record['observed_prices']=array_values(array_unique($prices));
+        return $record;
+    }
+    $prices=molavi_domain_market_page_prices($product);
+    if (!$prices) {$record['verification_reason']='no_price';return $record;}
+    $distinct=array_values(array_unique($prices));
+    sort($distinct);
+    if (count($distinct)>1) {
+        $record['verification_status']='multi_seller';$record['verification_reason']='multi_seller';
+        $record['seller_prices']=$distinct;
+        $record['observed_price']=$distinct[0];
+        $record['observed_price_min']=$distinct[0];
+        $record['observed_price_max']=$distinct[count($distinct)-1];
+        $record['observed_unit_price']=(int)round($distinct[0]/max(1,$pack));
+        return $record;
+    }
+    // The verified path treats a single unit as the per-unit basis: only a
+    // page pack above one must equal the product's pack.
+    $expected=(int)($identity['pack_count']??1);
+    if ($pack>1&&$pack!==$expected) {
+        $record['verification_status']='mismatch';$record['verification_reason']='pack_mismatch';
+        $record['observed_pack']=$pack;
+        $record['observed_price']=$distinct[0];
+        $record['observed_unit_price']=(int)round($distinct[0]/max(1,$pack));
+        return $record;
+    }
+    $quote=molavi_domain_market_verified_quote($product,$url,$pack,$distinct[0],$image);
+    if (!$quote) {$record['verification_reason']='no_price';return $record;}
+    $quote['verification_status']='verified';$quote['verified_at']=$now;
+    return $quote;
+}
+
+// Normalise a pasted shop link before it is placed: a missing scheme
+// becomes https, the fragment is dropped, and non-ASCII path characters
+// (Persian letters in the link) are percent-encoded. Returns null when
+// there is no host at all; the caller still places the raw input as an
+// unverified reference instead of refusing it.
+function molavi_domain_market_placeable_url($value): ?string {
+    if (!is_string($value)) return null;
+    $value=trim($value);
+    if ($value===''||strlen($value)>1600) return null;
+    if (!preg_match('~^[a-z][a-z0-9+.-]*://~i',$value)) $value='https://'.$value;
+    $parts=parse_url($value);
+    if (!is_array($parts)||($parts['host']??'')==='') return null;
+    $url=strtolower($parts['scheme']??'https').'://'.$parts['host'];
+    if (isset($parts['port'])) $url.=':'.$parts['port'];
+    if (isset($parts['path'])) {
+        $segments=array_map(static fn($s)=>rawurlencode(rawurldecode($s)),explode('/',$parts['path']));
+        $url.=implode('/',$segments);
+    }
+    if (isset($parts['query'])) {
+        $pairs=[];
+        foreach (explode('&',$parts['query']) as $pair) {
+            if ($pair==='') continue;
+            [$k,$v]=array_pad(explode('=',$pair,2),2,'');
+            $pairs[]=rawurlencode(rawurldecode($k)).(str_contains($pair,'=')?'='.rawurlencode(rawurldecode($v)):'');
+        }
+        $url.='?'.implode('&',$pairs);
+    }
+    return $url;
+}
+
 function molavi_domain_market_from_page(string $html,string $url,array $identity): ?array {
     preg_match_all('~<script\b[^>]*\btype\s*=\s*["\']application/ld\+json["\'][^>]*>(.*?)</script\s*>~is',$html,$matches);
     $prices=[];
@@ -169,22 +432,7 @@ function molavi_domain_market_from_page(string $html,string $url,array $identity
                     $value=molavi_domain_market_toman($spec['price']??null,$currency);
                     if ($value>=$toman) $regular[$value]=true;
                 }
-                $img=$product['image']??null;
-                if (is_array($img)&&array_is_list($img)) $img=$img[0]??null;
-                if (is_array($img)) $img=$img['contentUrl']??$img['url']??null;
-                if (!is_string($img)||$img==='') {
-                    preg_match_all('~<meta\b[^>]{1,1200}>~i',$html,$meta);
-                    foreach (array_slice($meta[0],0,100) as $tag) {
-                        if (preg_match('~\b(?:property|name)\s*=\s*["\']og:image(?::secure_url)?["\']~i',$tag)
-                            && preg_match('~\bcontent\s*=\s*(["\'])(.*?)\1~i',$tag,$value)) {$img=$value[2];break;}
-                    }
-                }
-                if (is_string($img)) {
-                    $img=html_entity_decode($img,ENT_QUOTES|ENT_HTML5,'UTF-8');
-                    if (str_starts_with($img,'//')) $img='https:'.$img;
-                    elseif (str_starts_with($img,'/')) $img='https://'.parse_url($url,PHP_URL_HOST).$img;
-                }
-                $photo=molavi_domain_market_photo_url($img);
+                $photo=molavi_domain_market_page_image($html,$url,$product['image']??null);
                 $quote=['title'=>$name,'url'=>$url,'merchant'=>strtolower((string)parse_url($url,PHP_URL_HOST)),
                     'unit_price'=>(int)round($toman/$pack),'current_price'=>$toman,'pack_count'=>$pack,
                     'source_currency'=>$currency,'image_url'=>$photo];
@@ -284,6 +532,17 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
             $update['next']=strtotime($day.' +1 day UTC');
         }
     }
+    if (isset($quotes)&&!$quotes&&$pinned) {
+        // A placed (flagged) link behind a saved selection is display-only
+        // evidence: a failed re-check must not wipe it from the card.
+        foreach (molavi_domain_decode($row['candidates_json']??null) as $stored) {
+            if (($stored['url']??null)===$pinned&&($stored['verification_status']??'verified')!=='verified') {
+                $update=['next'=>$now+MOLAVI_REFERENCE_REFRESH_SECONDS,'state'=>'ready','checked'=>$now,
+                    'quotes'=>molavi_domain_json([$stored])];
+                break;
+            }
+        }
+    }
     molavi_domain_tx('reference',static fn(SQLite3 $db)=>molavi_domain_sql($db,
         'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=?,candidates_json=?,selected_url=? WHERE lookup_key=? AND attempted_at=?',
         [$update['state'],$update['next'],$update['checked'],$update['quotes'],$pinned,$row['lookup_key'],$now]));
@@ -320,10 +579,12 @@ function molavi_domain_market_price_api(string $method,array $input,string $acto
     if (!$subject['missing']&&!$sources) return ['ok'=>true,'state'=>'not_needed'];
     $provided=null;
     if ($action==='add_market_price_url') {
-        $url=molavi_domain_market_url($input['url']??null);
-        if (!$url) molavi_domain_fail('invalid_market_price_link',400);
-        $provided=molavi_domain_market_check_url($url,$identity);
-        if (!$provided) molavi_domain_fail('market_price_source_not_verified',422);
+        $raw=is_string($input['url']??null)?trim((string)$input['url']):'';
+        if ($raw===''||strlen($raw)>1600) molavi_domain_fail('invalid_market_price_link',400);
+        $url=molavi_domain_market_placeable_url($raw)??$raw;
+        // A link is never refused outright: it is placed on the card with a
+        // verification status, and only a verified placement carries prices.
+        $provided=molavi_domain_market_place_url($url,$identity);
     }
     $event=null;
     if (in_array($action,['select_market_price_source','use_market_product_image'],true)) {
@@ -341,7 +602,12 @@ function molavi_domain_market_price_api(string $method,array $input,string $acto
             return $quote?['quote'=>$quote,'stale'=>$now-$checked>=MOLAVI_MARKET_SOURCE_CHECK_SECONDS,'checked_at'=>$checked]:null;
         });
         if (!$candidate) molavi_domain_fail('stale_market_price_source',409);
-        $quote=$candidate['stale']?molavi_domain_market_check_url($url,$identity):$candidate['quote'];
+        // An owner picking a flagged link IS the confirmation: the stored
+        // placement is used as-is, never re-checked into a refusal. Only a
+        // verified quote is re-checked when stale.
+        $storedStatus=$candidate['quote']['verification_status']??'verified';
+        $quote=($candidate['stale']&&$storedStatus==='verified')
+            ?molavi_domain_market_check_url($url,$identity):$candidate['quote'];
         if (!$quote) molavi_domain_fail('market_price_source_not_verified',422);
         if ($action==='select_market_price_source') $event=molavi_domain_market_choose_source($subject,$quote,$sources['price']??null,$now,
             $candidate['stale']?$now:min($now,$candidate['checked_at']));
@@ -390,11 +656,15 @@ function molavi_domain_market_price_api(string $method,array $input,string $acto
     $quotes=molavi_domain_decode($row['candidates_json']??null);
     if ($selectedQuote) $quotes=array_values([$selectedQuote['url']=>$selectedQuote]+array_column($quotes,null,'url'));
     $pinned=$tracking['url']??null;
-    usort($quotes,static fn($a,$b)=>($a['regular_unit_price']??$a['unit_price'])<=>($b['regular_unit_price']??$b['unit_price'])
+    usort($quotes,static fn($a,$b)=>($a['regular_unit_price']??$a['unit_price']??0)<=>($b['regular_unit_price']??$b['unit_price']??0)
         ?:strcmp($a['url'],$b['url']));
-    $regular=array_values(array_filter($quotes,static fn($quote)=>isset($quote['regular_unit_price'])));
+    // Only verified quotes can be recommended: a flagged link is display-only
+    // until the owner confirms it, and never feeds a price on its own.
+    $verifiedQuotes=array_values(array_filter($quotes,static fn($quote)=>
+        ($quote['verification_status']??'verified')==='verified'));
+    $regular=array_values(array_filter($verifiedQuotes,static fn($quote)=>isset($quote['regular_unit_price'])));
     $exact=array_values(array_filter($regular,static fn($quote)=>$quote['pack_count']===($identity['pack_count']??1)));
-    $ranked=$exact?:($regular?:$quotes);
+    $ranked=$exact?:($regular?:$verifiedQuotes);
     $recommended=$ranked[intdiv(count($ranked),2)]??null;
     foreach ($quotes as $quote) if ($quote['url']===$pinned) $recommended=$quote;
     return ['ok'=>true,'state'=>$row['state']??'idle','lookup_key'=>$key,'checked_at'=>$row['checked_at']??null,'next_at'=>$row['next_at']??null,

@@ -406,6 +406,9 @@ function molavi_domain_autopilot_market_quotes(array $record): array {
     if(!is_array($quotes))return [];
     $priced=[];
     foreach($quotes as $quote) {
+        // Flagged placements carry no price fields by construction; the
+        // status check is defence-in-depth so one can never be picked.
+        if(($quote['verification_status']??'verified')!=='verified')continue;
         $unit=(int)($quote['regular_unit_price']??$quote['unit_price']??0);
         if($unit>0)$priced[]=$quote;
     }
@@ -1788,7 +1791,8 @@ function molavi_domain_autopilot_rule_market(array $settings,array $tables,float
         }
         $quotes=molavi_domain_decode($row['candidates_json']??null);
         $priced=array_values(array_filter($quotes,static fn($quote)=>
-            (int)($quote['regular_unit_price']??$quote['unit_price']??0)>0));
+            ($quote['verification_status']??'verified')==='verified'
+            &&(int)($quote['regular_unit_price']??$quote['unit_price']??0)>0));
         // Sanity (very low regular price): a retail regular price at or
         // below the wholesale supply price cannot be a functioning regular
         // price, so it is dropped from the pick set entirely; a quote whose
