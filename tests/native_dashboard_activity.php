@@ -78,15 +78,16 @@ try {
     $offer=['Offer ID'=>'new','Product ID'=>'same','Batch ID'=>'batch','Message ID'=>'123',
         'Product Name'=>'نمونه','Channel Username'=>'supplier','Package Count'=>'12'];
     $other=array_replace($offer,['Offer ID'=>'earlier','Batch ID'=>'old']);
-    $products=[$offer,array_replace($offer,['Product ID'=>'alternate','Package Count'=>'24']),
+    $products=[array_replace($offer,['Product Name'=>'نمونه:']),array_replace($offer,['Product ID'=>'alternate','Package Count'=>'24']),
         array_replace($offer,['Product ID'=>'different-supplier','Channel Username'=>'other','Package Count'=>'24'])];
     $summary=molavi_domain_inbox_offer_summary([$other,$offer],$products,'batch','123','supplier');
     activity_check($summary[0]['relationship']==='known' && $summary[0]['product_id']==='same','inbox links a stable same-item identity');
+    activity_check($summary[0]['product_name']==='نمونه:','inbox reports the current product card title');
     activity_check(array_column($summary[0]['similar'],'product_id')===['alternate'],'dimension conflicts expose comparisons, not cross-supplier links');
     $summary=molavi_domain_inbox_offer_summary([$offer],$products,'batch','123','supplier');
     activity_check($summary[0]['relationship']==='compare','same title with a different pack should prompt comparison');
     $summary=molavi_domain_inbox_offer_summary([$offer],[$offer,$offer],'batch','123','supplier');
-    activity_check($summary[0]['product_id']==='','an ambiguous product ID is not offered as a fallback link');
+    activity_check($summary[0]['product_id']===''&&$summary[0]['product_name']==='','an ambiguous product ID has no card destination');
     $record=['Batch ID'=>'batch','ID'=>'123','Channel Username'=>'supplier','AI Status'=>'no_product_candidate'];
     activity_check(molavi_domain_inbox_message_outcome([$record],'batch','123','supplier')==='no_product','explicit no-product receipt has a distinct outcome');
     activity_check(molavi_domain_inbox_message_outcome([$record,$record],'batch','123','supplier')==='unverified','duplicate messages cannot establish an extraction outcome');
