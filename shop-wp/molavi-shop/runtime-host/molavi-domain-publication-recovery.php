@@ -137,7 +137,11 @@ function molavi_domain_reconcile_backlog_api(array $body,string $actor): array {
         $backlog=molavi_domain_failed_backlog();if(array_diff($publications,$backlog['publication_ids'])||array_diff($batches,$backlog['batch_ids']))molavi_domain_fail('backlog_changed');
         $tables=molavi_domain_sheets(['Products','Offers','Shop'],true);$before=molavi_domain_projection_digest($tables);$sync=molavi_domain_publish_shop($tables,false,12);
         $left=molavi_domain_recovery_images_left($sync['images_left']??0);
-        if(($sync['ok']??null)!==true||($sync['pushed']??null)!==true||$left!==0){$error=substr(preg_replace('/[^A-Za-z0-9_. -]+/','',(string)molavi_domain_py_value($sync['error']??null,($sync['reason']??''))),0,100);
+        if(($sync['ok']??null)===true&&($sync['pushed']??null)===true&&$left===0&&!empty($sync['image_projection_pending'])){
+            $sync=molavi_domain_publish_shop($tables,false,12);
+            $left=molavi_domain_recovery_images_left($sync['images_left']??0);
+        }
+        if(($sync['ok']??null)!==true||($sync['pushed']??null)!==true||$left!==0||!empty($sync['image_projection_pending'])){$error=substr(preg_replace('/[^A-Za-z0-9_. -]+/','',(string)molavi_domain_py_value($sync['error']??null,($sync['reason']??''))),0,100);
             molavi_domain_fail('catalog_sync_incomplete',502,['sync_error'=>$error,'sync_row'=>is_int($sync['row']??null)&&$sync['row']>=0?$sync['row']:null,'images_left'=>$left>=0?$left:null]);}
         $fresh=molavi_domain_sheets(['Products','Shop'],true);$after=molavi_domain_projection_digest($fresh);
         if($after!==$before){molavi_domain_observe_projection($after);molavi_domain_fail('catalog_projection_changed',409,['current_projection_queued'=>true]);}

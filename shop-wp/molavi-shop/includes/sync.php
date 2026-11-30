@@ -1058,6 +1058,8 @@ function molavi_clear_image_404_suspect(string $file): void
     update_option('molavi_image_404_suspects', $files, false);
 }
 
+const MOLAVI_IMAGE_404_CONFIRM_SECONDS = 3600;
+
 // Decide a 404 from the reference server: 'suspect' records a first
 // sighting and defers; 'dead' confirms (a 404 at least an hour after the
 // first sighting). Pure decision on the suspect map, so it is
@@ -1070,7 +1072,7 @@ function molavi_image_404_outcome(string $file, int $now, array $suspects): stri
     if (!isset($suspects[$file])) {
         return 'suspect';
     }
-    return ($now - (int) $suspects[$file] >= 3600) ? 'dead' : 'suspect';
+    return ($now - (int) $suspects[$file] >= MOLAVI_IMAGE_404_CONFIRM_SECONDS) ? 'dead' : 'suspect';
 }
 
 function molavi_image_queue(): array
@@ -1107,6 +1109,8 @@ function molavi_store_image(int $productId, string $fileId, string $data, string
         return true;
     }
     if ((string) get_post_meta($productId, '_molavi_image_id', true) === $fileId && (int) get_post_thumbnail_id($productId) > 0) {
+        molavi_clear_image_404_suspect($fileId);
+        molavi_clear_image_dead($fileId);
         return true;
     }
     $raw = base64_decode($data, true);
@@ -1141,6 +1145,8 @@ function molavi_store_image(int $productId, string $fileId, string $data, string
     }
     set_post_thumbnail($productId, (int) $attachmentId);
     update_post_meta($productId, '_molavi_image_id', $fileId);
+    molavi_clear_image_404_suspect($fileId);
+    molavi_clear_image_dead($fileId);
     return true;
 }
 

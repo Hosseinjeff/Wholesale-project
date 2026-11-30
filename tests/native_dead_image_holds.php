@@ -123,7 +123,6 @@ function molavi_domain_http($method, $url, $args = []) {
 function wp_remote_retrieve_body($r) { return (string) ($r['body'] ?? ''); }
 function wp_remote_retrieve_header($r, $h) { return (string) ($r['content-type'] ?? ''); }
 function wp_remote_retrieve_response_code($r) { return (int) ($r['status'] ?? 0); }
-function molavi_domain_worker_progress($job = null) {}
 
 class WC_Product {
     public $id = 0;
@@ -178,7 +177,7 @@ foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-gateway', 'doma
     'domain-reference-store', 'domain-reference-matching', 'domain-reference-matches', 'domain-products', 'domain-publisher',
     'domain-product-derivation', 'domain-sheet-conflicts', 'domain-source-projection',
     'domain-sale-offers', 'domain-orders', 'domain-reference-reviews', 'domain-reference-scheduler',
-    'domain-reference-backfill', 'domain-supplier-link-checks', 'domain-supplier-prices',
+    'domain-jobs', 'domain-supplier-link-checks', 'domain-supplier-prices',
     'domain-market-basalam', 'domain-market-prices', 'domain-market-sources',
     'domain-supplier-auto-verify', 'domain-autopilot', 'domain-product-inbox',
     'domain-ai-published-reviews'] as $file) require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-' . $file . '.php';
@@ -416,6 +415,44 @@ function gate_product_exists(int $id): bool {
     return $p !== null && $p->get_status() === 'publish' && get_post_thumbnail_id($id) === 99;
 }
 di_check($recheck200Woo !== null && get_post_thumbnail_id($recheck200Woo) === 99, 'recheck run 2: cleared product picture attached');
+
+$GLOBALS['sheets'] = [
+    'Products' => di_sheet_rows($prodHeaders, [di_row('adm-healthy', 'Adm Healthy Tea', 'goodfile01', $diTs)]),
+    'Offers' => di_sheet_rows($offerHeaders, [di_offer('adm-healthy', $diTs)]),
+    'Shop' => [],
+];
+$GLOBALS['fetch_map'] = ['goodfile01' => '404'];
+$GLOBALS['fetch_calls'] = [];
+molavi_domain_tx('pipeline', static fn($db) =>
+    molavi_domain_sql($db, "INSERT OR REPLACE INTO molavi_state_executors VALUES ('publish','wordpress',0)"));
+$retryJob = molavi_domain_queue('publish', 'image-recovery-window', []);
+$receipt = static fn() => molavi_domain_read('pipeline', static fn($db) =>
+    molavi_domain_row($db, 'SELECT * FROM jobs WHERE id=?', [$retryJob]));
+$makeDue = static fn() => molavi_domain_tx('pipeline', static fn($db) =>
+    molavi_domain_sql($db, 'UPDATE jobs SET available=0 WHERE id=?', [$retryJob]));
+molavi_domain_run_jobs(1, 30, $retryJob);
+$firstRetry = $receipt();
+di_check($firstRetry['state'] === 'queued' && $firstRetry['error'] === 'supplier_image_retry'
+    && $firstRetry['available'] > time() + 240 && $firstRetry['attempts'] === 0,
+    'a first 404 schedules an image retry without spending an attempt');
+di_check(($GLOBALS['fetch_calls']['goodfile01'] ?? 0) === 1,
+    'a single queued image is fetched once per run');
+molavi_domain_run_jobs(1, 30, $retryJob);
+di_check(($GLOBALS['fetch_calls']['goodfile01'] ?? 0) === 1,
+    'a retry cannot be claimed before its due time');
+$makeDue();
+$GLOBALS['fetch_map']['goodfile01'] = '200';
+molavi_domain_run_jobs(1, 30, $retryJob);
+$attached = $receipt();
+di_check($attached['state'] === 'queued' && $attached['error'] === 'images_pending'
+    && !isset(molavi_suspect_image_files()['goodfile01']),
+    'attaching a recovered image clears the suspect and requeues the catalog projection');
+$makeDue();
+molavi_domain_run_jobs(1, 30, $retryJob);
+$done = $receipt();
+di_check($done['state'] === 'done' && $done['error'] === null
+    && (molavi_domain_decode($done['result'])['images_left'] ?? null) === 0,
+    'the follow-up projection finishes with no pending images');
 
 foreach (glob(MOLAVI_STATE_ROOT . '/wp/wp-admin/includes/*') as $file) unlink($file);
 @rmdir(MOLAVI_STATE_ROOT . '/wp/wp-admin/includes');

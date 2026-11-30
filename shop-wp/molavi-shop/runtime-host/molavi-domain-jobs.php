@@ -173,8 +173,11 @@ function molavi_domain_run_jobs(int $limit=2,float $budget=40.0,?string $onlyId=
                     else{molavi_domain_finish_job($job,$result);$summary['completed']++;}
                 }elseif($job['kind']==='order'&&($result['written']??null)===true){molavi_domain_finish_job($job,$result);$summary['completed']++;}
                 elseif(($result['reason']??null)==='publication_held_for_review')molavi_domain_finish_job($job,$result,'waiting_publication','publication_held_for_review');
-                elseif(!empty($result['ok'])&&!empty($result['pushed'])&&($result['images_left']??0)>0&&($result['attached']??0)>0)
+                elseif(!empty($result['ok'])&&!empty($result['pushed'])&&(!empty($result['image_projection_pending'])
+                    ||(($result['images_left']??0)>0&&($result['attached']??0)>0)))
                     molavi_domain_finish_job($job,$result,'queued','images_pending',microtime(true)+1,false);
+                elseif(!empty($result['ok'])&&!empty($result['pushed'])&&($result['images_left']??0)>0&&!empty($result['image_retry_at']))
+                    molavi_domain_finish_job($job,$result,'queued','supplier_image_retry',(float)$result['image_retry_at'],false);
                 elseif(empty($result['ok'])||empty($result['pushed'])||($result['images_left']??0)>0)
                     molavi_domain_finish_job($job,array_intersect_key($result,array_flip(['ok','status','error','row','reason','images_left','image_rechecks'])),$job['attempts']>=8?'failed':'queued',
                         preg_replace('/[^A-Za-z0-9_. -]/','',(string)($result['error']??$result['reason']??'publication_incomplete')));
