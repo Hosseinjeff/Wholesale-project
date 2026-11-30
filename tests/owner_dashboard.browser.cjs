@@ -299,6 +299,50 @@ const fixtures={
   for(const file of ['reference-snapshots.js','owner-dashboard.js','owner-workflows.js'])await page.addScriptTag({content:fs.readFileSync(base+file,'utf8')});
   await page.waitForSelector('.md-product-card');
  }
+ if (process.env.MOLAVI_CARD_FLOW_ONLY==='1') {
+  const product=fixtures['/pipeline/product-status-snapshots'].products[0];
+  product.published=true;
+  product.latest_offer_id='offer-1';
+  product.link_check={outcome:'changed',offer_id:'offer-1'};
+  product.step_trace={
+   steps:[
+    {key:'supplier_price',label:'قیمت تأمین‌کننده',status:'ok',facts:[['قیمت ثبت‌شده',120000,'amount']]},
+    {key:'regular_price',label:'قیمت عادی',status:'bad',facts:[
+     ['قیمت عادی','ثبت نشده','amount'],['قیمت مرجع (رزوان)',180000,'amount']]},
+    {key:'publication',label:'انتشار / فروشگاه',status:'warn',status_label:'منتشر شده، فروش بسته',facts:[['قابل خرید','خیر','text']]},
+   ],
+   autopilot:{state:'admitted',state_label:'پذیرفته شد',verdict:'ok',tier:'green',created_at:10,
+    history:[{rule_id:'gA',gate:'admission',action:'live',result:'admitted',created_at:10,inputs:{offer_id:'offer-previous'}}]},
+  };
+  await mount('&product_id=1');
+  const card=page.locator('.md-product-card').first();
+  const flow=card.locator('.md-card-flow');
+  assert.deepEqual(await flow.locator('.md-card-stage-label').allTextContents(),['دریافت','ارزیابی','پذیرش','فروشگاه']);
+  assert.match(await flow.locator('[data-stage="retrieval"]').innerText(),/پیام تغییر کرده/);
+  assert.match(await flow.locator('[data-stage="assessment"]').innerText(),/تأمین‌کننده ۱۲۰٬۰۰۰ تومان/);
+  assert.doesNotMatch(await flow.locator('[data-stage="assessment"]').innerText(),/۱۸۰٬۰۰۰/,'reference amount is not labeled as a regular price');
+  assert.match(await flow.locator('[data-stage="admission"]').innerText(),/نتیجهٔ پیشنهاد قبلی/);
+  assert.match(await flow.locator('[data-stage="storefront"]').innerText(),/فروش بسته/);
+  await flow.locator('[data-stage="admission"] button').click();
+  await card.getByText(/سابقهٔ تصمیم‌ها/).waitFor();
+  await flow.locator('[data-stage="storefront"] button').click();
+  await card.getByRole('button',{name:'بررسی وضعیت فروشگاه',exact:true}).waitFor();
+  const tab=card.getByRole('tab',{name:'مدرک ارزیابی',exact:true});
+  await tab.click();
+  await card.getByText('قیمت مرجع (رزوان)',{exact:true}).waitFor();
+  assert.equal(await page.locator('.md-card-panel:not([hidden])').count(),1);
+  for (const width of [390,1365]) {
+   await page.setViewportSize({width,height:900});
+   const dimensions=await flow.evaluate(el=>({columns:getComputedStyle(el).gridTemplateColumns.split(' ').length,
+    contained:el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth}));
+   assert.deepEqual(dimensions,{columns:width===390?2:4,contained:true});
+  }
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(writes,[]);
+  await browser.close();
+  console.log('PASS owner card milestones, evidence, and responsive layout');
+  return;
+ }
  if (process.env.MOLAVI_SOURCE_CARD_ONLY==='1') {
   inboxMessages=[{received_at:now,batch_id:'recent-batch',channel:'@supplier',state:'needs_review',
    receipt_id:704,source_id:'704',excerpt:'متن پیام چندکالایی',hold_id:'recent-batch'}];
