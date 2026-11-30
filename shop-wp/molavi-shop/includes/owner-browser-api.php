@@ -179,7 +179,11 @@ function molavi_owner_dashboard_bootstrap(bool $force, array $sections=[]): arra
         $sources=[];
         foreach ($routes as $name=>$path) {
             if ($sections && !in_array($name,$sections,true)) continue;
-            $query=in_array($name,['ai_confirmations','reference_items'],true)?['view'=>'workbench-summary']:[];
+            $query=match($name){
+                'product_status'=>['view'=>'workbench'],
+                'ai_confirmations','reference_items'=>['view'=>'workbench-summary'],
+                default=>[],
+            };
             $result=molavi_domain_route_enabled('GET',$path)
                 ? molavi_domain_dispatch('GET',$path,$query,null,$actor)
                 : molavi_owner_workflow_proxy_call('GET',$path);

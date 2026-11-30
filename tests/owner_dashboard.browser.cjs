@@ -319,15 +319,16 @@ const fixtures={
   const product=fixtures['/pipeline/product-status-snapshots'].products[0];
   product.published=true;
   product.latest_offer_id='offer-1';
+  product.storefront_offer={offer_id:'offer-previous',published:true,purchasable:true};
   product.link_check={outcome:'changed',offer_id:'offer-1'};
   product.step_trace={
    steps:[
     {key:'supplier_price',label:'قیمت تأمین‌کننده',status:'ok',facts:[['قیمت ثبت‌شده',120000,'amount']]},
     {key:'regular_price',label:'قیمت عادی',status:'bad',facts:[
      ['قیمت عادی','ثبت نشده','amount'],['قیمت مرجع (رزوان)',180000,'amount']]},
-    {key:'publication',label:'انتشار / فروشگاه',status:'warn',status_label:'منتشر شده، فروش بسته',facts:[['قابل خرید','خیر','text']]},
+    {key:'publication',label:'انتشار / فروشگاه',status:'ok',status_label:'منتشر شده',facts:[['قابل خرید','بله','text']]},
    ],
-   autopilot:{state:'admitted',state_label:'پذیرفته شد',verdict:'ok',tier:'green',created_at:10,
+   autopilot:{state:'admitted',state_label:'پذیرفته شد',verdict:'ok',tier:'green',created_at:10,current_offer_match:false,
     history:[{rule_id:'gA',gate:'admission',action:'live',result:'admitted',created_at:10,inputs:{offer_id:'offer-previous'}}]},
   };
   await mount('&product_id=1');
@@ -338,7 +339,7 @@ const fixtures={
   assert.match(await flow.locator('[data-stage="assessment"]').innerText(),/تأمین‌کننده ۱۲۰٬۰۰۰ تومان/);
   assert.doesNotMatch(await flow.locator('[data-stage="assessment"]').innerText(),/۱۸۰٬۰۰۰/,'reference amount is not labeled as a regular price');
   assert.match(await flow.locator('[data-stage="admission"]').innerText(),/نتیجهٔ پیشنهاد قبلی/);
-  assert.match(await flow.locator('[data-stage="storefront"]').innerText(),/فروش بسته/);
+  assert.match(await flow.locator('[data-stage="storefront"]').innerText(),/پیشنهاد قبلی قابل خرید است/);
   await flow.locator('[data-stage="admission"] button').click();
   await card.getByText(/سابقهٔ تصمیم‌ها/).waitFor();
   await flow.locator('[data-stage="storefront"] button').click();
