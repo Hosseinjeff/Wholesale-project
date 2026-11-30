@@ -45,6 +45,7 @@
 declare(strict_types=1);
 define('ABSPATH', '/synthetic/');
 define('MOLAVI_STATE_ROOT', sys_get_temp_dir().'/molavi-regular-price-sync-'.bin2hex(random_bytes(6)));
+define('MOLAVI_REFERENCE_OWNER_IDS',[7]);
 function add_action(...$args) {}
 function add_filter(...$args) {}
 function get_option($key, $fallback = false) { return $GLOBALS['options'][$key] ?? $fallback; }
@@ -72,6 +73,11 @@ function molavi_domain_sheet_column($number) {
 function molavi_domain_sheet_fields($name,$row,$headers,$fields) {
     foreach($fields as $field=>$value)$GLOBALS['sync_tables'][$name][$row-1][array_search($field,$headers,true)]=$value;
     if(!empty($GLOBALS['lose_accepted_price_response']))throw new RuntimeException('simulated Sheets response loss');
+}
+function molavi_domain_sheet_append($name,$rows) {
+    array_push($GLOBALS['sync_tables'][$name],...$rows);
+    if(!empty($GLOBALS['lose_recovery_append']))throw new RuntimeException('simulated offer append response loss');
+    return ['ok'=>true];
 }
 
 foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-reference-parser', 'domain-reference-store',
@@ -491,6 +497,48 @@ foreach([
     ['live_text'=>"Item p1\nقیمت فروش: 85000 تومان"],['live_text'=>str_replace('100000','105000',$retailRead['live_text'])],
 ] as $mismatch)cmp_check(molavi_domain_link_check_regular_deadline($changed,$accepted,$nowInt+30,
     array_replace($retailRead,$mismatch)),0,'changed-post renewal keeps the exact party, accepted offer and displayed amount');
+
+foreach(['domain-gateway','domain-orders','domain-source-offer-recovery'] as $file)
+    require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-'.$file.'.php';
+reset_state();
+molavi_domain_sheet_fields('Products',2,$GLOBALS['sync_tables']['Products'][0],
+    ['Original Message'=>$message,'Currency'=>'IRT','Price Type'=>'unit']);
+array_splice($GLOBALS['sync_tables']['Offers'],1,1);
+$pendingSource=record_for('p1');
+fails_with(static fn()=>molavi_domain_offer_recovery_plan(array_replace($pendingSource,['Channel Username'=>'other-supplier']),$edited,time()),
+    'offer_recovery_source_unverified','a post from a different channel cannot restore an offer');
+$recoveryBody=['action'=>'recover_accepted_offer','product_id'=>'p1',
+    'expected_offer_id'=>$pendingSource['Latest Offer ID'],'preview_digest'=>null];
+$preview=molavi_domain_offer_recovery_api($recoveryBody,'wp:7',static fn()=>['text'=>$edited]);
+cmp_check([$preview['sale_price'],$preview['regular_price']],[85000,145000],'recovery previews the exact unit and regular quotes');
+cmp_check(record_for('p1'),$pendingSource,'a source recovery preview does not mutate the product');
+fails_with(static fn()=>molavi_domain_offer_recovery_api($recoveryBody,'wp:8',static fn()=>['text'=>$edited]),
+    'owner_required','another user cannot restore an accepted source');
+$recoveryBody['preview_digest']=$preview['preview_digest'];
+fails_with(static fn()=>molavi_domain_offer_recovery_api($recoveryBody,'wp:7',static fn()=>['text'=>str_replace('85000','87000',$edited)]),
+    'offer_recovery_changed','recovery calls recheck the displayed revision');
+$busyLease=['store'=>'pipeline','name'=>'publication','owner'=>str_repeat('e',32),'action'=>'acquire'];
+molavi_state_lease($busyLease);
+fails_with(static fn()=>molavi_domain_offer_recovery_api($recoveryBody,'wp:7',static fn()=>['text'=>$edited]),
+    'workflow_busy_retry','a verified recovery waits for the existing publication writer');
+cmp_check(db_row('pipeline',"SELECT state FROM source_offer_recoveries WHERE product_id='p1'")['state'],'prepared',
+    'the read stays durable before the publication writer becomes available');
+molavi_state_lease(array_replace($busyLease,['action'=>'release']));
+$GLOBALS['lose_recovery_append']=true;
+try{molavi_domain_offer_recovery_api($recoveryBody,'wp:7',static function(){throw new RuntimeException('must resume prepared receipt');});$lost=false;}
+catch(RuntimeException $e){$lost=$e->getMessage()==='simulated offer append response loss';}
+cmp_true($lost,'a lost append response leaves a durable prepared offer');
+cmp_check(record_for('p1'),$pendingSource,'product pointer remains unchanged when append receipt is lost');
+$GLOBALS['lose_recovery_append']=false;
+$recovered=molavi_domain_offer_recovery_api($recoveryBody,'wp:7',static function(){throw new RuntimeException('must resume prepared receipt');});
+cmp_check(record_for('p1')['Latest Offer ID'],$recovered['offer_id'],'recovery repoints the same product to a verified offer');
+cmp_check(sheet_consumer('p1'),145000,'recovery keeps the explicit regular price');
+cmp_true(molavi_domain_offer_recovery_regular_deadline(record_for('p1'),145000)>time(),'recovered regular evidence has a fresh post receipt');
+cmp_check(count(array_filter(molavi_domain_records($GLOBALS['sync_tables']['Offers']),static fn($r)=>$r['Offer ID']===$recovered['offer_id'])),
+    1,'a missing append response does not duplicate the recovered offer');
+cmp_check(db_count('pipeline',"SELECT COUNT(*) n FROM product_status_snapshots WHERE reason LIKE 'accepted_offer_recovery:%'"),
+    1,'the owner dashboard captures the recovered source immediately');
+cmp_true(molavi_domain_offer_recovery_api($recoveryBody,'wp:7')['idempotent'],'completed recovery can be replayed');
 
 echo "PASS $count FAIL $fail\n";
 exit($fail === 0 ? 0 : 1);
