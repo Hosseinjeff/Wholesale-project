@@ -517,8 +517,15 @@ fails_with(static fn()=>molavi_domain_offer_recovery_api($recoveryBody,'wp:8',st
 $recoveryBody['preview_digest']=$preview['preview_digest'];
 fails_with(static fn()=>molavi_domain_offer_recovery_api($recoveryBody,'wp:7',static fn()=>['text'=>str_replace('85000','87000',$edited)]),
     'offer_recovery_changed','recovery calls recheck the displayed revision');
+$busyLease=['store'=>'pipeline','name'=>'publication','owner'=>str_repeat('e',32),'action'=>'acquire'];
+molavi_state_lease($busyLease);
+fails_with(static fn()=>molavi_domain_offer_recovery_api($recoveryBody,'wp:7',static fn()=>['text'=>$edited]),
+    'workflow_busy_retry','a verified recovery waits for the existing publication writer');
+cmp_check(db_row('pipeline',"SELECT state FROM source_offer_recoveries WHERE product_id='p1'")['state'],'prepared',
+    'the read stays durable before the publication writer becomes available');
+molavi_state_lease(array_replace($busyLease,['action'=>'release']));
 $GLOBALS['lose_recovery_append']=true;
-try{molavi_domain_offer_recovery_api($recoveryBody,'wp:7',static fn()=>['text'=>$edited]);$lost=false;}
+try{molavi_domain_offer_recovery_api($recoveryBody,'wp:7',static function(){throw new RuntimeException('must resume prepared receipt');});$lost=false;}
 catch(RuntimeException $e){$lost=$e->getMessage()==='simulated offer append response loss';}
 cmp_true($lost,'a lost append response leaves a durable prepared offer');
 cmp_check(record_for('p1'),$pendingSource,'product pointer remains unchanged when append receipt is lost');
