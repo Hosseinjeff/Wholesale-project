@@ -989,6 +989,8 @@ function molavi_domain_supplier_link_check_api(string $method, array $query, ?ar
     }
     if ($method !== 'POST' || $body === null) molavi_domain_fail('invalid_body', 400);
     $action = $body['action'] ?? '';
+    if ($action === 'recover_accepted_offer' && function_exists('molavi_domain_offer_recovery_api'))
+        return molavi_domain_offer_recovery_api($body,$actor);
     if ($action === 'run') {
         molavi_domain_body_keys($body, ['action']);
         $result = molavi_domain_supplier_link_check_run_one(time());
