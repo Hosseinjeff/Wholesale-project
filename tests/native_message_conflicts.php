@@ -154,6 +154,128 @@ conflict_same(conflict_count('message_conflict_events'),1,'beer one event');
 conflict_same(conflict_row('SELECT code FROM message_conflict_events WHERE conflict_id=?',[$r['conflict_id']])['code'],'no_link_check','beer event code');
 conflict_same(conflict_count('supplier_price_evidence'),0,'beer no price written');
 
+// --- Detection wiring: scan fixtures — Products/Offers-shaped records
+// for the scan helper, which takes decoded sheet rows (not the fake
+// sheet stub, which returns the same rows for every sheet name).
+function conflict_scan_product(array $over=[]): array {return array_merge([
+    'Product ID'=>'prod-beer-167421','Product Name'=>'آب جو بلک لیبل، ۱۲ عددی',
+    'Sale Price'=>'75000','Previous Sale Price'=>'85000','Price Changed At'=>'',
+    'Latest Offer ID'=>'offer-7218','Status'=>'imported','Consumer Price'=>'120000',
+    'Actual Price'=>'','Currency'=>'IRT','Channel Username'=>'supplier',
+    'Packaging'=>'۱۲ عددی','Package Count'=>'12','Brand'=>'بلک لیبل',
+    'Price Type'=>'unit','Source Post URL'=>'https://t.me/supplier/7218'], $over);}
+function conflict_scan_offer(array $over=[]): array {return array_merge([
+    'Offer ID'=>'offer-7218','Product ID'=>'prod-beer-167421',
+    'Product Name'=>'آب جو بلک لیبل، ۱۲ عددی','Sale Price'=>'75000',
+    'Message ID'=>'7218','Source Post URL'=>'https://t.me/supplier/7218',
+    'Price Type'=>'unit','Package Count'=>'12','Packaging'=>'۱۲ عددی',
+    'Brand'=>'بلک لیبل','Stock Status'=>'Available',
+    'Original Message'=>'آب جو بلک لیبل ۱۲ عددی 75000 تومان',
+    'Message Timestamp'=>'2026-11-30T10:00:00+00:00',
+    'Source Post Updated At'=>'2026-11-30T10:00:00+00:00',
+    'Source Timestamp Basis'=>'supplier_channel_update','Currency'=>'IRT'], $over);}
+function conflict_scan_confirmed_offer(array $over=[]): array {return conflict_scan_offer(array_merge([
+    'Offer ID'=>'offer-15','Sale Price'=>'85000','Message ID'=>'15',
+    'Source Post URL'=>'https://t.me/supplier/15',
+    'Original Message'=>'آب جو بلک لیبل ۱۲ عددی 85000 تومان',
+    'Message Timestamp'=>'2026-11-29T10:00:00+00:00',
+    'Source Post Updated At'=>'2026-11-29T10:00:00+00:00'], $over));}
+function conflict_detect(array $products,array $offers,array $settings,float $now): array {
+    return molavi_domain_read('pipeline',static fn(SQLite3 $db)=>molavi_domain_conflict_detect_new($products,$offers,$db,$settings,$now,'test'));}
+function conflict_seed_decision(string $caseId,string $offerId,string $choice,array $fields,float $now): void {
+    molavi_domain_tx('pipeline',static function(SQLite3 $db)use($caseId,$offerId,$choice,$fields,$now){
+        molavi_domain_sql($db,'INSERT OR IGNORE INTO ai_confirmation_decisions (decision_id,case_id,offer_id,signature,choice,fields_json,actor_id,note,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+            [hash('sha256',$caseId.'|'.$offerId),$caseId,$offerId,hash('sha256',$caseId),$choice,molavi_domain_json($fields),'wp:7','Detection-wiring harness seed.',$now]);});}
+function conflict_set_sheet(array $values): void {
+    $headers=molavi_domain_product_headers();
+    $row=array_fill(0,count($headers),'');
+    foreach($values as $field=>$value){
+        $col=array_search($field,$headers,true);
+        if($col!==false)$row[$col]=$value;}
+    $GLOBALS['fake_sheet']=[$headers,$row];
+    $GLOBALS['sheet_write_calls']=0;}
+
+// --- Detection wiring (f)1 Beer 7218 scan: Products Sale 75000 vs
+// Previous 85000, no link-check row → one open row, detected 75000 /
+// confirmed 85000, log gate 'conflict' verdict 'pending', one event
+// 'no_link_check'. A second scan of the same sheets creates nothing.
+conflict_reset_all();
+molavi_domain_verify_price('prod-beer-167421','rev-15','wp:7','Confirmed price evidence for detection test.',conflict_iso($now-86400),hash('sha256','detect-confirmed-evidence'),'manual');
+conflict_seed_decision('ai:'.hash('sha256','offer-15'),'offer-15','confirm',['sale_price'=>85000],$now-86400);
+$beerProduct=conflict_scan_product();
+$beerOffers=[conflict_scan_offer(),conflict_scan_confirmed_offer()];
+$scan=conflict_detect([$beerProduct],$beerOffers,[],$now);
+conflict_same($scan['scanned'],1,'detect beer scanned 1');
+conflict_same($scan['candidates'],1,'detect beer candidates 1');
+conflict_same($scan['created'],1,'detect beer created 1');
+conflict_same($scan['existing'],0,'detect beer existing 0');
+conflict_same($scan['skipped'],0,'detect beer skipped 0');
+conflict_same($scan['errors'],[],'detect beer no errors');
+conflict_same(conflict_count('message_conflicts'),1,'detect beer one row');
+$beerRow=conflict_row('SELECT * FROM message_conflicts');
+conflict_same($beerRow['state'],'open','detect beer row open');
+conflict_same((int)$beerRow['detected_price'],75000,'detect beer row detected 75000');
+conflict_same((int)$beerRow['confirmed_price'],85000,'detect beer row confirmed 85000');
+conflict_same($beerRow['detected_offer_id'],'offer-7218','detect beer detected offer');
+conflict_same($beerRow['confirmed_offer_id'],'offer-15','detect beer confirmed offer');
+conflict_same($beerRow['detected_message_id'],'7218','detect beer detected message');
+conflict_same($beerRow['confirmed_message_id'],'15','detect beer confirmed message');
+conflict_same($beerRow['conflict_id'],molavi_domain_conflict_id(
+    ['product_id'=>'prod-beer-167421','offer_id'=>'offer-7218','revision'=>molavi_domain_source_revision($beerProduct)],
+    ['product_id'=>'prod-beer-167421','offer_id'=>'offer-15','revision'=>'rev-15'],
+    'price_detected_vs_confirmed'),'detect beer id deterministic');
+$beerLog=conflict_row('SELECT * FROM autopilot_log WHERE id=?',[(int)$beerRow['decision_id']]);
+conflict_same($beerLog['gate'],'conflict','detect beer log gate conflict');
+conflict_same($beerLog['verdict'],'pending','detect beer log verdict pending');
+conflict_same($beerLog['provenance'],'test','detect beer log provenance test');
+conflict_same(conflict_count('message_conflict_events'),1,'detect beer one event');
+conflict_same(conflict_row('SELECT code FROM message_conflict_events WHERE conflict_id=?',[$beerRow['conflict_id']])['code'],'no_link_check','detect beer event code');
+conflict_same(conflict_count('supplier_price_evidence'),1,'detect beer evidence untouched');
+$scan2=conflict_detect([$beerProduct],$beerOffers,[],$now);
+conflict_same($scan2['created'],0,'detect beer rescan created 0');
+conflict_same($scan2['existing'],1,'detect beer rescan existing 1');
+conflict_same(conflict_count('message_conflicts'),1,'detect beer rescan one row');
+conflict_same(conflict_count('message_conflict_events'),1,'detect beer rescan one event');
+
+// --- Detection wiring: a fresh check confirming the detected price
+// makes decide() auto_settle — the scan records the row OPEN with
+// skip 'awaiting_settle' (it never settles), and the conflict tick
+// running right after settles it under the master gate.
+conflict_reset_all();
+molavi_domain_verify_price('prod-beer-167421','rev-15','wp:7','Confirmed price evidence for detection test.',conflict_iso($now-86400),hash('sha256','detect-settle-evidence'),'manual');
+conflict_seed_decision('ai:'.hash('sha256','offer-15'),'offer-15','confirm',['sale_price'=>85000],$now-86400);
+$beerProduct=conflict_scan_product();
+$beerRevision=molavi_domain_source_revision($beerProduct);
+conflict_seed_link_check(['checked_at'=>(int)$now-3600,'source_revision'=>$beerRevision]);
+conflict_set_sheet($beerProduct);
+$scan=conflict_detect([$beerProduct],[conflict_scan_offer(),conflict_scan_confirmed_offer()],[],$now);
+conflict_same($scan['created'],1,'detect settle deferred created 1');
+$settleRow=conflict_row('SELECT * FROM message_conflicts');
+conflict_same($settleRow['state'],'open','detect settle deferred row open');
+conflict_same(molavi_domain_conflict_skip_code((string)$settleRow['note']),'awaiting_settle','detect settle deferred skip');
+$settleTick=conflict_tick($now);
+conflict_same($settleTick['settled'],1,'detect settle deferred tick settled 1');
+conflict_same($settleTick['errors'],[],'detect settle deferred tick no errors');
+$settleRow=conflict_row('SELECT * FROM message_conflicts');
+conflict_same($settleRow['state'],'auto_settled','detect settle deferred row settled');
+conflict_same((int)conflict_sheet_value('Sale Price'),75000,'detect settle deferred sheet 75000');
+$settleEv=conflict_row('SELECT * FROM supplier_price_evidence WHERE offer_id=?',['prod-beer-167421']);
+conflict_same($settleEv['method'],'auto','detect settle deferred evidence auto');
+// Leave the store clean: the (f)1 blocks below assert zero evidence
+// rows after a plain conflict_reset(), which does not clear evidence.
+conflict_reset_all();
+
+// --- Detection wiring, negative control: decide+record the same
+// disagreement twice → same conflict_id, one row. (record() appends
+// a new event row with a random mce- id on every call, so the event
+// count is deliberately NOT asserted here.)
+conflict_reset();
+$d=molavi_domain_conflict_decide(conflict_reading(),conflict_confirmed(),conflict_ctx(['now'=>$now]));
+$dup1=conflict_record($d,conflict_reading(),conflict_confirmed(),conflict_ctx(['now'=>$now]),$now);
+$dup2=conflict_record($d,conflict_reading(),conflict_confirmed(),conflict_ctx(['now'=>$now]),$now);
+conflict_same($dup2['conflict_id'],$dup1['conflict_id'],'duplicate ingestion same id');
+conflict_same(conflict_count('message_conflicts'),1,'duplicate ingestion one row');
+
 // --- (f)1 Beer 7218, fresh changed check live 75000, revision match:
 // would auto-settle — assert the DECISION only, never a price write.
 conflict_reset();
@@ -235,6 +357,52 @@ $d=molavi_domain_conflict_decide(
     conflict_ctx(['now'=>$now,'source_deleted'=>true]));
 conflict_same($d['kind'],'source_deleted_vs_live','source deleted kind');
 conflict_same($d['skip_reason'],'deleted_post','source deleted skip');
+
+// --- Cappuccino: confirmed 800,000, detected 450,000, source deleted.
+// Variant 1: the link check itself says post_not_found.
+$capDetected=conflict_reading(['product_id'=>'prod-cappuccino-9001','product_name'=>'کاپوچینو',
+    'brand'=>'','variant'=>'','volume'=>'','weight'=>'','packaging'=>'','pack_count'=>1,
+    'price'=>450000,'basis'=>'unit','offer_id'=>'offer-capp-9001','message_id'=>'9001','revision'=>'rev-capp-9001']);
+$capConfirmed=conflict_confirmed(['product_id'=>'prod-cappuccino-9001','product_name'=>'کاپوچینو',
+    'brand'=>'','variant'=>'','volume'=>'','weight'=>'','packaging'=>'','pack_count'=>1,
+    'price'=>800000,'basis'=>'unit','offer_id'=>'offer-capp-9000','message_id'=>'9000','revision'=>'rev-capp-9000']);
+conflict_reset_all();
+$capCtx=conflict_ctx(['now'=>$now,'case_id'=>'ai:cappuccino9001',
+    'link_check'=>conflict_link(['outcome'=>'uncheckable','reason_code'=>'post_not_found','live_price'=>'',
+    'checked_at'=>(int)$now-3600,'offer_id'=>'offer-capp-9001','url'=>'https://t.me/supplier/9001'])]);
+$d=molavi_domain_conflict_decide($capDetected,$capConfirmed,$capCtx);
+conflict_same($d['outcome'],'open','cappuccino deleted check open');
+conflict_same($d['skip_reason'],'deleted_post','cappuccino deleted check skip');
+$r=conflict_record($d,$capDetected,$capConfirmed,$capCtx,$now);
+conflict_same($r['recorded'],true,'cappuccino deleted check recorded');
+conflict_same($r['state'],'open','cappuccino deleted check row open');
+conflict_same(conflict_count('message_conflicts'),1,'cappuccino deleted check one row');
+$row=conflict_row('SELECT * FROM message_conflicts WHERE conflict_id=?',[$r['conflict_id']]);
+conflict_same((int)$row['detected_price'],450000,'cappuccino deleted check row detected 450000');
+conflict_same((int)$row['confirmed_price'],800000,'cappuccino deleted check row confirmed 800000');
+$ex=conflict_execute($r['conflict_id'],$capDetected,$capConfirmed,$capCtx,$now);
+conflict_same($ex['executed'],false,'cappuccino deleted check execute refused');
+conflict_same($ex['code'],'deleted_post','cappuccino deleted check execute code');
+conflict_same(conflict_count('supplier_price_evidence'),0,'cappuccino deleted check no evidence');
+conflict_same(conflict_count('jobs'),0,'cappuccino deleted check no job');
+// Variant 2: no link-check row at all, source_deleted set directly.
+conflict_reset_all();
+$capCtx2=conflict_ctx(['now'=>$now,'case_id'=>'ai:cappuccino9001','source_deleted'=>true]);
+$d=molavi_domain_conflict_decide($capDetected,$capConfirmed,$capCtx2);
+conflict_same($d['outcome'],'open','cappuccino deleted flag open');
+conflict_same($d['skip_reason'],'deleted_post','cappuccino deleted flag skip');
+$r=conflict_record($d,$capDetected,$capConfirmed,$capCtx2,$now);
+conflict_same($r['recorded'],true,'cappuccino deleted flag recorded');
+conflict_same($r['state'],'open','cappuccino deleted flag row open');
+conflict_same(conflict_count('message_conflicts'),1,'cappuccino deleted flag one row');
+$row=conflict_row('SELECT * FROM message_conflicts WHERE conflict_id=?',[$r['conflict_id']]);
+conflict_same((int)$row['detected_price'],450000,'cappuccino deleted flag row detected 450000');
+conflict_same((int)$row['confirmed_price'],800000,'cappuccino deleted flag row confirmed 800000');
+$ex=conflict_execute($r['conflict_id'],$capDetected,$capConfirmed,$capCtx2,$now);
+conflict_same($ex['executed'],false,'cappuccino deleted flag execute refused');
+conflict_same($ex['code'],'deleted_post','cappuccino deleted flag execute code');
+conflict_same(conflict_count('supplier_price_evidence'),0,'cappuccino deleted flag no evidence');
+conflict_same(conflict_count('jobs'),0,'cappuccino deleted flag no job');
 
 // --- (f)4 Third price: live equals neither → new price_changed, settle neither.
 $d=molavi_domain_conflict_decide(conflict_reading(),conflict_confirmed(),

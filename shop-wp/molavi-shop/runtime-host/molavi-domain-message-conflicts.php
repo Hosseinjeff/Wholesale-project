@@ -23,6 +23,16 @@ defined('ABSPATH') || exit;
 // (price adopt, case resolve, basis default) — it does NOT re-implement
 // them; it reads their shared contract table (auto99_overrides) as a gate
 // and records conflicts in the one table + one report shape.
+// Detection wiring (2026-12-01): molavi_domain_conflict_detect_new()
+// scans Products/Offers fresh from Sheets inside the autopilot tick,
+// immediately before molavi_domain_conflict_tick(), and records a new
+// reading that disagrees with a confirmed price as an open conflict.
+// Detection never settles and never writes a price: when decide()
+// returns auto_settle, the row is recorded OPEN with skip
+// 'awaiting_settle' so the conflict tick (next step in the same
+// autopilot tick) re-decides and executes it under the master gate —
+// recording it auto_settled here would claim a settlement no price
+// write backs, and the tick only executes open rows.
 
 // Plausible-margin band (auto99 Rule 3): a margin inside [0.12, 0.60] is
 // plausible; outside it the price basis (or the prices) cannot be trusted.
@@ -1421,6 +1431,378 @@ function molavi_domain_conflict_attach_cards(array $items,SQLite3 $db,array $amb
             $byProduct[$id]);
     }
     return $items;
+}
+
+// ------------------------------------------------------------------ detection scan
+//
+// Detection wiring: scan Products/Offers fresh from Sheets for a new
+// reading that disagrees with a confirmed price, and record it.
+// The scan is executor-agnostic — it reads the sheets, so it catches
+// Railway batches, WP batches, re-extracts, and owner-confirm-derived
+// rows alike. It is deliberately NOT hooked to the read path
+// (molavi_domain_ai_review_cases runs on every workbench GET, and
+// record() is NOT idempotent in side effects — every call appends an
+// autopilot_log row and a message_conflict_events row), NOT to
+// per-message import (called up to 3x per message in the retry loop;
+// a later batch rollback would orphan the row), and NOT to the
+// owner-confirm path (confirmation creates the confirmed side, it is
+// not the arrival of a disagreeing reading).
+//
+// Per product the scan reconstructs:
+//   detected — the current Products row + its Latest Offer ID Offers
+//     row (Sale Price, Message ID, Source Post URL, Price Type,
+//     Package Count);
+//   confirmed — Products Previous Sale Price + the matching prior
+//     Offers row (same product, price == Previous Sale Price, most
+//     recent first, preferring one with a 'confirm' decision) +
+//     the supplier_price_evidence row (its offer_id stores the PRODUCT
+//     ID — never join it to Offers on that column) + the latest
+//     ai_confirmation_decisions row for case 'ai:'.sha256(offer_id),
+//     falling back to a match on offer_id (3 orphaned decisions carry
+//     a case_id != sha256(offer_id)).
+// Skipped, fail-closed: a fresh p_<hash> product_id (no confirmed
+// price can exist yet), no evidence row (the g3 rule gate), no
+// detected offer row, no detected/confirmed price, no prior offer
+// row at the confirmed price, or a confirm decision whose fields
+// sale_price contradicts the Previous Sale Price.
+// The scan records when decide() says the new reading disagrees:
+// different price beyond conflict_tolerance after converting both
+// prices to the same per-unit basis first, different pack, or
+// available vs out-of-stock. It ALSO records when there is no
+// link-check row yet (decide() returns open/no_link_check — the
+// conflict tick seeds a check and re-decides) and when the source is
+// deleted (decide() returns open/deleted_post before any price
+// comparison — recorded as open, never settled). Within-tolerance
+// (ledger_only) IS recorded with state 'open', skip_reason
+// 'within_tolerance' — "open" there means "confirmed stands", not
+// "needs owner". A no_conflict decision records nothing.
+//
+// IDEMPOTENCY: before calling record(), the scan computes the
+// conflict_id exactly as decide()/record() do
+// (molavi_domain_conflict_id) and skips the product entirely when a
+// row with that id already exists — the existing tick re-decides it.
+// Without this guard the scan would re-append a log + event row per
+// tick per conflict. Creation is capped separately from
+// MOLAVI_CONFLICT_TICK_LIMIT (20 open rows/tick) by
+// MOLAVI_CONFLICT_DETECT_LIMIT, or creation starves behind
+// re-decision.
+//
+// KNOWN LIMITATION (not fixed in this slice): the same message
+// re-extracted under a new run gets a new detected_offer_id/revision,
+// hence a new conflict_id and a duplicate open row; the upsert never
+// repairs offer/message ids, and the tick never auto-closes a
+// superseded row.
+// COVERAGE GAP (not chased in this slice): historical/staged
+// re-extracts (defer_current_book / stage_for_review) never touch
+// Products, so a Products-keyed scan will not see them. Hooking the
+// read path to chase them was rejected — see above.
+
+const MOLAVI_CONFLICT_DETECT_LIMIT = 20;
+
+// Price Type vocabulary (see molavi-domain-price-scale.php): 'unit',
+// 'single' and 'per_unit' are unit roles; 'package', 'pack' and
+// 'carton' are package roles. decide() only understands
+// 'unit'/'package'/'' — 'both' and anything else normalise to ''
+// (ambiguous: decide() infers the basis from the margins instead).
+function molavi_domain_conflict_normalise_price_type($value): string {
+    $role=strtolower(trim((string)molavi_domain_py_value($value,'')));
+    if(in_array($role,['unit','single','per_unit'],true))return 'unit';
+    if(in_array($role,['package','pack','carton'],true))return 'package';
+    return '';
+}
+
+// Positive price in toman, or 0. Tolerates the sheet's thousand
+// separators and Persian digits via molavi_domain_number().
+function molavi_domain_conflict_price($value): int {
+    $raw=molavi_domain_py_value($value,null);
+    if($raw===null||is_bool($raw))return 0;
+    $number=function_exists('molavi_domain_number')
+        ?molavi_domain_number($raw):(is_numeric($raw)?(float)$raw:0.0);
+    return $number>0?(int)$number:0;
+}
+
+// An offer reading's price: Sale Price, falling back to Detected
+// Price (the same fallback molavi_domain_ai_case() uses).
+function molavi_domain_conflict_offer_price(array $offer): int {
+    $price=molavi_domain_conflict_price($offer['Sale Price']??null);
+    if($price>0)return $price;
+    return molavi_domain_conflict_price($offer['Detected Price']??null);
+}
+
+// Pack count for a sheet row: the numeric Package Count, else parsed
+// from Packaging (+ name) by molavi_domain_pack_count().
+function molavi_domain_conflict_pack_count(array $row,string $name): int {
+    $raw=molavi_domain_py_value($row['Package Count']??null,'');
+    if(is_numeric($raw)&&(int)$raw>0)return (int)$raw;
+    if(function_exists('molavi_domain_pack_count'))
+        return molavi_domain_pack_count((string)molavi_domain_py_value($row['Packaging']??null,''),$name);
+    return 0;
+}
+
+// Recency of an offer row for picking the prior offer: Message
+// Timestamp, else Source Post Updated At, else Created At; 0 when
+// none parses.
+function molavi_domain_conflict_offer_time(array $offer): float {
+    if(!function_exists('molavi_domain_timestamp'))return 0.0;
+    foreach(['Message Timestamp','Source Post Updated At','Source Post Created At'] as $field){
+        $stamp=molavi_domain_timestamp(molavi_domain_py_value($offer[$field]??null,''));
+        if($stamp!==null)return $stamp;
+    }
+    return 0.0;
+}
+
+// Available unless the stock status explicitly says out-of-stock
+// (standing rule: a supplier message means available unless it says
+// otherwise).
+function molavi_domain_conflict_available($value): bool {
+    if(function_exists('molavi_domain_stock_status'))
+        return molavi_domain_stock_status($value)!=='Out of Stock';
+    $text=molavi_domain_conflict_normalise_text((string)molavi_domain_py_value($value,''));
+    if($text==='')return true;
+    foreach(['ناموجود','out of stock'] as $marker)
+        if(str_contains($text,$marker))return false;
+    return true;
+}
+
+// Latest confirmation decision for one offer: the row keyed by case
+// 'ai:'.sha256(offer_id) first; a case_id row that names a different
+// offer is a mis-keyed (orphaned) decision, not this offer's, so the
+// lookup falls through to the match on offer_id itself.
+function molavi_domain_conflict_latest_decision(SQLite3 $db,string $caseId,string $offerId): ?array {
+    $row=molavi_domain_row($db,'SELECT * FROM ai_confirmation_decisions WHERE case_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1',[$caseId]);
+    if(is_array($row)&&(string)($row['offer_id']??'')===$offerId)return $row;
+    return molavi_domain_row($db,'SELECT * FROM ai_confirmation_decisions WHERE offer_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1',[$offerId]);
+}
+
+// One decide() reading from a Products record + its Offers row.
+// The offer row supplies brand/variant/size/packaging/pack/basis/
+// message; the Products record is the fallback for those fields and
+// the source of product_id/product_name. $available/$liveText are the
+// caller's: the detected reading carries the supplier message text
+// (so decide() sees an out-of-stock message) and its stock status;
+// the confirmed reading carries available=true and no live text.
+function molavi_domain_conflict_detect_reading(array $record,array $offer,int $price,string $revision,bool $available,string $liveText): array {
+    $name=(string)molavi_domain_py_value($record['Product Name']??null,'');
+    $type=trim((string)molavi_domain_py_value($offer['Price Type']??null,''));
+    if($type==='')$type=trim((string)molavi_domain_py_value($record['Price Type']??null,''));
+    $field=static fn(string $offerField,string $recordField): string =>
+        (string)molavi_domain_py_value($offer[$offerField]??null,
+            molavi_domain_py_value($record[$recordField]??null,''));
+    return ['product_id'=>trim((string)molavi_domain_py_value($record['Product ID']??null,'')),
+        'product_name'=>$name,'brand'=>$field('Brand','Brand'),
+        'variant'=>$field('Variation Type','Variation Type'),
+        'volume'=>$field('Volume','Volume'),'weight'=>$field('Weight','Weight'),
+        'packaging'=>$field('Packaging','Packaging'),
+        'pack_count'=>molavi_domain_conflict_pack_count($offer,$name)
+            ?:molavi_domain_conflict_pack_count($record,$name),
+        'price'=>$price,'basis'=>molavi_domain_conflict_normalise_price_type($type),
+        'offer_id'=>trim((string)molavi_domain_py_value($offer['Offer ID']??null,'')),
+        'message_id'=>(string)molavi_domain_py_value($offer['Message ID']??null,''),
+        'revision'=>$revision,'available'=>$available,'live_text'=>$liveText];
+}
+
+// Scan Products/Offers records (already decoded sheet rows) for new
+// readings that disagree with a confirmed price, and record each as
+// an open conflict. $db is a pipeline handle from molavi_domain_read
+// (the same convention as molavi_domain_conflict_tick: record() and
+// its log/event writes run on this handle). $settings is the
+// autopilot settings array (conflict_tolerance, default 0.05).
+// $provenance is 'live' on the host tick; 'test' in the harness.
+// Never settles, never writes a price field. Never throws: one bad
+// product is counted in errors and the scan continues.
+// Returns ['scanned'=>int,'candidates'=>int,'created'=>int,
+// 'existing'=>int,'no_conflict'=>int,'skipped'=>int,
+// 'skipped_reasons'=>[reason=>count],'capped'=>bool,
+// 'errors'=>[product_id=>code]].
+function molavi_domain_conflict_detect_new(array $products,array $offers,SQLite3 $db,array $settings,float $now,string $provenance='live'): array {
+    if(!in_array($provenance,['live','probe','test'],true))$provenance='probe';
+    $summary=['scanned'=>0,'candidates'=>0,'created'=>0,'existing'=>0,'no_conflict'=>0,
+        'skipped'=>0,'skipped_reasons'=>[],'capped'=>false,'errors'=>[]];
+    $skip=function(string $reason)use(&$summary): void {
+        $summary['skipped']++;
+        $summary['skipped_reasons'][$reason]=($summary['skipped_reasons'][$reason]??0)+1;
+    };
+    molavi_domain_conflict_ensure_tables($db);
+    $tolerance=(float)(($settings['conflict_tolerance']??0.05)?:0.05);
+    $settingsVersion=function_exists('molavi_autopilot_settings_version')
+        ?molavi_autopilot_settings_version($settings):'';
+    $offersById=[];$offersByProduct=[];
+    foreach($offers as $index=>$offer){
+        if(!is_array($offer))continue;
+        $oid=trim((string)molavi_domain_py_value($offer['Offer ID']??null,''));
+        if($oid!==''&&!isset($offersById[$oid]))$offersById[$oid]=$offer;
+        $pid=trim((string)molavi_domain_py_value($offer['Product ID']??null,''));
+        if($pid!=='')$offersByProduct[$pid][]=['index'=>$index,'offer'=>$offer];
+    }
+    // Duplicate-product groups: distinct product_ids sharing one
+    // normalised name + channel. The tick's existing check only counts
+    // the same Product ID twice and misses same-name/different-id
+    // products (e.g. سویا ۲۰۰گرمی هرول, گیلانی ۲۵۰گرم, چای شهرزاد
+    // 400گرمی); a group with >1 id passes duplicate_product=true so
+    // decide() returns open/ambiguous_product. Products with no
+    // name are never grouped.
+    $byId=[];$groupKey=[];$nameGroups=[];
+    foreach($products as $record){
+        if(!is_array($record))continue;
+        $pid=trim((string)molavi_domain_py_value($record['Product ID']??null,''));
+        if($pid===''||isset($byId[$pid]))continue;
+        $byId[$pid]=$record;
+        $name=(string)molavi_domain_py_value($record['Product Name']??null,'');
+        $nameKey=$name!==''?(function_exists('molavi_domain_name_key')
+            ?molavi_domain_name_key($name):molavi_domain_conflict_normalise_text($name)):'';
+        if($nameKey==='')continue;
+        $channel=trim((string)molavi_domain_py_value($record['Channel Username']??null,
+            molavi_domain_py_value($record['Channel']??null,'')));
+        $channel=function_exists('mb_strtolower')?mb_strtolower($channel,'UTF-8'):strtolower($channel);
+        $key=$nameKey.'|'.$channel;
+        $groupKey[$pid]=$key;
+        $nameGroups[$key][$pid]=true;
+    }
+    foreach($byId as $productId=>$record){
+        if($summary['created']>=MOLAVI_CONFLICT_DETECT_LIMIT){
+            $summary['capped']=true;
+            break;
+        }
+        $summary['scanned']++;
+        try{
+            // A fresh p_<hash> product has no confirmed price yet.
+            if(str_starts_with($productId,'p_')){$skip('fresh_product');continue;}
+            $productName=(string)molavi_domain_py_value($record['Product Name']??null,'');
+            $latestOfferId=trim((string)molavi_domain_py_value($record['Latest Offer ID']??null,''));
+            $detectedOffer=($latestOfferId!==''&&isset($offersById[$latestOfferId]))
+                ?$offersById[$latestOfferId]:null;
+            if($detectedOffer===null){$skip('no_detected_offer');continue;}
+            $detectedPrice=molavi_domain_conflict_price($record['Sale Price']??null);
+            if($detectedPrice<=0)$detectedPrice=molavi_domain_conflict_offer_price($detectedOffer);
+            if($detectedPrice<=0){$skip('no_detected_price');continue;}
+            $confirmedPrice=molavi_domain_conflict_price($record['Previous Sale Price']??null);
+            if($confirmedPrice<=0){$skip('no_confirmed_price');continue;}
+            // g3 rule gate: no evidence row, no confirmed price to
+            // compare against — skip before any decision lookup.
+            $evidence=molavi_domain_row($db,'SELECT * FROM supplier_price_evidence WHERE offer_id=?',[$productId]);
+            if(!is_array($evidence)){$skip('no_evidence');continue;}
+            // The matching prior offer: same product, not the latest,
+            // price == Previous Sale Price. Prefer one with a 'confirm'
+            // decision; otherwise the most recent by message time.
+            $candidates=[];
+            foreach($offersByProduct[$productId]??[] as $entry){
+                $offer=$entry['offer'];
+                $oid=trim((string)molavi_domain_py_value($offer['Offer ID']??null,''));
+                if($oid===''||$oid===$latestOfferId)continue;
+                if(molavi_domain_conflict_offer_price($offer)!==$confirmedPrice)continue;
+                $candidates[]=['offer'=>$offer,'offer_id'=>$oid,
+                    'time'=>molavi_domain_conflict_offer_time($offer),'index'=>$entry['index']];
+            }
+            if(!$candidates){$skip('no_prior_offer');continue;}
+            $confirmedOffer=null;$confirmedDecision=null;
+            foreach($candidates as $candidate){
+                $decision=molavi_domain_conflict_latest_decision($db,
+                    'ai:'.hash('sha256',$candidate['offer_id']),$candidate['offer_id']);
+                if($decision!==null&&($decision['choice']??'')==='confirm'){
+                    $confirmedOffer=$candidate;$confirmedDecision=$decision;break;
+                }
+            }
+            if($confirmedOffer===null){
+                usort($candidates,static fn(array $a,array $b): int =>
+                    ($b['time']<=>$a['time'])?:($a['index']<=>$b['index']));
+                $confirmedOffer=$candidates[0];
+                $confirmedDecision=molavi_domain_conflict_latest_decision($db,
+                    'ai:'.hash('sha256',$confirmedOffer['offer_id']),$confirmedOffer['offer_id']);
+            }
+            // A confirm decision that names a different price than the
+            // Previous Sale Price contradicts the confirmed side —
+            // fail closed rather than record against the wrong price.
+            if($confirmedDecision!==null&&($confirmedDecision['choice']??'')==='confirm'){
+                $fields=molavi_domain_decode((string)($confirmedDecision['fields_json']??''),[]);
+                $decidedPrice=is_array($fields)
+                    ?molavi_domain_conflict_price($fields['sale_price']??null):0;
+                if($decidedPrice>0&&$decidedPrice!==$confirmedPrice){$skip('confirmed_mismatch');continue;}
+            }
+            $confirmedOfferRow=$confirmedOffer['offer'];
+            $confirmedOfferId=$confirmedOffer['offer_id'];
+            // Detected revision: the Products-based revision, the same
+            // one the conflict tick compares the link check against.
+            // Confirmed revision: the evidence revision when stored,
+            // else the prior offer's own revision.
+            $detectedRevision=function_exists('molavi_domain_source_revision')
+                ?molavi_domain_source_revision($record):'';
+            if($detectedRevision===''&&function_exists('molavi_domain_source_revision'))
+                $detectedRevision=molavi_domain_source_revision($detectedOffer);
+            $confirmedRevision=(string)($evidence['source_revision']??'');
+            if($confirmedRevision===''&&function_exists('molavi_domain_source_revision'))
+                $confirmedRevision=molavi_domain_source_revision($confirmedOfferRow);
+            $regular=molavi_domain_conflict_price($record['Consumer Price']??null);
+            if($regular<=0)$regular=molavi_domain_conflict_price($record['Actual Price']??null);
+            $regular=$regular>0?$regular:null;
+            $detected=molavi_domain_conflict_detect_reading($record,$detectedOffer,
+                $detectedPrice,$detectedRevision,
+                molavi_domain_conflict_available($detectedOffer['Stock Status']??($record['Stock Status']??null)),
+                (string)molavi_domain_py_value($detectedOffer['Original Message']??null,''));
+            $confirmed=molavi_domain_conflict_detect_reading($record,$confirmedOfferRow,
+                $confirmedPrice,$confirmedRevision,true,'');
+            $check=function_exists('molavi_domain_supplier_link_check_row')
+                ?molavi_domain_supplier_link_check_row($db,$productId)
+                :molavi_domain_row($db,'SELECT * FROM supplier_link_checks WHERE product_id=?',[$productId]);
+            $group=$groupKey[$productId]??'';
+            $context=['now'=>$now,'tolerance'=>$tolerance,'regular_price'=>$regular,
+                'link_check'=>$check,
+                'confirmed_evidence'=>['method'=>(string)($evidence['method']??''),
+                    'verified_at'=>(string)($evidence['verified_at']??'')],
+                'kept_match'=>null,'market_agreement'=>null,'market_quotes'=>[],
+                'overridden'=>molavi_domain_conflict_has_override($db,$productId,
+                    'price_detected_vs_confirmed',$detectedPrice),
+                'duplicate_product'=>$group!==''&&count($nameGroups[$group]??[])>1,
+                'source_deleted'=>is_array($check)&&($check['reason_code']??'')==='post_not_found',
+                'current_revision'=>$detectedRevision,
+                'case_id'=>'','settings_version'=>$settingsVersion];
+            $decision=molavi_domain_conflict_decide($detected,$confirmed,$context);
+            if(($decision['outcome']??'')==='no_conflict'){$summary['no_conflict']++;continue;}
+            $summary['candidates']++;
+            $kind=(string)($decision['kind']??'price_detected_vs_confirmed');
+            $conflictId=molavi_domain_conflict_id($detected,$confirmed,$kind);
+            // Idempotency guard: a row with this id already exists —
+            // the existing tick re-decides it; record nothing again.
+            if(molavi_domain_conflict_get($db,$conflictId)!==null){$summary['existing']++;continue;}
+            // Never settle in this slice: an auto_settle decision is
+            // recorded OPEN with skip 'awaiting_settle' so the conflict
+            // tick (next step in the same autopilot tick) re-decides
+            // and executes it under the master gate.
+            if(($decision['outcome']??'')==='auto_settle'){
+                $decision['outcome']='open';
+                $decision['skip_reason']='awaiting_settle';
+                $decision['note']=(string)($decision['note']??'')
+                    .' Recorded open: a fresh check confirms the detected price; the conflict tick executes the settle (master-gated). This scan never settles.';
+            }
+            $context['case_id']='conflict:'.$conflictId;
+            $recorded=molavi_domain_conflict_record($db,$decision,$detected,$confirmed,$context,$now,$provenance);
+            if(!empty($recorded['recorded']))$summary['created']++;
+            else $summary['errors'][$productId]='record_failed';
+        }catch(Throwable $e){
+            $summary['errors'][$productId]='detect_failed';
+            error_log('[molavi-native] conflict_detect_failed product='.$productId);
+        }
+    }
+    return $summary;
+}
+
+// Tick entry point: read Products/Offers from the autopilot tick's
+// $tables and run the scan on one pipeline handle. Never throws — a
+// failure returns an error summary and the autopilot tick continues
+// to the conflict tick below.
+function molavi_domain_conflict_detect_tick(array $tables,array $settings,float $now,string $provenance='live'): array {
+    $products=function_exists('molavi_domain_records')
+        ?molavi_domain_records($tables['Products']??[]):[];
+    $offers=function_exists('molavi_domain_records')
+        ?molavi_domain_records($tables['Offers']??[]):[];
+    try{
+        return molavi_domain_read('pipeline',static function(SQLite3 $db)use($products,$offers,$settings,$now,$provenance): array {
+            return molavi_domain_conflict_detect_new($products,$offers,$db,$settings,$now,$provenance);
+        });
+    }catch(Throwable $e){
+        error_log('[molavi-native] conflict_detect_failed');
+        return ['scanned'=>0,'candidates'=>0,'created'=>0,'existing'=>0,'no_conflict'=>0,
+            'skipped'=>0,'skipped_reasons'=>[],'capped'=>false,'errors'=>['detect'=>'detect_failed']];
+    }
 }
 
 // ------------------------------------------------------------------ tick

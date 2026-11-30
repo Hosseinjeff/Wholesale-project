@@ -1528,6 +1528,22 @@ function molavi_domain_autopilot_tick(?float $clock=null,string $provenance='liv
                 error_log('[molavi-native] autopilot_rule_failed gate='.$gate);
             }
         }
+        // Message-conflict detection (detection-wiring slice): scans
+        // Products/Offers fresh from Sheets for a new reading that
+        // disagrees with a confirmed price and records it as an open
+        // conflict. It runs BEFORE the conflict tick in the same pass,
+        // so a row created here is re-decided (and settled,
+        // master-gated) by the tick below. Detection never settles and
+        // never writes a price; a detection failure never fails the
+        // autopilot tick, its counts land in $summary['conflict_detect'].
+        if(function_exists('molavi_domain_conflict_detect_tick')) {
+            try {
+                $summary['conflict_detect']=molavi_domain_conflict_detect_tick($tables,$settings,$now,$provenance);
+            } catch(Throwable $e) {
+                $summary['errors']['conflict_detect']='conflict_detect_failed';
+                error_log('[molavi-native] conflict_detect_failed');
+            }
+        }
         // Message-conflict tick (slice 3): seeds a link check for an
         // open conflicted product that has none, re-runs decide, and
         // settles only when decide returns auto_settled. It runs here
