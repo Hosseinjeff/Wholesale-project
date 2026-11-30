@@ -111,6 +111,37 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-attention {color:#85530f;background:#fbf2df;}
 #molavi-owner-workflow .md-blocked {color:#934b3b;background:#f9ece7;}
 #molavi-owner-workflow .md-good {color:var(--md-green);background:var(--md-soft);}
+#molavi-owner-workflow .md-card-flow {
+    display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--md-control-gap);
+    margin:0;padding:0;list-style:none;
+}
+#molavi-owner-workflow .md-card-stage {
+    --md-stage-edge:#cdd7ce;--md-stage-text:var(--md-ink);--md-stage-background:#f7f9f6;
+    display:flex;min-width:0;margin:0;border:1px solid var(--md-line);border-block-start:3px solid var(--md-stage-edge);
+    border-radius:8px;background:var(--md-stage-background);
+}
+#molavi-owner-workflow .md-card-stage[data-tone="good"] {
+    --md-stage-edge:#6e9c82;--md-stage-text:#24523e;--md-stage-background:#f1f7f2;
+}
+#molavi-owner-workflow .md-card-stage[data-tone="attention"] {
+    --md-stage-edge:#b88b4a;--md-stage-text:#784d0e;--md-stage-background:#fdf8ed;
+}
+#molavi-owner-workflow .md-card-stage[data-tone="blocked"] {
+    --md-stage-edge:#b07464;--md-stage-text:#823e33;--md-stage-background:#fdf4f0;
+}
+#molavi-owner-workflow .md-card-stage-control {
+    display:grid;align-content:start;gap:3px;width:100%;min-width:0;padding:9px 11px;border:0;
+    border-radius:5px;background:transparent;text-align:start;font:inherit;color:var(--md-stage-text);overflow-wrap:anywhere;
+}
+#molavi-owner-workflow button.md-card-stage-control {cursor:pointer;}
+#molavi-owner-workflow button.md-card-stage-control:hover {box-shadow:inset 0 0 0 1px var(--md-stage-edge);}
+#molavi-owner-workflow .md-card-stage-label {font-size:11px;color:var(--md-muted);}
+#molavi-owner-workflow .md-card-stage-result {font-size:13px;line-height:1.6;}
+#molavi-owner-workflow .md-card-stage-control small {font-size:11px;color:var(--md-muted);}
+#molavi-owner-workflow .md-card-alerts {
+    display:grid;gap:4px;padding:8px var(--md-card-gap);border-inline-start:3px solid #b88b4a;
+    border-radius:6px;background:#fdf8ed;color:#784d0e;overflow-wrap:anywhere;
+}
 #molavi-owner-workflow .md-next-action {
     display:flex;align-items:center;flex-wrap:wrap;gap:var(--md-control-gap);
     padding:var(--md-card-gap);background:#fafbf8;border:1px solid var(--md-line);border-radius:8px;
@@ -158,10 +189,10 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow.molavi-dashboard .notice-warning {background:#fff9ec;border-inline-start-color:#bd873a;}
 #molavi-owner-workflow.molavi-dashboard .notice-error {background:#fbefeb;border-inline-start-color:#ac6652;}
 #molavi-owner-workflow.molavi-dashboard .md-product-card > .notice {margin:0;border-radius:6px;overflow-wrap:anywhere;}
-#molavi-owner-workflow .md-product-card > .molavi-autopilot-state {
+#molavi-owner-workflow .md-section-body > .molavi-autopilot-state {
     display:grid;gap:var(--md-control-gap);margin:0;padding:var(--md-card-gap);
 }
-#molavi-owner-workflow .md-product-card > .molavi-autopilot-state > * {margin-block:0;min-width:0;}
+#molavi-owner-workflow .md-section-body > .molavi-autopilot-state > * {margin-block:0;min-width:0;}
 #molavi-owner-workflow.molavi-dashboard .molavi-review-card-header {border:0;padding:0;}
 #molavi-owner-workflow .md-reference-catalog {min-width:0;overflow-x:auto;}
 #molavi-owner-workflow .md-reference-catalog table {font-size:12px;}
@@ -187,6 +218,7 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     #molavi-owner-workflow .md-card-header:not(.md-unlinked-header) > .md-badge {grid-column:-2 / -1;justify-self:start;}
     #molavi-owner-workflow .md-card-header:has(> .md-select-product) {grid-template-columns:auto auto minmax(0,1fr);}
     #molavi-owner-workflow .md-card-header > .md-select-product {align-self:center;}
+    #molavi-owner-workflow .md-card-flow {grid-template-columns:repeat(2,minmax(0,1fr));}
     #molavi-owner-workflow .md-next-action > :first-child:not(button) {flex-basis:100%;}
     #molavi-owner-workflow .md-next-action .md-button {min-height:44px;}
     #molavi-owner-workflow .md-card-tab {font-size:11px;}

@@ -112,21 +112,15 @@
         return String(value);
     }
 
-    function renderStepTrace(trace) {
+    function renderStepTrace(trace, keys = null) {
         if (!trace || !Array.isArray(trace.steps) || !trace.steps.length) return null;
-        const details = document.createElement('details');
+        const steps = keys ? trace.steps.filter(step => keys.includes(step.key)) : trace.steps;
+        if (!steps.length) return null;
+        const details = document.createElement(keys ? 'div' : 'details');
         details.className = 'molavi-product-subsection molavi-step-trace';
-        const publication = trace.steps.find(step => step.key === 'publication');
-        const counts = {ok:0, warn:0, bad:0, info:0};
-        trace.steps.forEach(step => { if (counts[step.status] !== undefined) counts[step.status]++; });
-        const summary = node('summary',
-            `مراحل انتشار این کالا${publication ? ` — ${publication.status_label || ''}` : ''} · `
-            + `${new Intl.NumberFormat('fa-IR').format(counts.ok)} سبز · `
-            + `${new Intl.NumberFormat('fa-IR').format(counts.warn)} هشدار · `
-            + `${new Intl.NumberFormat('fa-IR').format(counts.bad)} قرمز`);
-        details.appendChild(summary);
+        if (!keys) details.appendChild(node('summary','مدرک مراحل انتشار'));
         const tierClass = {ok:'green', warn:'amber', bad:'red', info:'none'};
-        trace.steps.forEach(step => {
+        steps.forEach(step => {
             const block = node('section', null, 'molavi-step-trace-step');
             const heading = node('h4', null, 'molavi-step-trace-heading');
             heading.appendChild(node('span', step.label || 'مرحله'));
@@ -3362,7 +3356,7 @@
             readyAction:product=>readyActions.get(product),actionRank:key=>workbenchActionOrder.indexOf(key),
             nextStep:(product,key)=>workbenchNextStep(product,key),
             wooState:workbenchWooState,wooLabel:workbenchWooLabel,
-            renderAction,renderBatch,renderSystem,renderAutopilotCard,renderLinkChecks,renderMarketAgreement,
+            renderAction,renderBatch,renderSystem,renderAutopilotCard,renderStepTrace,renderLinkChecks,renderMarketAgreement,
             publishFailureReason: error => displayBatchError(error),
             autopilotHold,
             holdRoute: workbenchHoldRoute,

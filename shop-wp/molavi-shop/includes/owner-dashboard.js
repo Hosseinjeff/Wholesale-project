@@ -12,11 +12,14 @@
         .replace(/[يى]/g,'ی').replace(/ك/g,'ک').replace(/[۰-۹]/g,c=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(c))
         .replace(/[٠-٩]/g,c=>'٠١٢٣٤٥٦٧٨٩'.indexOf(c)).replace(/[\s\u200c]+/g,' ').trim();
     const sections = [
-        ['source_integrity','پیام تأمین‌کننده'],['ai','مشخصات'],['references','مرجع'],['product_messages','پیام‌های کالا'],
-        ['supplier_prices','قیمت تأمین‌کننده'],['market_prices','قیمت عادی'],['conflicts','همگام‌سازی'],['holds','انتشار'],['stock','موجودی'],['storefront','فروشگاه']
+        ['source_integrity','پیام تأمین‌کننده'],['product_messages','پیام‌های کالا'],
+        ['assessment','مدرک ارزیابی'],['ai','مشخصات'],['references','مرجع'],['supplier_prices','قیمت تأمین‌کننده'],
+        ['market_prices','قیمت عادی'],['conflicts','همگام‌سازی'],['stock','موجودی'],
+        ['admission','سابقهٔ پذیرش'],['holds','توقف دسته'],['status','انتشار'],['storefront','فروشگاه']
     ];
     const actionLabels = {source_integrity:'بررسی منبع',ai:'بررسی مشخصات',references:'انتخاب مرجع',product_messages:'پیام‌های کالا',
         supplier_prices:'تأیید قیمت',market_prices:'بررسی قیمت عادی',conflicts:'رفع تعارض',holds:'بررسی توقف',status:'بررسی انتشار',stock:'پیگیری موجودی',storefront:'بررسی فروشگاه'};
+    const evidenceSections = ['ai','references','supplier_prices','market_prices','conflicts','stock'];
     const sourceFor = product => product.ai[0] || product.supplierPrices[0] || product.references[0] || {};
     function identities(product) {
         return [product.product_id,product.status?.latest_offer_id,product.status?.reference_match_id,
@@ -667,18 +670,19 @@
             const action=next(product);
             return action!=='next'&&action!=='deferred'&&!ready(product);
         }
+        function priceBlockerLabel(product) {
+            return {
+                no_spread:'قیمت عادی با قیمت تأمین‌کننده هم‌خوانی ندارد',
+                thin_spread:'اختلاف قیمت برای تخفیف کافی نیست',
+                supplier_price:'در انتظار قیمت تأمین‌کننده',
+                regular_price:'در انتظار قیمت عادی'
+            }[product.status?.sale_offer_blocker]||'در انتظار قیمت';
+        }
         function stateLabel(product) {
             if(product.holds.length)return ['انتشار متوقف','blocked'];
             if(next(product)==='stock')return ['منتظر موجودی','unknown'];
             if(product.status?.status==='not_product'&&next(product)==='next')return ['رد شده','neutral'];
-            if(priceBlocked(product)) {
-                const blocker=product.status?.sale_offer_blocker;
-                if(blocker==='no_spread')return ['قیمت عادی با قیمت تأمین‌کننده هم‌خوانی ندارد','unknown'];
-                if(blocker==='thin_spread')return ['اختلاف قیمت برای تخفیف کافی نیست','unknown'];
-                if(blocker==='supplier_price')return ['در انتظار قیمت تأمین‌کننده','unknown'];
-                if(blocker==='regular_price')return ['در انتظار قیمت عادی','unknown'];
-                return ['در انتظار قیمت','unknown'];
-            }
+            if(priceBlocked(product))return [priceBlockerLabel(product),'unknown'];
             if(ready(product))return ['آمادهٔ بررسی','attention'];
             if(next(product)==='deferred')return ['کنارگذاشته‌شده','neutral'];
             if(waiting(product))return ['در انتظار پیگیری','unknown'];
@@ -912,18 +916,102 @@
             channel.addEventListener('change',()=>{clearSelection();state.channel=channel.value;state.limit=24;saveURL();paintList();});
             view.append(controls,selection,list,more);paintList();return view;
         }
+        function storefrontMilestone(product) {
+            const record=product.status||{};
+            const publication=record.step_trace?.steps?.find(step=>step.key==='publication');
+            const canBuy=publication?.facts?.find(([name])=>name==='قابل خرید')?.[1];
+            const woo=model.wooState(product);
+            if ((woo==='purchasable'&&(canBuy==='خیر'||record.published===false))
+                ||(canBuy==='بله'&&['held','not_visible','not_purchasable'].includes(woo))) return ['نیاز به تطبیق','attention'];
+            if (woo==='held_but_purchasable') return ['قابل خرید با وجود توقف','blocked'];
+            if (woo==='sku_mismatch'||woo==='ambiguous_product_id'||woo==='no_catalog_projection') return ['نیاز به تطبیق','attention'];
+            if (woo==='not_visible') return ['در فروشگاه دیده نمی‌شود','attention'];
+            if (woo==='supplier_out_of_stock') return ['ناموجود','blocked'];
+            if (woo==='not_purchasable'||canBuy==='خیر'||(product.listing&&priceBlocked(product)))
+                return ['منتشر شده، فروش بسته','attention'];
+            if (woo==='held') return ['فروش متوقف','blocked'];
+            if (woo==='purchasable'||canBuy==='بله') return ['قابل خرید','good'];
+            if (record.published) return ['منتشر شده','neutral'];
+            if (publication?.status_label) return [publication.status_label,'neutral'];
+            return ['بررسی نشده','neutral'];
+        }
+
+        function cardMilestones(product,preferred,{hold,failed,decision,open}={}) {
+            const record=product.status||{};
+            const source=sourceFor(product);
+            const check=record.link_check;
+            let retrieval=['پیام ثبت نشده','neutral'];
+            if (record.source_integrity_issues?.length) retrieval=['پیوند نیازمند بررسی','attention'];
+            else if (check?.outcome==='changed') retrieval=['پیام تغییر کرده','attention'];
+            else if (check?.outcome==='uncheckable') retrieval=['پیام قابل بررسی نبود','attention'];
+            else if (check?.outcome==='unchanged') retrieval=['پیام بدون تغییر','good'];
+            else if (record.latest_offer_id) retrieval=['پیشنهاد منبع متصل است','good'];
+            else if (source.offer_id) retrieval=['پیام استخراج شده','neutral'];
+
+            const steps=record.step_trace?.steps||[];
+            const supplier=steps.find(step=>step.key==='supplier_price');
+            const regular=steps.find(step=>step.key==='regular_price');
+            const priceSteps=[supplier,regular];
+            let assessment=['ارزیابی ثبت نشده','neutral'];
+            if (record.status==='not_product') assessment=['کالا تشخیص داده نشد','neutral'];
+            else if (evidenceSections.includes(preferred)) assessment=[actionLabels[preferred],'attention'];
+            else if (priceBlocked(product)) assessment=[priceBlockerLabel(product),'attention'];
+            else if (priceSteps.every(step=>step?.status==='ok')) assessment=['قیمت‌ها تأیید شده‌اند','good'];
+            else if (priceSteps.some(Boolean)) assessment=['مدرک قیمت نیازمند بررسی','attention'];
+            const priceDetail=priceSteps.map((step,index)=>{
+                const label=index===0?'قیمت ثبت‌شده':'قیمت عادی';
+                const amount=Number(step?.facts?.find(([name])=>name===label)?.[1]);
+                return amount>0?fa(amount):'';
+            });
+
+            const verdict=record.step_trace?.autopilot;
+            let admission=['ارزیابی نشده','neutral'];
+            if (hold||verdict?.state==='blocked') admission=['پذیرش متوقف','blocked'];
+            else if (decision?.offer_id&&decision.offer_id!==record.latest_offer_id) admission=['نتیجهٔ پیشنهاد قبلی','neutral'];
+            else if (verdict?.state==='reverted') admission=['پذیرش لغو شده','blocked'];
+            else if (verdict?.verdict==='flag') admission=['داوری نیازمند بررسی','attention'];
+            else if (verdict?.state==='admitted')
+                admission=verdict.verdict==='ok'?['پذیرش تأیید شده','good']:['پذیرفته شده، در انتظار داوری','attention'];
+            else if (verdict?.state==='would_admit') admission=['نتیجهٔ آزمایشی','neutral'];
+            else if (verdict?.active===false) admission=['پذیرش خودکار غیرفعال','neutral'];
+
+            const stages=[
+                ['retrieval','دریافت',retrieval,'source_integrity'],
+                ['assessment','ارزیابی',assessment,evidenceSections.includes(preferred)?preferred:'assessment'],
+                ['admission','پذیرش',admission,'admission'],
+                ['storefront','فروشگاه',failed&&!record.published?['انتشار ناتمام','blocked']:storefrontMilestone(product),'storefront'],
+            ];
+            const flow=el('ol',null,'md-card-flow');
+            flow.setAttribute('aria-label','مسیر کالا از دریافت تا فروشگاه');
+            for (const [key,label,[result,tone],section] of stages) {
+                const item=el('li',null,'md-card-stage');
+                item.dataset.stage=key;item.dataset.tone=tone;
+                const control=open&&button('',()=>open(section),'md-card-stage-control');
+                const body=control||el('div',null,'md-card-stage-control');
+                body.append(el('span',label,'md-card-stage-label'),el('strong',result,'md-card-stage-result'));
+                if (key==='assessment'&&priceDetail.some(Boolean)) {
+                    const [supplierAmount,regularAmount]=priceDetail;
+                    if (supplierAmount) body.append(el('small',`تأمین‌کننده ${supplierAmount} تومان`));
+                    if (regularAmount) body.append(el('small',`عادی ${regularAmount} تومان`));
+                }
+                item.append(body);flow.append(item);
+            }
+            return flow;
+        }
+
         function productCard(product,selectionChanged=null) {
+            const card=el('article',null,'md-product-card');card.dataset.productKey=product.key;
+            const header=el('header',null,'md-card-header');
+            const identity=el('div',null,'md-product-identity');
+            identity.append(el('h2',product.name),el('p',product.channel||'تأمین‌کننده ثبت نشده'));
             if(product.listing) {
-                const card=el('article',null,'md-product-card');card.dataset.productKey=product.key;
-                const header=el('header',null,'md-card-header md-unlinked-header');
-                const identity=el('div',null,'md-product-identity');identity.append(el('h2',product.name));
-                if(product.channel) identity.append(el('p',product.channel));
-                header.append(identity,el('span',priceBlocked(product)?'قیمت تأییدنشده':'بدون پیوند بررسی','md-badge md-neutral'));
+                header.classList.add('md-unlinked-header');
+                header.append(identity,el('span','بدون پیوند بررسی','md-badge md-neutral'));
                 if(product.listing.edit_url) {
                     const link=el('a','ویرایش در ووکامرس','md-link');
                     link.href=product.listing.edit_url;header.append(link);
                 }
-                card.append(header);
+                card.append(header,cardMilestones(product,next(product)));
                 if (priceBlocked(product)&&!product.listing.message_count) {
                     const sourceStep=el('div',null,'md-next-action');
                     sourceStep.append(el('p','پیام تازهٔ این کالا را به ربات بفرستید تا بتوانید آن را برای بررسی انتخاب کنید.'),
@@ -949,11 +1037,7 @@
             const sourceImage=preferred==='ai'||!record.latest_offer_id ? source.image_file_id
                 : record.image_file_id||(source.offer_id===record.latest_offer_id?source.image_file_id:null);
             const priceOffers=model.marketPriceOffers(product,preferred);
-            const [label,tone]=stateLabel(product);
-            const card=el('article',null,'md-product-card');card.dataset.productKey=product.key;
-            const header=el('header',null,'md-card-header');
             const icon=el('span',(product.name||'ک').slice(0,1),'md-product-mark');icon.setAttribute('aria-hidden','true');
-            const identity=el('div',null,'md-product-identity');identity.append(el('h2',product.name),el('p',product.channel||'تأمین‌کننده ثبت نشده'));
             if(selectionChanged) {
                 const checkbox=el('input',null,'md-select-product');checkbox.type='checkbox';checkbox.value=product.key;
                 checkbox.setAttribute('aria-label',`انتخاب ${product.name}`);
@@ -965,68 +1049,37 @@
                 });
                 header.append(checkbox);
             }
-            header.append(model.renderSourceImage(sourceImage,icon),identity,el('span',label,`md-badge md-${tone}`));card.append(header);
+            const publishFailure=model.data.operations?.operations?.failed_publish_by_product?.[product.product_id];
+            const autopilotHold=model.autopilotHold?.(product);
+            const admission=record.step_trace?.autopilot;
+            const decision=admission?.history?.find(row=>row.rule_id==='gA'&&row.gate==='admission'
+                &&['live','shadow'].includes(row.action)&&row.created_at===admission.created_at)?.inputs;
+            header.append(model.renderSourceImage(sourceImage,icon),identity);
+            if (preferred==='deferred') header.append(el('span','کنارگذاشته‌شده','md-badge md-neutral'));
+            card.append(header,cardMilestones(product,preferred,{hold:autopilotHold,failed:publishFailure,decision,open:activate}));
             if(state.scope==='published'&&!state.selecting&&reopenable(product))
                 card.append(button('بازگشایی بررسی',()=>reopenReview([product]),'md-link md-card-action'));
-            // A failed confirm-publish leaves a note at the top of the product's
-            // own card, on every tab: the action panel alone cannot carry it,
-            // because a product whose current step is the regular-price tab
-            // never renders through renderAction. The server only lists
-            // products outside the published-review catalog, so a product that
-            // went live despite its job failing gets no warning.
-            const publishFailure = model.data.operations?.operations?.failed_publish_by_product?.[product.product_id];
+            const alerts=el('div',null,'md-card-alerts');
             if (publishFailure) {
                 const reason = model.publishFailureReason ? model.publishFailureReason(publishFailure.error) : String(publishFailure.error || '');
-                card.append(el('div', `آخرین انتشار این کالا کامل نشد: ${reason}`, 'notice notice-warning'));
+                alerts.append(el('p', `آخرین انتشار این کالا کامل نشد: ${reason}`));
             }
-            // An autopilot hold surfaces first in the list and on the card, so
-            // the owner sees the exact reason before anything else.
-            const autopilotHold = model.autopilotHold ? model.autopilotHold(product) : null;
             if (autopilotHold) {
-                card.append(el('div', `نیازمند تصمیم: ${autopilotHold.reason}`, 'notice notice-warning'));
-                // Image holds carry no action by themselves (round-3
-                // follow-up): say what the owner can do, instead of the
-                // generic next-step line below — a fresh supplier photo is
-                // the fast path for a dead/missing image, and a suspect
-                // image is re-fetched on the next publish run.
                 const imageHoldGuidance = {
                     'تصویر کالا خراب است.': 'تصویر منبع این کالا خراب است. سامانه هفته‌ای یک‌بار دوباره بررسی می‌کند؛ سریع‌ترین راه، فرستادن پیام تازهٔ تأمین‌کننده با عکس است.',
                     'تصویر کالا نیست.': 'برای این کالا تصویری ثبت نشده است. پیام تازهٔ تأمین‌کننده با عکس را بفرستید.',
                     'تصویر کالا در حال بررسی است.': 'تصویر این کالا در حال بررسی است؛ در انتشار بعدی دوباره دریافت می‌شود.'
                 }[autopilotHold.reason];
-                if (imageHoldGuidance) card.append(el('div', imageHoldGuidance, 'notice'));
+                const reason=imageHoldGuidance||model.holdRoute?.(product)?.reason||autopilotHold.reason;
+                if (reason) alerts.append(el('p',reason));
             }
-            // Autopilot state on the card (owner request 2026-11-26): the
-            // decisions tab dissolves into the Products cards, so the card
-            // itself shows the state, the reason, the history and the
-            // actions — on the first view, above the tabs.
-            if (model.renderAutopilotCard) {
-                const autopilotSection = model.renderAutopilotCard(product);
-                if (autopilotSection) card.append(autopilotSection);
-            }
-            // G11: published but sale closed — say why on the first view,
-            // with the matching button. An owner hold can be released from
-            // here (the same release_hold the history row calls); a
-            // flag-based block cannot be released (release_hold only
-            // releases an owner hold, and the flag expires on its own), so
-            // the storefront tab is the path — unless the next-step line
-            // already offers it.
-            if (saleClosed(product)) {
-                const saleLine=el('div',null,'md-next-action');
-                const closedReason=saleClosedReason(product);
-                saleLine.append(el('p',closedReason?`مجوز فروش: ${closedReason}`:'فروش این کالا بسته است.'));
-                const ownerHeldSale=model.data&&model.data.autopilot&&Array.isArray(model.data.autopilot.holds)
-                    &&model.data.autopilot.holds.some(hold=>hold.gate==='admission_owner'&&String(hold.product_id)===String(product.product_id));
-                if (ownerHeldSale) {
-                    saleLine.append(button('رفع توقف پذیرش',async event=>{
-                        const control=event.currentTarget;control.disabled=true;
-                        try {await model.releaseAutopilotHold(product);} catch (error) {loading(false,error.message,'error');control.disabled=false;}
-                    },'md-button md-primary'));
-                } else if (preferred!=='storefront') {
-                    saleLine.append(button('بررسی فروشگاه',()=>activate('storefront'),'md-button'));
-                }
-                card.append(saleLine);
-            }
+            const closedReason=saleClosedReason(product);
+            if (closedReason&&closedReason!==autopilotHold?.reason) alerts.append(el('p',closedReason));
+            if (alerts.childNodes.length) card.append(alerts);
+            const ownerHold=model.data.autopilot?.holds?.some(hold=>
+                hold.gate==='admission_owner'&&String(hold.product_id)===String(product.product_id));
+            const awaitingPublication=admission?.state==='admitted'&&decision?.offer_id&&decision.offer_id===record.latest_offer_id
+                &&!publishFailure&&!autopilotHold&&!priceBlocked(product)&&!published(product);
             const nextLine=el('div',null,'md-next-action');
             if(preferred==='deferred'){
                 const keys=model.restoreKeys(product);
@@ -1055,14 +1108,10 @@
                 },needsPriceRegistration?'md-button':'md-button md-primary'));
                 else nextLine.append(button('کارهای کنارگذاشته‌شده',()=>navigate('system'),'md-link'));
             }else if(nextDeadEnd(product)){
-                // G4: the only state with literally no path — an unpublished
-                // product matching no queue. Say so on the first view and
-                // point at the status tab, where the reason can be checked;
-                // when the gates look clear, offer the publish request
-                // directly (the server is the final arbiter, as in the tab).
-                nextLine.append(el('p','وضعیت این کالا روشن نیست — دلیل را بررسی کنید.'));
+                nextLine.append(el('p',awaitingPublication?'پذیرش ثبت شده است؛ نتیجهٔ فروشگاه را بررسی کنید.'
+                    :'انتشار این کالا هنوز تأیید نشده است.'));
                 nextLine.append(button('بررسی انتشار',()=>activate('status'),'md-button md-primary'));
-                if (nextDeadEndPublishable(product)) nextLine.append(button('درخواست انتشار',async event=>{
+                if (!awaitingPublication&&nextDeadEndPublishable(product)) nextLine.append(button('درخواست انتشار',async event=>{
                     const control=event.currentTarget;control.disabled=true;
                     try {await model.requestPublication(product);} catch (error) {loading(false,error.message,'error');control.disabled=false;}
                 },'md-button'));
@@ -1076,6 +1125,9 @@
                 const reason=el('div');reason.append(el('p',model.nextStep(product,preferred)));
                 nextLine.append(reason,button('بررسی قیمت عادی',()=>activate('market_prices'),'md-button md-primary'));
                 nextLine.append(recoveryAction(product,'بازبینی مشخصات'));
+            }else if(preferred==='status'&&awaitingPublication){
+                nextLine.append(el('p','پذیرش ثبت شده است؛ نتیجهٔ فروشگاه را بررسی کنید.'),
+                    button('بررسی انتشار',()=>activate('status'),'md-button'));
             }else if(preferred!=='next'){
                 const reason=el('div');reason.append(el('p',model.nextStep(product,preferred)));
                 const actionable=ready(product)===preferred;
@@ -1099,6 +1151,13 @@
                 const proceed=button(label,()=>activate(preferred),(actionable||needsPriceRegistration)?'md-button md-primary':'md-button');
                 nextLine.append(reason,proceed);
             }
+            if (ownerHold) {
+                if (!nextLine.childNodes.length) nextLine.append(el('p','پذیرش این کالا به دستور مالک متوقف است.'));
+                nextLine.append(button('رفع توقف پذیرش',async event=>{
+                    const control=event.currentTarget;control.disabled=true;
+                    try {await model.releaseAutopilotHold(product);} catch (error) {loading(false,error.message,'error');control.disabled=false;}
+                },nextLine.querySelector('button')?'md-button':'md-button md-primary'));
+            }
             if (nextLine.childNodes.length) card.append(nextLine);
             const detailsGroup=el('div',null,'md-card-sections');
             const tabBar=el('div',null,'md-card-tabs');tabBar.setAttribute('role','tablist');
@@ -1106,52 +1165,22 @@
             const panelHost=el('div',null,'md-card-panel');panelHost.setAttribute('role','tabpanel');
             panelHost.id=`md-panel-${++sequence}`;panelHost.hidden=true;
             const detailsMap=new Map();
-            const currentSection=preferred==='status'?['status','انتشار']:sections.find(([key])=>key===preferred);
-            const sourceSection=sections[0];
-            const productSections=currentSection
-                ? (currentSection===sourceSection?[sourceSection]:[currentSection,sourceSection])
-                : preferred==='deferred'?[sourceSection]:[sourceSection,sections.at(-1)];
-            if (reviewSupplierChange) productSections.splice(1,0,sections.find(([key])=>key==='supplier_prices'));
-            if(record.woo_product_id&&preferred!=='product_messages') productSections.push(['product_messages','پیام‌های کالا']);
+            const visibleSections=new Set(['source_integrity','assessment','admission','storefront',preferred]);
+            if (reviewSupplierChange) visibleSections.add('supplier_prices');
+            if (record.woo_product_id) visibleSections.add('product_messages');
             if (preferred==='next'&&record.latest_offer_id&&!record.source_integrity_issues?.length&&record.status!=='not_product')
-                productSections.push(['references','مرجع']);
-            if(priceOffers.length&&preferred!=='market_prices') productSections.splice(currentSection?1:0,0,['market_prices','قیمت عادی']);
-            // G3: a hold-routed product keeps its status tab, so the owner can
-            // open it and see WHY publication is disabled (the disabled button
-            // + the hold reason) instead of the tab silently vanishing when
-            // the next step moves to the hold's cause. The tab is not the
-            // preferred action, so its content renders through the hold
-            // branch in fill() below, not the action block.
-            if (model.holdRoute && model.holdRoute(product) && record.publication_needed) productSections.push(['status','انتشار']);
-            // G4: a 'next' product's status tab must exist so the first-view
-            // «بررسی انتشار» button can open it. Without it, activate('status')
-            // finds no tab and the button does nothing.
-            if (nextDeadEnd(product)&&!productSections.some(([key])=>key==='status')) productSections.push(['status','انتشار']);
-            // G8: a thin-spread card offers «بررسی قیمت عادی» on the first
-            // view, so the market tab must exist even when there is no
-            // price offer to splice it in for (no latest offer yet).
-            if (preferred==='status'&&record.sale_offer_blocker==='thin_spread'&&!productSections.some(([key])=>key==='market_prices')) productSections.push(['market_prices','قیمت عادی']);
-            // G11: a sale-closed card offers «بررسی فروشگاه» on the first
-            // view (unless the next step already points there), so the
-            // storefront tab must exist for that button to open.
-            if (saleClosed(product)&&!productSections.some(([key])=>key==='storefront')) productSections.push(['storefront','فروشگاه']);
-            // G3 follow-up: a hold-routed product keeps its storefront tab
-            // too. When the normal step was 'next', the tab bar fell back to
-            // the storefront tab (sections.at(-1)); when it was 'storefront',
-            // the tab was the preferred one. Routing the next step to the
-            // hold's cause must not silently drop that tab — the owner can
-            // still run the reconcile from it, and the tab is not the
-            // preferred action, so it renders through the ordinary
-            // storefront branch in fill() below.
-            if (model.holdRoute && model.holdRoute(product) && record.woo_product_id) productSections.push(['storefront','فروشگاه']);
+                visibleSections.add('references');
+            if (priceOffers.length||record.sale_offer_blocker==='thin_spread') visibleSections.add('market_prices');
+            if (nextDeadEnd(product)||(model.holdRoute?.(product)&&record.publication_needed)) visibleSections.add('status');
+            const productSections=sections.filter(([key])=>visibleSections.has(key));
             function activate(key, scroll=true) {
+                const tab=detailsMap.get(key);
+                if(!tab)return;
                 state.active=product.key;state.section=key;
                 main.querySelectorAll('.md-card-panel').forEach(item=>{if(item!==panelHost)item.hidden=true;});
                 main.querySelectorAll('.md-card-tab').forEach(item=>{
                     item.setAttribute('aria-selected','false');item.tabIndex=item.parentElement.firstElementChild===item?0:-1;
                 });
-                const tab=detailsMap.get(key);
-                if(!tab)return;
                 tab.setAttribute('aria-selected','true');tab.tabIndex=0;
                 panelHost.hidden=false;panelHost.dataset.loaded='';panelHost.replaceChildren();
                 panelHost.setAttribute('aria-labelledby',tab.id);
@@ -1169,10 +1198,11 @@
                     const hasAction=key===preferred||(key==='supplier_prices'&&reviewSupplierChange);
                     if(key==='source_integrity'){
                         if(!hasAction){
-                            const offer=preferred==='ai'?(source.offer_id||record.latest_offer_id):(record.latest_offer_id||source.offer_id);
+                            const offer=record.latest_offer_id||source.offer_id;
+                            const sourceInfo=source.offer_id===offer?source:{};
                             panel.append(model.renderSupplierMessage(offer,{
-                                url:source.source_post_url||source.source_url||record.source_post_url,
-                                text:source.original_message,timestamp:source.source_timestamp||source.message_timestamp
+                                url:record.source_post_url||sourceInfo.source_post_url||sourceInfo.source_url,
+                                text:sourceInfo.original_message,timestamp:sourceInfo.source_timestamp||sourceInfo.message_timestamp
                             }));
                             if (offer&&!record.source_integrity_issues?.length) panel.append(model.renderOfferReextraction(String(offer)));
                             else panel.append(button('یافتن پیام تأمین‌کننده',()=>navigate('sources',product)));
@@ -1192,8 +1222,17 @@
                             if (registerBlock) panel.append(registerBlock);
                         }
                     }
+                    else if (key==='assessment') {
+                        panel.append(model.renderStepTrace?.(record.step_trace,['supplier_price','regular_price','market_agreement','availability'])
+                            ||el('p','هنوز مدرک ارزیابی برای این کالا ثبت نشده است.'));
+                    }
+                    else if (key==='admission') {
+                        panel.append(model.renderAutopilotCard?.(product)||el('p','هنوز نتیجهٔ پذیرش برای این کالا ثبت نشده است.'));
+                    }
                     else if(key==='storefront'){
                         panel.append(el('p',model.wooLabel(model.wooState(product))));
+                        const evidence=model.renderStepTrace?.(record.step_trace,['publication']);
+                        if (evidence) panel.append(evidence);
                         panel.append(button('بررسی وضعیت فروشگاه',event=>model.reconcile(event.currentTarget)));
                         // G10: a reconcile that returned a real mismatch
                         // gets its repair button here, calling the existing
@@ -1248,29 +1287,6 @@
                     if(hasAction&&!['storefront','product_messages','market_prices'].includes(key)){
                         const action=model.renderAction(product,key);
                         if (action) panel.append(action);
-                        if (key==='status') {
-                            // G3: while an autopilot hold stands, publication
-                            // cannot work — show the request as disabled with
-                            // the hold's reason instead of inviting a click
-                            // that will fail. The hold shown is the one the
-                            // «نیازمند تصمیم» notice already shows, so the
-                            // card cannot disagree with itself.
-                            const hold = model.autopilotHold ? model.autopilotHold(product) : null;
-                            if (record.publication_needed && hold) {
-                                panel.append(el('p',`انتشار متوقف است: ${hold.reason||'توقف پذیرش ثبت شده است.'}`,'notice notice-warning'));
-                                const disabledBtn=button('درخواست انتشار',()=>{},'md-button md-primary');
-                                disabledBtn.disabled=true;
-                                panel.append(disabledBtn);
-                            } else if (record.publication_needed) panel.append(button('درخواست انتشار',async event=>{
-                                const control=event.currentTarget;control.disabled=true;
-                                try {await model.requestPublication(product);} catch (error) {loading(false,error.message,'error');control.disabled=false;}
-                            },'md-button md-primary'));
-                            else {
-                                if (priceOffers.length) panel.append(button('بررسی قیمت عادی',()=>activate('market_prices')));
-                                if (record.latest_offer_id&&product.product_id) panel.append(recoveryAction(product,'بازبینی مشخصات برای انتشار'));
-                                else panel.append(button('یافتن پیام تأمین‌کننده',()=>navigate('sources',product),'md-button md-primary'));
-                            }
-                        }
                         if (key==='supplier_prices'&&record.sale_offer_blocker==='supplier_price'&&record.latest_offer_id&&product.product_id)
                             panel.append(recoveryAction(product,'بازبینی قیمت از پیام تأمین‌کننده'));
                         if (key==='supplier_prices'&&!product.supplierPrices.length&&!record.latest_offer_id)
@@ -1278,40 +1294,21 @@
                         if (preferred!=='deferred')
                             panel.append(button('کنارگذاشتن این کار',()=>dismissTask(model.dismissalTask(product,key)),'md-link md-muted'));
                     }
-                    // G3: a hold-routed product keeps its status tab (added to
-                    // the tab bar above), but the tab is not the preferred
-                    // action, so the action block above is skipped. Render the
-                    // disabled publish button + the hold's cause reason here,
-                    // so the owner sees why publication is not available.
-                    if (key==='status' && !hasAction && record.publication_needed) {
-                        const route = model.holdRoute ? model.holdRoute(product) : null;
-                        if (route) {
-                            panel.append(el('p',`انتشار متوقف است: ${route.reason||'توقف پذیرش ثبت شده است.'}`,'notice notice-warning'));
-                            const disabledBtn=button('درخواست انتشار',()=>{},'md-button md-primary');
-                            disabledBtn.disabled=true;
-                            panel.append(disabledBtn);
-                        }
-                    }
-                    // G4: a 'next' product's status tab is not the preferred
-                    // action either, so the action block above is skipped —
-                    // render the same publication check, or the tab the
-                    // first-view «بررسی انتشار» button opens is empty. A
-                    // nextDeadEnd product has no hold route (the G3 router
-                    // would have sent it to the hold's cause instead), so
-                    // the hold case here is defensive only.
-                    if (key==='status' && !hasAction && nextDeadEnd(product)) {
-                        const hold = model.autopilotHold ? model.autopilotHold(product) : null;
+                    if (key==='status') {
+                        const needsStatusAction=hasAction||nextDeadEnd(product);
+                        const hold=needsStatusAction&&(record.publication_needed||!hasAction)?autopilotHold
+                            :record.publication_needed?model.holdRoute?.(product):null;
                         if (hold) {
                             panel.append(el('p',`انتشار متوقف است: ${hold.reason||'توقف پذیرش ثبت شده است.'}`,'notice notice-warning'));
-                            const disabledBtn=button('درخواست انتشار',()=>{},'md-button md-primary');
-                            disabledBtn.disabled=true;
-                            panel.append(disabledBtn);
-                        } else if (record.publication_needed) {
+                            const control=button('درخواست انتشار',()=>{},'md-button md-primary');
+                            control.disabled=true;
+                            panel.append(control);
+                        } else if (needsStatusAction&&record.publication_needed) {
                             panel.append(button('درخواست انتشار',async event=>{
                                 const control=event.currentTarget;control.disabled=true;
                                 try {await model.requestPublication(product);} catch (error) {loading(false,error.message,'error');control.disabled=false;}
                             },'md-button md-primary'));
-                        } else {
+                        } else if (needsStatusAction) {
                             if (priceOffers.length) panel.append(button('بررسی قیمت عادی',()=>activate('market_prices')));
                             if (record.latest_offer_id&&product.product_id) panel.append(recoveryAction(product,'بازبینی مشخصات برای انتشار'));
                             else panel.append(button('یافتن پیام تأمین‌کننده',()=>navigate('sources',product),'md-button md-primary'));
@@ -1325,6 +1322,8 @@
                 const tab=button(title,()=>activate(key),'md-card-tab');
                 tab.title={
                     source_integrity:'متن، تاریخ و بازاستخراج پیام تأمین‌کننده',ai:'مشخصات خوانده‌شده و اصلاح آن‌ها',
+                    assessment:'مدرک قیمت تأمین‌کننده، قیمت عادی، توافق بازار و موجودی',
+                    admission:'نتیجهٔ پذیرش، داوری و سابقهٔ تصمیم‌ها',
                     references:'تطبیق کالا و قیمت واحد یا بسته',supplier_prices:'اعتبار قیمت تأمین‌کننده',
                     conflicts:'اختلاف داده‌های ذخیره‌شده',holds:'توقف‌های انتشار',status:'دلیل وضعیت انتشار',
                     market_prices:'قیمت پیشنهادی، منبع و زمان بررسی',
