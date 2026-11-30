@@ -434,6 +434,11 @@ $readCard=static fn()=>array_column(molavi_domain_status_api('GET',['view'=>'wor
 check($readCard()['step_trace']['autopilot']['current_offer_match']===true,'workbench admission binds to the exact accepted offer revision');
 $originalProducts=$GLOBALS['sheets']['Products'];
 $column=static fn($field)=>array_search($field,$originalProducts[0],true);
+$GLOBALS['sheets']['Products'][1][$column('Sale Price')]='0';
+$missingPrice=$readCard();
+$supplierStep=array_column($missingPrice['step_trace']['steps'],null,'key')['supplier_price'];
+check($missingPrice['supplier_price_state']==='missing'&&$supplierStep['status_label']==='ثبت نشده',
+    'the summary and its evidence agree when the accepted offer contains no price');
 $GLOBALS['sheets']['Products'][1][$column('Sale Price')]='200000';
 check($readCard()['step_trace']['autopilot']['current_offer_match']===false,'editing the accepted price supersedes the old admission');
 $GLOBALS['sheets']['Products'][1][$column('Latest Offer ID')]='offer-new';
