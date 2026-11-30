@@ -134,8 +134,11 @@ function molavi_domain_offer_recovery_apply(array $plan,string $actor): array {
         if($index===null||!molavi_domain_offer_recovery_same_cells($rows[$index],$target))
             molavi_domain_fail('offer_recovery_unconfirmed',503);
         $revision=molavi_domain_source_revision($rows[$index]);
-        return molavi_domain_tx('pipeline',static function(SQLite3 $db)use($plan,$id,$missing,$new,$actor,$revision):array {
-            molavi_domain_verify_price_in_transaction($db,$id,$revision,$actor,
+        $result=molavi_domain_tx('pipeline',static function(SQLite3 $db)use($plan,$id,$missing,$new,$actor,$revision):array {
+            $evidence=molavi_domain_row($db,'SELECT source_revision,verified_at FROM supplier_price_evidence WHERE offer_id=?',[$id]);
+            $alreadyCurrent=($evidence['source_revision']??'')===$revision
+                &&(molavi_domain_timestamp($evidence['verified_at']??null)??0)>=$plan['checked_at'];
+            if(!$alreadyCurrent)molavi_domain_verify_price_in_transaction($db,$id,$revision,$actor,
                 'Supplier price confirmed from the recovered accepted Telegram post.',
                 gmdate('c',$plan['checked_at']),$plan['digest'],'auto');
             $job=molavi_domain_queue_in_transaction($db,'publish',$new,['product_id'=>$id,'source_revision'=>$revision]);
@@ -145,6 +148,12 @@ function molavi_domain_offer_recovery_apply(array $plan,string $actor): array {
                 [molavi_domain_json($result),$id,$missing]);
             return $result;
         });
+        try{
+            molavi_domain_status_capture(molavi_domain_sheets(['Products','Offers'],true),'accepted_offer_recovery:'.$new);
+        }catch(Throwable $e){
+            error_log('[molavi-native] offer_recovery_status_capture_pending '.get_class($e));
+        }
+        return $result;
     });
 }
 

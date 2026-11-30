@@ -498,7 +498,7 @@ foreach([
 ] as $mismatch)cmp_check(molavi_domain_link_check_regular_deadline($changed,$accepted,$nowInt+30,
     array_replace($retailRead,$mismatch)),0,'changed-post renewal keeps the exact party, accepted offer and displayed amount');
 
-foreach(['domain-gateway','domain-source-offer-recovery'] as $file)
+foreach(['domain-gateway','domain-orders','domain-source-offer-recovery'] as $file)
     require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-'.$file.'.php';
 reset_state();
 molavi_domain_sheet_fields('Products',2,$GLOBALS['sync_tables']['Products'][0],
@@ -529,6 +529,8 @@ cmp_check(sheet_consumer('p1'),145000,'recovery keeps the explicit regular price
 cmp_true(molavi_domain_offer_recovery_regular_deadline(record_for('p1'),145000)>time(),'recovered regular evidence has a fresh post receipt');
 cmp_check(count(array_filter(molavi_domain_records($GLOBALS['sync_tables']['Offers']),static fn($r)=>$r['Offer ID']===$recovered['offer_id'])),
     1,'a missing append response does not duplicate the recovered offer');
+cmp_check(db_count('pipeline',"SELECT COUNT(*) n FROM product_status_snapshots WHERE reason LIKE 'accepted_offer_recovery:%'"),
+    1,'the owner dashboard captures the recovered source immediately');
 cmp_true(molavi_domain_offer_recovery_api($recoveryBody,'wp:7')['idempotent'],'completed recovery can be replayed');
 
 echo "PASS $count FAIL $fail\n";
