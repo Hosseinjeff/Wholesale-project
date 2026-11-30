@@ -10,6 +10,91 @@ const MOLAVI_MARKET_DAILY_LOOKUPS = 25;
 // re-search from the tab once the product's next turn arrives.
 const MOLAVI_MARKET_NO_MATCH_BACKOFF_SECONDS = 604800;
 
+/**
+ * Sanity of one market quote's regular price against the supplier (sale)
+ * price, pack basis — the "very low regular price" rule. Mirrors the
+ * implied-spread formula of molavi_domain_market_agreement_classify():
+ * regular_pack = regular_unit_price x pack_count (the product's pack
+ * count); sale_pack = the sheet Sale Price (pack basis);
+ * implied = (regular_pack - sale_pack) / regular_pack.
+ *
+ * Returns ['status'=>..., 'reason_code'=>..., 'implied_spread'=>float|null,
+ * 'regular_pack_price'=>int|null]:
+ *  - 'reject' / 'regular_at_or_below_cost': implied <= 0. A retail regular
+ *    price at or below the wholesale supply price cannot be a functioning
+ *    regular price. Never stored as a candidate, never pickable.
+ *  - 'thin' / 'spread_too_thin': 0 < implied < 0.12. The quote stays a
+ *    visible candidate but is excluded from every automatic pick and from
+ *    the suggested price. The owner may still pick it manually.
+ *  - 'ok': implied >= 0.12 — unaffected. The wide side (implied > 0.60)
+ *    is left as-is; market-agreement already disagrees there.
+ *  - 'unknown' / 'invalid_price': the quote carries no regular_unit_price,
+ *    or there is no usable sale price — nothing to judge, so the quote
+ *    passes through unchanged (today's behaviour). One deliberate
+ *    difference from classify(): it falls back to unit_price when
+ *    regular_unit_price is absent; this rule only judges an actual regular
+ *    price, so a quote without one is not rejected on its current price.
+ * The 0.12 floor is MOLAVI_MARKET_AGREEMENT_MIN_SPREAD (= min_margin)
+ * when the agreement file is loaded, else the same value literally.
+ */
+function molavi_domain_market_quote_sanity(array $quote, float $salePrice, int $pack): array {
+    $unit = (int)($quote['regular_unit_price'] ?? 0);
+    $pack = max(1, $pack);
+    if ($unit <= 0 || $salePrice <= 0) {
+        return ['status'=>'unknown', 'reason_code'=>'invalid_price', 'implied_spread'=>null, 'regular_pack_price'=>null];
+    }
+    $regularPack = $unit * $pack;
+    $implied = ($regularPack - $salePrice) / $regularPack;
+    if ($implied <= 0) {
+        return ['status'=>'reject', 'reason_code'=>'regular_at_or_below_cost', 'implied_spread'=>$implied, 'regular_pack_price'=>$regularPack];
+    }
+    $minSpread = defined('MOLAVI_MARKET_AGREEMENT_MIN_SPREAD') ? (float)MOLAVI_MARKET_AGREEMENT_MIN_SPREAD : 0.12;
+    if ($implied < $minSpread) {
+        return ['status'=>'thin', 'reason_code'=>'spread_too_thin', 'implied_spread'=>$implied, 'regular_pack_price'=>$regularPack];
+    }
+    return ['status'=>'ok', 'reason_code'=>null, 'implied_spread'=>$implied, 'regular_pack_price'=>$regularPack];
+}
+
+/** Sheet Sale Price (pack basis) for a market subject, or 0 when the
+ * product/offer row carries none. Mirrors the record G4 reads for the
+ * same subject: the product row first, else the offer row. */
+function molavi_domain_market_sale_price(?array $subject, array $tables): float {
+    if (!$subject) return 0.0;
+    $productId = (string)($subject['product_id'] ?? '');
+    if ($productId !== '') {
+        foreach (molavi_domain_records($tables['Products'] ?? []) as $record) {
+            if ((string)($record['Product ID'] ?? '') === $productId)
+                return (float)molavi_domain_positive_price($record['Sale Price'] ?? null);
+        }
+    }
+    $offerId = (string)($subject['offer_id'] ?? '');
+    if ($offerId !== '') {
+        foreach (molavi_domain_records($tables['Offers'] ?? []) as $record) {
+            if ((string)($record['Offer ID'] ?? '') === $offerId)
+                return (float)molavi_domain_positive_price($record['Sale Price'] ?? null);
+        }
+    }
+    return 0.0;
+}
+// --- auto99 Rule 6: market-search starvation fixes (2026-11-30) ---
+//
+// Probe 2026-11-30 ~17:43: 25/25 budget used every day Nov 21-30, but 64
+// queued rows (priority -1, seeded Nov 25) were NEVER searched — priority 0
+// re-checks always beat them in `ORDER BY priority DESC, next_at` — and 5
+// of the 17 quoted products already scored quotes_stale because the
+// re-check budget was spent on no_match retries first. Two mechanisms
+// break the starvation, both fail-safe (if no -1 row is due, the reserve
+// is simply unused and the runner falls through to normal ordering):
+//   (a) RESERVE: once 15 of the 25 daily searches are spent, the rest of
+//       the day is reserved for first-time searches (priority -1 rows that
+//       have never been checked). 10/day reserved clears the 64-row queue
+//       in ~7 days even while re-checks keep running.
+//   (b) PROMOTION: a -1 row whose next_at is >= 5 days overdue is treated
+//       as priority 0 for ordering, so an ancient queued row competes with
+//       re-checks instead of waiting behind them forever.
+const MOLAVI_AUTO99_MARKET_FIRST_SEARCH_RESERVE = 10;
+const MOLAVI_AUTO99_MARKET_FIRST_SEARCH_OVERDUE_SECONDS = 432000; // 5 days
+
 function molavi_domain_market_key(): string {
     return trim((string)(defined('MOLAVI_TAVILY_API_KEY') ? MOLAVI_TAVILY_API_KEY
         : (getenv('MOLAVI_TAVILY_API_KEY') ?: getenv('TAVILY_API_KEY'))));
@@ -69,17 +154,50 @@ function molavi_domain_market_keep_saved_source(SQLite3 $db,array $identity,int 
         [molavi_domain_hash($identity),molavi_domain_json($identity),$now,molavi_domain_market_previous_key($identity)]);
 }
 
-function molavi_domain_market_records(array $tables): array {
+/**
+ * auto99 Rule 6, fix 2 — is this product's regular price EXPIRED?
+ * A present price whose evidence deadline has passed (offer stamp + 14d,
+ * reference deadline, sync-ledger deadline, link-check renewal — all via
+ * molavi_domain_regular_price_evidence, the same judgement the cards use).
+ * Pure except for the evidence read; any failure to judge fails CLOSED
+ * (not expired) so an unjudgeable price never seeds a search on a guess.
+ * 'unverified' (no deadline ever proven) is NOT expired: it never had a
+ * current price to lose, so it is not a renewal case.
+ */
+function molavi_domain_auto99_market_expired_price(array $record, array $offer, int $now): bool {
+    $price = molavi_domain_positive_price($record['Consumer Price'] ?? null)
+        ?: molavi_domain_positive_price($record['Actual Price'] ?? null);
+    if ($price <= 0 || !function_exists('molavi_domain_regular_price_evidence')) return false;
+    try {
+        $evidence = molavi_domain_regular_price_evidence($record, $offer, null, $now);
+    } catch (Throwable $e) {
+        return false;
+    }
+    return ($evidence['state'] ?? '') === 'expired';
+}
+
+function molavi_domain_market_records(array $tables, ?int $now = null): array {
     $current=[];$eligible=[];
     $products=molavi_domain_records($tables['Products']??[]);$offers=molavi_domain_records($tables['Offers']??[]);
+    $offersById=array_column($offers,null,'Offer ID');
     $saved=molavi_domain_market_source_rows();
     $tracked=molavi_domain_market_catalog_sources($products,$offers,$saved);
     foreach ($products as $row) {
         $offer=trim((string)($row['Latest Offer ID']??''));
         if ($offer==='') continue;
         $current[$offer]=true;
-        if (empty($tracked[$row['Product ID']??'']['price']) && molavi_domain_market_missing_price($row)
-            &&($identity=molavi_domain_market_identity($row))) $eligible[$offer]=$identity;
+        if (empty($tracked[$row['Product ID']??'']['price'])
+            &&($identity=molavi_domain_market_identity($row))) {
+            // Missing regular price seeds a search (original rule). With
+            // $now given, an EXPIRED regular price seeds one too (Rule 6
+            // fix 2): the price exists but its deadline has passed, so the
+            // product needs a renewal search exactly like a missing one.
+            // A current price never seeds; an assortment never seeds.
+            if (molavi_domain_market_missing_price($row)
+                || ($now !== null && molavi_domain_auto99_market_expired_price($row, $offersById[$offer] ?? [], $now))) {
+                $eligible[$offer]=$identity;
+            }
+        }
     }
     $reviewable=array_fill_keys(array_column(molavi_domain_ai_review_cases($tables,null,false,PHP_INT_MAX),'offer_id'),true);
     foreach ($offers as $row) {
@@ -256,8 +374,30 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
     $row=molavi_domain_tx('reference',static function(SQLite3 $db)use($now,$day): ?array {
         $used=(int)(molavi_domain_row($db,'SELECT used FROM market_price_budget WHERE day=?',[$day])['used']??0);
         if (molavi_domain_row($db,"SELECT 1 FROM market_price_lookups WHERE state='searching' AND attempted_at>? LIMIT 1",[$now-60])) return null;
-        $row=molavi_domain_row($db,'SELECT * FROM market_price_lookups WHERE active=1 AND next_at<=? AND (?=1 OR selected_url IS NOT NULL)
-            ORDER BY priority DESC,next_at,lookup_key LIMIT 1',[$now,$used<MOLAVI_MARKET_DAILY_LOOKUPS]);
+        $budgetOpen=$used<MOLAVI_MARKET_DAILY_LOOKUPS;
+        $row=null;
+        // Rule 6 fix 1(a) — first-search reserve: once the day has spent
+        // all but the reserved tail of its budget, the rest of the day
+        // belongs to first-time searches (priority -1 rows never checked).
+        // An owner-forced row (priority >= 1, e.g. the tab's "check sooner"
+        // button) still wins over the reserve. If no -1 row is due, the
+        // reserve is unused and the normal pick below runs instead.
+        if ($used>=MOLAVI_MARKET_DAILY_LOOKUPS-MOLAVI_AUTO99_MARKET_FIRST_SEARCH_RESERVE) {
+            $forced=molavi_domain_row($db,"SELECT 1 FROM market_price_lookups WHERE active=1 AND next_at<=? AND priority>=1 LIMIT 1",[$now]);
+            if (!$forced) $row=molavi_domain_row($db,"SELECT * FROM market_price_lookups WHERE active=1 AND next_at<=?
+                AND priority=-1 AND checked_at IS NULL AND (?=1 OR selected_url IS NOT NULL)
+                ORDER BY next_at,lookup_key LIMIT 1",[$now,$budgetOpen]);
+        }
+        if (!$row) $row=molavi_domain_row($db,'SELECT * FROM market_price_lookups WHERE active=1 AND next_at<=? AND (?=1 OR selected_url IS NOT NULL)
+            ORDER BY CASE WHEN priority=-1 AND next_at<=? THEN 0 ELSE priority END DESC,
+            CASE state WHEN \'ready\' THEN 0 WHEN \'queued\' THEN 1 WHEN \'no_match\' THEN 2 ELSE 3 END,
+            next_at,lookup_key LIMIT 1',[$now,$budgetOpen,$now-MOLAVI_AUTO99_MARKET_FIRST_SEARCH_OVERDUE_SECONDS]);
+        // The CASE above is Rule 6 fix 1(b) — promotion: a -1 row overdue
+        // by >= 5 days orders as priority 0. The state rank is Rule 6
+        // fix 4: fresh-quote refreshes (ready re-checks) run BEFORE
+        // no_match retries at the same priority, so quotes do not go
+        // stale while the budget is spent re-searching products that
+        // found nothing last time.
         if (!$row) return null;
         if (!$row['selected_url']) molavi_domain_sql($db,'INSERT INTO market_price_budget VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=used+1',[$day]);
         molavi_domain_sql($db,"UPDATE market_price_lookups SET state='searching',attempted_at=?,next_at=?,priority=0 WHERE lookup_key=?",
@@ -289,6 +429,104 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
         [$update['state'],$update['next'],$update['checked'],$update['quotes'],$pinned,$row['lookup_key'],$now]));
 }
 
+/**
+ * auto99 Rule 6, fix 3 — resolve one orphaned lookup by name, G-R4-1 style.
+ *
+ * Pure function. $orphanIdentity is the stored identity of a ready lookup
+ * whose key matches no current product; $currentIdentities maps each
+ * current product's lookup key to its identity. A lookup resolves when
+ * exactly ONE current product shares its identity terms AND sizes — i.e.
+ * the same item in the same form, whose key drifted (pack-count correction,
+ * assortment-flag flip, or a re-extract that re-keyed the product). The
+ * pack narrows a multi-way tie: if several products share the terms+sizes
+ * but exactly one shares the orphan's pack, that one wins. Anything else
+ * — no match, or a tie the pack cannot break — returns null and the
+ * lookup stays orphaned (fail-closed, exactly like G-R4-1's ambiguous
+ * names). No price is read, set or adopted here: re-keying only makes
+ * existing quotes visible on the right card again.
+ */
+function molavi_domain_auto99_market_resolve_orphan(array $orphanIdentity, array $currentIdentities): ?string {
+    $terms = array_values($orphanIdentity['terms'] ?? []);
+    sort($terms);
+    $sizes = $orphanIdentity['sizes'] ?? [];
+    $candidates = [];
+    foreach ($currentIdentities as $key => $identity) {
+        if (!is_array($identity)) continue;
+        $candidateTerms = array_values($identity['terms'] ?? []);
+        sort($candidateTerms);
+        if ($candidateTerms !== $terms) continue;
+        if (($identity['sizes'] ?? []) != $sizes) continue;
+        $candidates[(string)$key] = $identity;
+    }
+    if (count($candidates) === 1) return (string)array_key_first($candidates);
+    if (count($candidates) > 1 && isset($orphanIdentity['pack_count'])) {
+        $pack = (int)$orphanIdentity['pack_count'];
+        $narrowed = array_filter($candidates, static fn(array $identity): bool => (int)($identity['pack_count'] ?? 0) === $pack);
+        if (count($narrowed) === 1) return (string)array_key_first($narrowed);
+    }
+    return null;
+}
+
+/**
+ * auto99 Rule 6, fix 3 — re-key orphaned ready lookups to current products.
+ *
+ * Scans the reference store for `ready` lookups holding quotes whose key
+ * matches no current product identity (nor its pack-less previous key),
+ * and re-keys each one the pure resolver above matches uniquely. A target
+ * key that already has a row is a conflict: the orphan is left alone
+ * (never merged over an existing row). Returns
+ * ['scanned'=>int, 'resolved'=>[old_key=>new_key], 'orphaned'=>int,
+ * 'conflicts'=>int]. Read-only except for the re-key UPDATEs themselves.
+ * Not wired into any tick here — the coordinator wires this into the
+ * auto99 tick at merge time.
+ */
+function molavi_domain_auto99_market_resolve_orphans(array $tables, int $now): array {
+    $result = ['scanned' => 0, 'resolved' => [], 'orphaned' => 0, 'conflicts' => 0];
+    $current = [];
+    foreach (molavi_domain_records($tables['Products'] ?? []) as $row) {
+        if (trim((string)($row['Latest Offer ID'] ?? '')) === '') continue;
+        $identity = molavi_domain_market_identity($row);
+        if (!$identity || !empty($identity['assortment'])) continue;
+        $current[molavi_domain_hash($identity)] = $identity;
+    }
+    if (!$current) return $result;
+    $known = [];
+    foreach (array_keys($current) as $key) {
+        $known[$key] = true;
+        $known[molavi_domain_market_previous_key($current[$key])] = true;
+    }
+    $rows = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_rows($db,
+        "SELECT lookup_key,identity_json,state,candidates_json FROM market_price_lookups WHERE state='ready'"));
+    foreach ($rows as $row) {
+        $key = (string)($row['lookup_key'] ?? '');
+        if ($key === '' || isset($known[$key])) continue;
+        try {
+            $quotes = molavi_domain_decode($row['candidates_json'] ?? '[]', []);
+            $identity = molavi_domain_decode($row['identity_json'] ?? '', null);
+        } catch (Throwable $e) {
+            continue;
+        }
+        if (!is_array($quotes) || $quotes === [] || !is_array($identity)) continue;
+        $result['scanned']++;
+        $target = molavi_domain_auto99_market_resolve_orphan($identity, $current);
+        if ($target === null) {
+            $result['orphaned']++;
+            continue;
+        }
+        $moved = molavi_domain_tx('reference', static function (SQLite3 $db) use ($key, $target, $current): bool {
+            if (molavi_domain_row($db, 'SELECT 1 AS found FROM market_price_lookups WHERE lookup_key=?', [$target])) return false;
+            // Store the CURRENT identity: the next re-check must search
+            // for the item as it is now, not as it was when drifted.
+            $changed = molavi_domain_sql($db, 'UPDATE market_price_lookups SET lookup_key=?,identity_json=? WHERE lookup_key=?',
+                [$target, molavi_domain_json($current[$target]), $key]);
+            return ($changed['changes'] ?? 0) === 1;
+        });
+        if ($moved) $result['resolved'][$key] = $target;
+        else $result['conflicts']++;
+    }
+    return $result;
+}
+
 function molavi_domain_market_tick(int $now): void {
     molavi_domain_market_flush_events();
     if (molavi_domain_market_refresh_source($now)) {
@@ -296,10 +534,18 @@ function molavi_domain_market_tick(int $now): void {
         return;
     }
     if ((int)get_option('molavi_market_seed_at',0)<=$now) {
-        molavi_domain_market_seed(molavi_domain_market_records(molavi_domain_sheets(['Products','Offers'],true)),$now);
+        molavi_domain_market_seed(molavi_domain_market_records(molavi_domain_sheets(['Products','Offers'],true),$now),$now);
         update_option('molavi_market_seed_at',$now+MOLAVI_REFERENCE_REFRESH_SECONDS,false);
     }
     molavi_domain_market_run($now);
+    // Gemini-grounded search fills the remainder Basalam/Tavily missed:
+    // no-quote identities only, at most once per Pacific day, own budget.
+    // It never changes molavi_domain_market_run or the 25/day Basalam budget.
+    molavi_domain_market_gemini_run($now);
+    // Keyless supplements fan out across Torob, Digikala, Tavily keyless
+    // and Emalls for whatever is still no-quote: same store, same checks,
+    // own pacing (Torob 1 request per 45s — a full pass spans ticks).
+    if (function_exists('molavi_domain_market_supplement_run')) molavi_domain_market_supplement_run($now);
 }
 
 function molavi_domain_market_price_api(string $method,array $input,string $actor): array {
@@ -309,9 +555,13 @@ function molavi_domain_market_price_api(string $method,array $input,string $acto
     $cache='molavi_market_subject_v2_'.hash('sha256',$offer);
     $cached=$method==='GET'?get_transient($cache):false;
     if (!is_array($cached)) {
-        $subject=molavi_domain_market_subject($offer,molavi_domain_sheets(['Products','Offers'],$method==='POST'));
-        set_transient($cache,['subject'=>$subject],90);
-    } else $subject=$cached['subject'];
+        $tables=molavi_domain_sheets(['Products','Offers'],$method==='POST');
+        $subject=molavi_domain_market_subject($offer,$tables);
+        // The sale price travels with the cached subject so polling reads
+        // still avoid sheet reads (see the polling-reuse check below).
+        $salePrice=molavi_domain_market_sale_price($subject,$tables);
+        set_transient($cache,['subject'=>$subject,'sale_price'=>$salePrice],90);
+    } else { $subject=$cached['subject']; $salePrice=(float)($cached['sale_price']??0); }
     if (!$subject) return ['ok'=>true,'state'=>'not_needed'];
     $identity=$subject['identity'];
     if ($identity['assortment']) return ['ok'=>true,'state'=>'ambiguous_identity'];
@@ -390,18 +640,508 @@ function molavi_domain_market_price_api(string $method,array $input,string $acto
     $quotes=molavi_domain_decode($row['candidates_json']??null);
     if ($selectedQuote) $quotes=array_values([$selectedQuote['url']=>$selectedQuote]+array_column($quotes,null,'url'));
     $pinned=$tracking['url']??null;
+    // Sanity (very low regular price): reject-tier quotes stay listed,
+    // flagged with the implied spread — an explicit owner (manual) pick
+    // always wins over the reject block (owner-override rule, Basalam
+    // owner-force 2026-11-27), so the owner can force-pick a below-cost
+    // quote with the flag visible. Nothing is dropped from the list any
+    // more, so sanity_dropped stays 0 here; the G4 pick set still drops
+    // reject-tier quotes (see molavi_domain_autopilot_rule_market), and
+    // the suggestion below still never recommends one. Thin quotes stay
+    // listed, flagged, but never become the suggested price.
+    $pack=max(1,(int)($identity['pack_count']??1));
+    $sanityDropped=0;
+    $listed=[];
+    foreach ($quotes as $quote) {
+        $sanity=$salePrice>0?molavi_domain_market_quote_sanity($quote,$salePrice,$pack)
+            :['status'=>'unknown','reason_code'=>null,'implied_spread'=>null];
+        if ($sanity['status']==='thin') {
+            $quote['sanity_flag']='spread_too_thin';
+            $quote['implied_spread']=$sanity['implied_spread'];
+        } elseif ($sanity['status']==='reject') {
+            $quote['sanity_flag']='regular_at_or_below_cost';
+            $quote['implied_spread']=$sanity['implied_spread'];
+        }
+        $listed[]=$quote;
+    }
+    $quotes=$listed;
     usort($quotes,static fn($a,$b)=>($a['regular_unit_price']??$a['unit_price'])<=>($b['regular_unit_price']??$b['unit_price'])
         ?:strcmp($a['url'],$b['url']));
-    $regular=array_values(array_filter($quotes,static fn($quote)=>isset($quote['regular_unit_price'])));
+    // Suggestion set: thin and reject-flagged quotes are excluded. The
+    // pinned (owner-selected) source still overrides the suggestion, unless
+    // it is reject-tier — a regular price at or below cost is never
+    // suggested, even when selected.
+    $suggestable=array_values(array_filter($quotes,static fn($quote)=>!isset($quote['sanity_flag'])));
+    $regular=array_values(array_filter($suggestable,static fn($quote)=>isset($quote['regular_unit_price'])));
     $exact=array_values(array_filter($regular,static fn($quote)=>$quote['pack_count']===($identity['pack_count']??1)));
-    $ranked=$exact?:($regular?:$quotes);
+    $ranked=$exact?:($regular?:$suggestable);
     $recommended=$ranked[intdiv(count($ranked),2)]??null;
-    foreach ($quotes as $quote) if ($quote['url']===$pinned) $recommended=$quote;
+    foreach ($quotes as $quote) if ($quote['url']===$pinned&&($quote['sanity_flag']??null)!=='regular_at_or_below_cost') $recommended=$quote;
+    if (!$recommended&&$quotes) {
+        // No trustworthy suggestion, but the choice form only renders when
+        // a suggested price exists — fall back to the median listed
+        // candidate (flagged when thin, or reject-tier when no trustworthy
+        // quote exists at all) so the owner can still pick manually from
+        // the tab instead of losing the choice form entirely. The flag
+        // stays on the quote; this fallback is a render enabler, not a
+        // recommendation — the trustworthy suggestion above still never
+        // picks a reject-tier quote.
+        $recommended=$quotes[intdiv(count($quotes),2)]??null;
+    }
+    // The latest price change of the selected source, for the one line
+    // under it in the قیمت عادی tab («قیمت این فروشنده از X به Y تومان
+    // تغییر کرد»). Read-only: market changes never write to the sheet.
+    // A needs_review source still reaches this return — the quote picker
+    // and the owner-entry form stay visible while its match is reviewed.
+    $priceChange=null;
+    if(($subject['product_id']??'')!=='') {
+        $priceChange=molavi_domain_read('reference',static function(SQLite3 $db)use($subject): ?array {
+            $row=molavi_domain_row($db,"SELECT old_price,regular_price,occurred_at FROM market_source_events
+                WHERE product_id=? AND kind='changed' ORDER BY occurred_at DESC,rowid DESC LIMIT 1",
+                [$subject['product_id']]);
+            return $row?['old_price'=>(int)($row['old_price']??0),'regular_price'=>(int)($row['regular_price']??0),
+                'occurred_at'=>(int)($row['occurred_at']??0)]:null;
+        });
+    }
     return ['ok'=>true,'state'=>$row['state']??'idle','lookup_key'=>$key,'checked_at'=>$row['checked_at']??null,'next_at'=>$row['next_at']??null,
         'search_configured'=>true,'prioritized'=>!empty($row['priority']),
         'stale'=>isset($row['checked_at'])&&$now-(int)$row['checked_at']>=MOLAVI_REFERENCE_REFRESH_SECONDS,
-        'suggested_price'=>$recommended,'candidates'=>$quotes,'selected_url'=>$pinned,
+        'suggested_price'=>$recommended,'candidates'=>$quotes,'selected_url'=>$pinned,'sanity_dropped'=>$sanityDropped,
         'product'=>molavi_domain_market_photo_meta($subject,$sources['photo']??null),
-        'tracking'=>$tracking?array_intersect_key($tracking,array_flip(['regular_price','next_at','checked_at','verified_at','failure'])):null]
+        'tracking'=>$tracking?array_intersect_key($tracking,array_flip(['regular_price','next_at','checked_at','verified_at','failure'])):null,
+        'price_change'=>$priceChange]
         +($event?['publish_job'=>'publish:market-source:'.$event]:[]);
+}
+
+// ------------------------------------------------------- auto99 Rule 5: market quote auto-pick
+//
+// Owner directive (2026-11-30): automate 99.99% — a market quote awaiting
+// an owner pick is auto-picked when exactly ONE quote is identity-matched
+// (same item, same form: name + brand + variant + pack + volume/weight
+// agree — the vitamin C serum / face cream correction: different titles
+// mean different products that should never have been grouped) AND its
+// price is within the 5% agreement band vs the other quotes, or it is the
+// only quote. The picked quote becomes the market source
+// (market_product_sources, via molavi_domain_market_choose_source — the
+// same writer an owner pick and the G4 live pick use) + the kept market
+// match (reference_product_matches, source 'market', basis
+// 'auto_discovery', via molavi_domain_reference_match_record).
+//
+// Hold-clearing (G4 decision 2026-11-28, "my pick settles it, clear the
+// hold"): the G4 rule rebuilds gate='market' holds from scratch each tick
+// and skips the disagree holds while the pick stands, judged by
+// molavi_domain_auto_verify_market_first_leg — a picked source row for
+// the current identity, an active kept market match whose signature
+// matches the current identity and whose URL is the picked listing, and
+// a source re-verified within 24h. This rule writes exactly those two
+// rows, so the hold clears on the next G4 tick; unpinning, a mismatched
+// kept row, or a stale source brings it back (fail-closed). No tick
+// wiring is touched here: the coordinator wires
+// molavi_domain_auto99_rule5_tick() into the auto99 tick at merge time.
+//
+// What this does NOT do: it never invents a price (the picked quote
+// comes from a Basalam listing only), never sets a sheet price, and never
+// touches the G4 live pick itself — G4 keeps picking agreeing quotes on
+// its own path; Rule 5 covers the cases G4 holds on because its spread
+// is polluted by non-identity-matched titles.
+//
+// NOTE on molavi_domain_market_quote_sanity(): the G4 rule calls it
+// behind a function_exists guard, but it is NOT defined in this base —
+// defining it here would silently change G4's live behaviour. Rule 5
+// therefore carries its own identical-threshold sanity
+// (molavi_domain_auto99_rule5_quote_sanity): regular at/below sale is
+// rejected, implied spread under 12% is thin and excluded from
+// auto-picks, exactly as the standing rules require.
+
+const MOLAVI_AUTO99_RULE5_MIN_SPREAD = 0.12;
+// Agreement band and quote-freshness window, kept equal to the shared
+// values (MOLAVI_AUTO99_RULE5_QUOTE_BAND, MOLAVI_AUTO99_RULE5_STALE_SECONDS)
+// but defined here so the rule does not depend on another file's load order.
+const MOLAVI_AUTO99_RULE5_QUOTE_BAND = 0.05;
+const MOLAVI_AUTO99_RULE5_STALE_SECONDS = 86400;
+
+/** Persian reason labels for the card line / digest. */
+function molavi_domain_auto99_rule5_reason_label(string $code): string {
+    return [
+        'agreement'=>'نقل‌قول بازار به‌صورت خودکار انتخاب شد: تنها نقل‌قول هم‌هویت در بازهٔ توافق بود',
+        'single_quote'=>'نقل‌قول بازار به‌صورت خودکار انتخاب شد: تنها نقل‌قول هم‌هویت بود',
+        'no_quotes'=>'هیچ نقل‌قول قابل‌استفاده‌ای نیست',
+        'no_identity'=>'هویت بازار کالا مشخص نیست',
+        'stale_quote'=>'نقل‌قول‌ها قدیمی‌اند؛ بازخوانی بازار در انتظار است',
+        'no_identity_match'=>'هیچ نقل‌قولی با همان کالا و همان شکل تطبیق داده نشد',
+        'regular_le_sale'=>'قیمت عادی نقل‌قول در حد قیمت تأمین‌کننده یا پایین‌تر است',
+        'thin_spread'=>'اختلاف ضمنی نقل‌قول کمتر از ۱۲٪ است؛ تخفیف‌پذیر نیست',
+        'owner_override'=>'مالک پیش‌تر این نقل‌قول را رد کرده است',
+        'multiple_disagree'=>'چند نقل‌قول هم‌هویت با هم اختلاف دارند',
+        'unique_outside_band'=>'تنها نقل‌قول هم‌هویت بیرون از بازهٔ توافق با بقیهٔ نقل‌قول‌هاست',
+        'match_blocked'=>'تطابق بازار نگه‌داشته‌شده در انتظار بررسی مالک است',
+        'lookup_not_ready'=>'جست‌وجوی بازار هنوز آماده نیست',
+        'already_picked'=>'نقل‌قول بازار پیش‌تر انتخاب شده است',
+        'cap'=>'سقف روزانهٔ انتخاب خودکار پر شده است',
+    ][$code] ?? $code;
+}
+
+/**
+ * Shared auto99 override gate (contract). Owner rejections live in
+ * table auto99_overrides (pipeline DB): (product_id, rule,
+ * rejected_value, actor, decided_at). A rule refuses to adopt a value
+ * the owner rejected for that product+rule; a DIFFERENT value may still
+ * be adopted. Guarded by function_exists in the design so the merge can
+ * consolidate the copies the five slices each ship.
+ */
+if (!function_exists('molavi_domain_auto99_ensure_overrides_table')) {
+    function molavi_domain_auto99_ensure_overrides_table(SQLite3 $db): void {
+        molavi_domain_sql($db, 'CREATE TABLE IF NOT EXISTS auto99_overrides (
+            product_id TEXT NOT NULL, rule TEXT NOT NULL, rejected_value TEXT NOT NULL,
+            actor TEXT NOT NULL DEFAULT \'\', decided_at INTEGER NOT NULL,
+            PRIMARY KEY(product_id, rule, rejected_value))');
+    }
+}
+if (!function_exists('molavi_domain_auto99_overridden')) {
+    function molavi_domain_auto99_overridden(SQLite3 $db, string $productId, string $rule, string $value): bool {
+        $exists = (int)$db->querySingle("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='auto99_overrides'");
+        if ($exists === 0) return false;
+        $row = molavi_domain_row($db, 'SELECT 1 AS found FROM auto99_overrides WHERE product_id=? AND rule=? AND rejected_value=?',
+            [$productId, $rule, $value]);
+        return $row !== null;
+    }
+}
+if (!function_exists('molavi_domain_auto99_record_override')) {
+    function molavi_domain_auto99_record_override(SQLite3 $db, string $productId, string $rule, string $value, string $actor, int $now): void {
+        molavi_domain_auto99_ensure_overrides_table($db);
+        molavi_domain_sql($db, 'INSERT OR REPLACE INTO auto99_overrides (product_id, rule, rejected_value, actor, decided_at) VALUES(?,?,?,?,?)',
+            [$productId, $rule, $value, $actor, $now]);
+    }
+}
+
+/** Rejected URLs for one product+rule (missing table = none rejected). */
+function molavi_domain_auto99_rule5_overridden_urls(string $productId): array {
+    if ($productId === '') return [];
+    return molavi_domain_read('pipeline', static function (SQLite3 $db) use ($productId): array {
+        $exists = (int)$db->querySingle("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='auto99_overrides'");
+        if ($exists === 0) return [];
+        return array_column(molavi_domain_rows($db,
+            "SELECT rejected_value FROM auto99_overrides WHERE product_id=? AND rule='market_pick'", [$productId]), 'rejected_value');
+    });
+}
+
+/**
+ * Identity-match for one stored quote: the same checks
+ * molavi_domain_market_from_page() applies to a listing page — every
+ * identity term (name + brand + variant) must appear in the quote title
+ * (+ merchant), every identity size must agree on the quote title, and
+ * the pack must agree. A quote with no title cannot be verified, so it
+ * never matches (fail-closed).
+ */
+function molavi_domain_auto99_rule5_quote_matches_identity(array $quote, array $identity): bool {
+    $title = trim((string)($quote['title'] ?? ''));
+    if ($title === '') return false;
+    $terms = molavi_domain_market_terms($title.' '.(string)($quote['merchant'] ?? ''));
+    foreach ($identity['terms'] ?? [] as $term) {
+        if (!in_array($term, $terms, true)) return false;
+    }
+    foreach ($identity['sizes'] ?? [] as $kind => $size) {
+        if (molavi_domain_measure_key('', $title, (string)$kind) !== molavi_domain_measure_key((string)$size, '', (string)$kind)) return false;
+    }
+    $pack = max(1, (int)($identity['pack_count'] ?? 1));
+    $quotePack = max(1, (int)($quote['pack_count'] ?? 1));
+    if ($pack > 1 && $quotePack !== $pack) return false;
+    if ($quotePack === 1 && preg_match('~(*UCP)\b(?:کارتن|باکس|عمده|جعبه)\b~u', $title)) return false;
+    return true;
+}
+
+/**
+ * Quote sanity (Rule 5 scope; see the note above about
+ * molavi_domain_market_quote_sanity). Returns 'ok', 'reject' (regular
+ * pack price at/below the sale price — Basalam is a RETAILER, its prices
+ * are REGULAR prices, so regular <= sale cannot be a functioning regular
+ * price) or 'thin' (implied spread under the 12% floor — flagged and
+ * excluded from auto-picks). $salePrice is the supplier Sale Price on
+ * the pack basis, the same convention as
+ * molavi_domain_market_agreement_classify(). Without a sale price there
+ * is no cost context, so the quote stands.
+ */
+function molavi_domain_auto99_rule5_quote_sanity(array $quote, float $salePrice, int $pack): string {
+    $unit = (int)($quote['regular_unit_price'] ?? $quote['unit_price'] ?? 0);
+    if ($unit <= 0) return 'reject';
+    $pack = max(1, $pack);
+    $packPrice = $unit * $pack;
+    if ($salePrice > 0 && $packPrice <= $salePrice) return 'reject';
+    if ($salePrice > 0) {
+        $spread = ($packPrice - $salePrice) / $packPrice;
+        if ($spread < MOLAVI_AUTO99_RULE5_MIN_SPREAD) return 'thin';
+    }
+    return 'ok';
+}
+
+/**
+ * Pure auto-pick decision. $quotes are raw candidate quotes (as stored
+ * in market_price_lookups.candidates_json); $identity is the product's
+ * market identity; $salePrice is the supplier Sale Price on the pack
+ * basis; $pack is the product's pack count (>=1); $lookupCheckedAt is
+ * the lookup's checked_at (quotes older than 24h are not evidence);
+ * $overriddenUrls are URLs the owner rejected for this product+rule.
+ * Never touches the database. Returns outcome ('pick'|'surface') /
+ * reason_code / quote / matched_count / quote_count / spread (the
+ * agreement spread over the pickable set, or null).
+ */
+function molavi_domain_auto99_rule5_classify(array $quotes, array $identity, float $salePrice, int $pack, int $now, int $lookupCheckedAt, array $overriddenUrls = []): array {
+    $pack = max(1, $pack);
+    $priced = [];
+    foreach ($quotes as $quote) {
+        if (!is_array($quote)) continue;
+        $unit = (int)($quote['regular_unit_price'] ?? $quote['unit_price'] ?? 0);
+        if ($unit <= 0) continue;
+        $priced[] = $quote;
+    }
+    $count = count($priced);
+    if ($count === 0) {
+        return ['outcome'=>'surface', 'reason_code'=>'no_quotes', 'quote'=>null,
+            'matched_count'=>0, 'quote_count'=>0, 'spread'=>null];
+    }
+    if (!$identity || !empty($identity['assortment'])) {
+        return ['outcome'=>'surface', 'reason_code'=>'no_identity', 'quote'=>null,
+            'matched_count'=>0, 'quote_count'=>$count, 'spread'=>null];
+    }
+    if ($lookupCheckedAt <= 0 || $now - $lookupCheckedAt >= MOLAVI_AUTO99_RULE5_STALE_SECONDS) {
+        return ['outcome'=>'surface', 'reason_code'=>'stale_quote', 'quote'=>null,
+            'matched_count'=>0, 'quote_count'=>$count, 'spread'=>null];
+    }
+    $matched = array_values(array_filter($priced, static fn($quote) => molavi_domain_auto99_rule5_quote_matches_identity($quote, $identity)));
+    if (!$matched) {
+        return ['outcome'=>'surface', 'reason_code'=>'no_identity_match', 'quote'=>null,
+            'matched_count'=>0, 'quote_count'=>$count, 'spread'=>null];
+    }
+    $sane = [];
+    $rejected = 0;
+    $thin = 0;
+    foreach ($matched as $quote) {
+        $sanity = molavi_domain_auto99_rule5_quote_sanity($quote, $salePrice, $pack);
+        if ($sanity === 'reject') { $rejected++; continue; }
+        if ($sanity === 'thin') { $thin++; continue; }
+        $sane[] = $quote;
+    }
+    if (!$sane) {
+        $code = $rejected > 0 ? 'regular_le_sale' : 'thin_spread';
+        return ['outcome'=>'surface', 'reason_code'=>$code, 'quote'=>null,
+            'matched_count'=>count($matched), 'quote_count'=>$count, 'spread'=>null];
+    }
+    $sane = array_values(array_filter($sane, static fn($quote) => !in_array((string)($quote['url'] ?? ''), $overriddenUrls, true)));
+    if (!$sane) {
+        return ['outcome'=>'surface', 'reason_code'=>'owner_override', 'quote'=>null,
+            'matched_count'=>count($matched), 'quote_count'=>$count, 'spread'=>null];
+    }
+    $units = static function (array $quotes): array {
+        $values = array_map(static fn($quote) => (int)($quote['regular_unit_price'] ?? $quote['unit_price']), $quotes);
+        sort($values);
+        return $values;
+    };
+    $byUnit = static function (array $quotes): array {
+        usort($quotes, static fn($a, $b) => ((int)($a['regular_unit_price'] ?? $a['unit_price'] ?? 0))
+            <=> ((int)($b['regular_unit_price'] ?? $b['unit_price'] ?? 0)));
+        return $quotes;
+    };
+    if (count($sane) >= 2) {
+        $saneUnits = $units($sane);
+        $median = $saneUnits[intdiv(count($saneUnits), 2)];
+        $spread = $median > 0 ? (max($saneUnits) - min($saneUnits)) / $median : 1.0;
+        if ($spread > MOLAVI_AUTO99_RULE5_QUOTE_BAND) {
+            return ['outcome'=>'surface', 'reason_code'=>'multiple_disagree', 'quote'=>null,
+                'matched_count'=>count($sane), 'quote_count'=>$count, 'spread'=>$spread];
+        }
+        $ranked = $byUnit($sane);
+        return ['outcome'=>'pick', 'reason_code'=>'agreement', 'quote'=>$ranked[intdiv(count($ranked), 2)],
+            'matched_count'=>count($sane), 'quote_count'=>$count, 'spread'=>$spread];
+    }
+    // Exactly one identity-matched, sane, non-overridden quote.
+    $pick = $sane[0];
+    if ($count === 1) {
+        return ['outcome'=>'pick', 'reason_code'=>'single_quote', 'quote'=>$pick,
+            'matched_count'=>1, 'quote_count'=>1, 'spread'=>0.0];
+    }
+    $allUnits = $units($priced);
+    $median = $allUnits[intdiv(count($allUnits), 2)];
+    $unit = (int)($pick['regular_unit_price'] ?? $pick['unit_price']);
+    $diff = $median > 0 ? abs($unit - $median) / $median : 1.0;
+    if ($diff > MOLAVI_AUTO99_RULE5_QUOTE_BAND) {
+        return ['outcome'=>'surface', 'reason_code'=>'unique_outside_band', 'quote'=>null,
+            'matched_count'=>1, 'quote_count'=>$count, 'spread'=>$diff];
+    }
+    return ['outcome'=>'pick', 'reason_code'=>'single_quote', 'quote'=>$pick,
+        'matched_count'=>1, 'quote_count'=>$count, 'spread'=>$diff];
+}
+
+/** Kept-match reference_id for a market quote: the Basalam listing id when present, else a stable hash of the URL. */
+function molavi_domain_auto99_rule5_match_reference_id(array $quote): string {
+    $listing = $quote['listing_id'] ?? null;
+    if (is_int($listing) && $listing > 0) return 'basalam-'.$listing;
+    if (is_string($listing) && $listing !== '') return 'basalam-'.$listing;
+    $url = (string)($quote['url'] ?? '');
+    if ($url !== '') return 'market-'.substr(hash('sha256', $url), 0, 16);
+    return '';
+}
+
+/**
+ * Apply a picked quote exactly as an owner pick does: the market source
+ * row (molavi_domain_market_choose_source) + the kept market match
+ * (molavi_domain_reference_match_record, basis 'auto_discovery').
+ * Fail-closed on a kept match the system must not replace: a retired or
+ * needs_review market match blocks the pick (match_blocked) instead of
+ * leaving a source row with no valid kept match behind it. Returns
+ * ['event'=>?string, 'match'=>?array].
+ */
+function molavi_domain_auto99_rule5_apply(array $subject, array $quote, int $now, int $checked): array {
+    $identity = $subject['identity'];
+    $productId = (string)($subject['product_id'] ?? '');
+    $referenceId = molavi_domain_auto99_rule5_match_reference_id($quote);
+    if ($referenceId === '') molavi_domain_fail('invalid_match', 400);
+    if ($productId !== '' && function_exists('molavi_domain_reference_match_get')) {
+        $existing = molavi_domain_reference_match_get($productId, 'market');
+        if ($existing && in_array((string)($existing['status'] ?? ''), ['retired', 'needs_review'], true)) {
+            molavi_domain_fail('match_blocked', 409);
+        }
+    }
+    $sources = function_exists('molavi_domain_market_source_for') && function_exists('molavi_domain_market_source_rows')
+        ? molavi_domain_market_source_for($subject['keys'], molavi_domain_market_source_rows(), $identity) : [];
+    $event = molavi_domain_market_choose_source($subject, $quote, $sources['price'] ?? null, $now, $checked);
+    $match = null;
+    if ($productId !== '' && function_exists('molavi_domain_reference_match_record')) {
+        $unit = (int)($quote['regular_unit_price'] ?? $quote['unit_price'] ?? 0);
+        $match = molavi_domain_reference_match_record([
+            'product_id'=>$productId, 'source'=>'market',
+            'offer_id'=>(string)($subject['offer_id'] ?? ''),
+            'signature'=>molavi_domain_hash($identity),
+            'reference_id'=>$referenceId, 'match_basis'=>'auto_discovery',
+            'decision_id'=>null,
+            'listing_id'=>isset($quote['listing_id']) ? (string)$quote['listing_id'] : null,
+            'url'=>(string)($quote['url'] ?? ''),
+            'provider'=>isset($quote['provider']) ? (string)$quote['provider'] : null,
+            'merchant'=>isset($quote['merchant']) ? (string)$quote['merchant'] : null,
+            'quote_json'=>molavi_domain_json($quote),
+            'regular_price'=>$unit,
+            'pack_count'=>max(1, (int)($identity['pack_count'] ?? 1)),
+            'identity_json'=>molavi_domain_json($identity),
+            'target'=>(string)($subject['target'] ?? ''),
+            'status'=>'active',
+            'title'=>(string)($subject['title'] ?? ''),
+        ], 'system:auto99-rule5');
+    }
+    return ['event'=>$event, 'match'=>$match];
+}
+
+/**
+ * Rule 5 tick (contract): molavi_domain_auto99_rule5_tick($now,
+ * $dryRun=false, $cap=5): array — ['scanned'=>int, 'adopted'=>[...],
+ * 'skipped'=>[reason=>count], 'errors'=>[...]]. Dry-run computes WITHOUT
+ * writing. The scan set is (a) offers molavi_domain_market_records()
+ * reports as eligible — missing regular price, no tracked source — plus
+ * (b) products carrying a gate='market' disagree / single-quote hold
+ * (their regular price may already be current, as with هات چاکلت, but
+ * the pick is still what settles the hold). $cap bounds ADOPTIONS per
+ * tick (default 5); further pickable items are counted as skipped['cap'].
+ * Report hook: the adopted entries (product_id, url, unit price, quote
+ * count, band spread, reason, publish event) are the digest/card input
+ * the coordinator's digest section reads; the pick is also recorded on
+ * the card's timeline by the market_source_events 'selected' event and
+ * the reference_match_events 'created'/'replaced' event.
+ */
+function molavi_domain_auto99_rule5_tick(int $now, bool $dryRun = false, int $cap = 5): array {
+    $result = ['scanned'=>0, 'adopted'=>[], 'skipped'=>[], 'errors'=>[]];
+    $skip = static function (string $reason) use (&$result): void {
+        $result['skipped'][$reason] = ($result['skipped'][$reason] ?? 0) + 1;
+    };
+    $tables = molavi_domain_sheets(['Products', 'Offers'], true);
+    $products = molavi_domain_records($tables['Products'] ?? []);
+    $offers = molavi_domain_records($tables['Offers'] ?? []);
+    $recordsById = [];
+    foreach ($products as $record) {
+        $id = trim((string)($record['Product ID'] ?? ''));
+        if ($id !== '') $recordsById[$id] = $record;
+    }
+    $offersById = [];
+    foreach ($offers as $offer) {
+        $id = trim((string)($offer['Offer ID'] ?? ''));
+        if ($id !== '') $offersById[$id] = $offer;
+    }
+    // Scan set (a): eligible offers. Scan set (b): disagree / single-quote
+    // market holds, resolved to their latest offer.
+    $candidates = [];
+    foreach (molavi_domain_market_records($tables) as $offerId => $identity) {
+        $candidates[(string)$offerId] = $identity;
+    }
+    $holds = molavi_domain_read('pipeline', static function (SQLite3 $db): array {
+        $exists = (int)$db->querySingle("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='autopilot_holds'");
+        if ($exists === 0) return [];
+        return molavi_domain_rows($db, "SELECT product_id, reason FROM autopilot_holds WHERE gate='market'");
+    });
+    foreach ($holds as $hold) {
+        $reason = (string)($hold['reason'] ?? '');
+        $isDisagree = str_contains($reason, 'اختلاف دارند');
+        $isSingle = str_contains($reason, 'فقط یک نقل‌قول هست و با مرجع تطبیق داده نشد');
+        if (!$isDisagree && !$isSingle) continue;
+        $productId = (string)($hold['product_id'] ?? '');
+        $record = $recordsById[$productId] ?? null;
+        if (!$record) continue;
+        $offerId = trim((string)($record['Latest Offer ID'] ?? ''));
+        if ($offerId === '' || isset($candidates[$offerId])) continue;
+        $identity = function_exists('molavi_domain_market_identity') ? molavi_domain_market_identity($record) : null;
+        if ($identity) $candidates[$offerId] = $identity;
+    }
+    foreach ($candidates as $offerId => $identity) {
+        $result['scanned']++;
+        try {
+            $subject = function_exists('molavi_domain_market_subject') ? molavi_domain_market_subject((string)$offerId, $tables) : null;
+            if (!$subject) { $skip('no_subject'); continue; }
+            if (!empty($identity['assortment'])) { $skip('no_identity'); continue; }
+            $productId = (string)($subject['product_id'] ?? '');
+            $record = $productId !== '' ? ($recordsById[$productId] ?? []) : ($offersById[(string)$offerId] ?? []);
+            $salePrice = (float)molavi_domain_positive_price($record['Sale Price'] ?? null);
+            $pack = max(1, (int)($identity['pack_count'] ?? 1));
+            $sources = function_exists('molavi_domain_market_source_for') && function_exists('molavi_domain_market_source_rows')
+                ? molavi_domain_market_source_for($subject['keys'], molavi_domain_market_source_rows(), $identity) : [];
+            if (!empty($sources['price']['url'])) { $skip('already_picked'); continue; }
+            $key = molavi_domain_hash($identity);
+            $lookup = molavi_domain_read('reference', static function (SQLite3 $db) use ($key, $identity): ?array {
+                $row = molavi_domain_row($db, 'SELECT * FROM market_price_lookups WHERE lookup_key=?', [$key]);
+                if ($row) return $row;
+                return molavi_domain_row($db, 'SELECT * FROM market_price_lookups WHERE lookup_key=? AND selected_url IS NOT NULL',
+                    [molavi_domain_market_previous_key($identity)]);
+            });
+            if (!$lookup || (string)($lookup['state'] ?? '') !== 'ready') { $skip('lookup_not_ready'); continue; }
+            try { $quotes = molavi_domain_decode($lookup['candidates_json'] ?? '[]', []); }
+            catch (Throwable $e) { $skip('bad_quotes'); continue; }
+            if (!is_array($quotes)) { $skip('bad_quotes'); continue; }
+            $overridden = $productId !== '' ? molavi_domain_auto99_rule5_overridden_urls($productId) : [];
+            $decision = molavi_domain_auto99_rule5_classify($quotes, $identity, $salePrice, $pack, $now, (int)($lookup['checked_at'] ?? 0), $overridden);
+            if ($decision['outcome'] !== 'pick' || $decision['quote'] === null) { $skip($decision['reason_code']); continue; }
+            if (count($result['adopted']) >= $cap) { $skip('cap'); continue; }
+            $quote = $decision['quote'];
+            $unit = (int)($quote['regular_unit_price'] ?? $quote['unit_price'] ?? 0);
+            $checked = min($now, (int)($quote['verified_at'] ?? $lookup['checked_at'] ?? $now));
+            $adopted = ['product_id'=>$productId, 'offer_id'=>(string)$offerId,
+                'url'=>(string)($quote['url'] ?? ''), 'unit_price'=>$unit,
+                'pack_price'=>$unit * $pack, 'reason'=>$decision['reason_code'],
+                'reason_label'=>molavi_domain_auto99_rule5_reason_label($decision['reason_code']),
+                'matched_count'=>(int)$decision['matched_count'], 'quote_count'=>(int)$decision['quote_count'],
+                'spread'=>$decision['spread'] === null ? null : (float)$decision['spread'],
+                'reference_id'=>molavi_domain_auto99_rule5_match_reference_id($quote),
+                'dry_run'=>$dryRun, 'event'=>null];
+            if (!$dryRun) {
+                $applied = molavi_domain_auto99_rule5_apply($subject, $quote, $now, $checked);
+                $adopted['event'] = $applied['event'];
+            }
+            $result['adopted'][] = $adopted;
+        } catch (MolaviWorkflowError $e) {
+            $result['errors'][] = ['offer_id'=>(string)$offerId, 'error'=>$e->getMessage()];
+            if ($e->getMessage() === 'match_blocked') $skip('match_blocked');
+            else $skip('error');
+        } catch (Throwable $e) {
+            $result['errors'][] = ['offer_id'=>(string)$offerId, 'error'=>get_class($e).': '.$e->getMessage()];
+            $skip('error');
+        }
+    }
+    if (!$dryRun && $result['adopted'] !== [] && function_exists('molavi_domain_market_flush_events')) {
+        molavi_domain_market_flush_events();
+    }
+    return $result;
 }
