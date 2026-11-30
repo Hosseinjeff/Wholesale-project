@@ -229,13 +229,31 @@ function molavi_domain_autopilot_log(SQLite3 $db,string $ruleId,string $gate,str
 }
 
 function molavi_domain_autopilot_hold(SQLite3 $db,string $gate,string $productId,string $reason,
-    float $score,float $value,float $ageDays,float $now): void {
+    float $score,float $value,float $ageDays,float $now): bool {
+    // Fail closed (slice 3b, slice-2 follow-up): NEVER create a hold with
+    // no product. The market rule builds offer-only subjects with
+    // product_id '' for offers with no Products row (retired/unlinked
+    // offers) and holds them on no_match/quota/provider errors — the
+    // observed empty-product market hold, re-stamped every minute by the
+    // tick's DELETE + re-derive. Deleting it is futile; the writer must
+    // refuse it. Returns false (and logs) when nothing was written, true
+    // when the hold landed — callers that count holds must count only
+    // written ones. This is the single choke point: every hold writer
+    // (all 11 call sites, all gates) funnels through here. A gate must
+    // also be non-empty; unknown non-empty gates still write (legacy
+    // rows may carry one), only an empty gate is refused.
+    $productId=trim($productId);
+    if($productId===''||molavi_domain_strlen($productId)>200||trim($gate)==='') {
+        error_log('[molavi-autopilot] hold_refused_empty_product gate='.$gate);
+        return false;
+    }
     // Priority: lower = more urgent. Boundary distance (1 - score) dominates;
     // value and age only reorder holds whose distances are within ~0.013.
     $priority=(1-$score)-0.001*min(10,log10(max(1,$value)))-0.0001*min(30,$ageDays);
     molavi_domain_sql($db,'INSERT OR REPLACE INTO autopilot_holds
         (product_id,gate,reason,priority,score,created_at) VALUES (?,?,?,?,?,?)',
         [$productId,$gate,$reason,$priority,$score,$now]);
+    return true;
 }
 
 function molavi_domain_autopilot_live_count_today(SQLite3 $db,string $gate,float $dayStart): int {
@@ -967,18 +985,6 @@ function molavi_domain_autopilot_risk_reason(array $row,array $inputs): string {
     }
     $reason='نزدیک‌ترین آستانه: '.$label.' — حاشیه '.number_format($closeness,3,'.','');
     return $detail==='' ? $reason : $reason.' ('.$detail.')';
-}
-
-// "New" decisions for the digest (round six, workstream 4 reads this):
-// a decision row the owner has not marked reviewed yet, that was not
-// undone. Only live/shadow decision rows count — override/revert/hold/
-// confirm/settings rows are audit trail, not decisions. A confirm action
-// sets reviewed_at on the original row, which drops it from this list; an
-// override/revert drops it by result instead.
-function molavi_domain_autopilot_new_decisions(SQLite3 $db,int $limit=100): array {
-    return molavi_domain_rows($db,"SELECT * FROM autopilot_log
-        WHERE action IN ('shadow','live') AND result NOT IN ('overridden','reverted')
-        AND reviewed_at=0 ORDER BY created_at DESC, id DESC LIMIT ?",[max(1,$limit)]);
 }
 
 function molavi_domain_autopilot_unreviewed_count(SQLite3 $db): int {
@@ -1758,10 +1764,12 @@ function molavi_domain_autopilot_rule_market(array $settings,array $tables,float
         $value=(float)molavi_domain_positive_price($record['Sale Price']??null);
         $ageDays=max(0,($now-(molavi_domain_timestamp($record['Import Timestamp']??null)??$now))/86400);
         $hold=function(string $reason,float $score)use(&$counts,$productId,$now,$value,$ageDays): void {
-            molavi_domain_tx('pipeline',static function(SQLite3 $db)use($productId,$reason,$score,$now,$value,$ageDays): void {
-                molavi_domain_autopilot_hold($db,'market',$productId,$reason,$score,$value,$ageDays,$now);
+            // A refused hold (empty product id — offer-only subject) is not
+            // counted: the writer fails closed and writes nothing.
+            $written=molavi_domain_tx('pipeline',static function(SQLite3 $db)use($productId,$reason,$score,$now,$value,$ageDays): bool {
+                return molavi_domain_autopilot_hold($db,'market',$productId,$reason,$score,$value,$ageDays,$now);
             });
-            $counts['holds']++;
+            if($written)$counts['holds']++;
         };
         if(!empty($identity['assortment'])) { $hold('کالا چندطعم است و هویت بازار آن مشخص نیست.',0.0); continue; }
         $key=molavi_domain_hash($identity);
@@ -2811,8 +2819,7 @@ function molavi_domain_autopilot_api(string $method,array $query,?array $body,st
     if($action==='confirm_reviewed') {
         // Mark one decision reviewed by the owner. Only the reviewed_*
         // fields move — the decision itself (result, verdict) stands. The
-        // digest's "new" list (molavi_domain_autopilot_new_decisions) is
-        // exactly the rows this has not yet touched. Digest contract (WS4,
+        // digest's "new" list is exactly the rows this has not yet touched. Digest contract (WS4,
         // fix/admission-digest-risk): the confirm ALSO writes a later
         // 'confirm' log row for the same product whose inputs carry
         // reviewed_log_id — WS4 shape (b) — which is simultaneously WS4
