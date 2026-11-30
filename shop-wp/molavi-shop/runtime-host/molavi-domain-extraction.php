@@ -49,6 +49,10 @@ Return every block with its own prices,
 measurement and count, even when the title appears once. Keep the title and use variant,
 volume, weight and package_count to distinguish the offers.
 
+Brand is the manufacturer name on the product, for example روژین، تحفه or تیمز.
+It is usually a word in the product title. Copy it to brand when the message
+states it. Leave brand null when the message names no brand. Never guess a brand.
+
 Price rules:
 - `قیمت فروش ما` states a supplier amount. Copy it to sale_price if it gives no basis.
   `قیمت واحد`, `دونه ای`, `هر عدد` and `کیلویی` explicitly identify a unit price.
@@ -1117,10 +1121,22 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
     $unlabelledConsumerAmounts = [];
     foreach ([[$consumer, $consumerIsLabeled], [$consumerPackage, $consumerPackageIsLabeled]] as [$amount, $labeled])
         if ($amount > 0 && !$labeled) $unlabelledConsumerAmounts[$amount] = true;
+    $rescuedUnlabelledAmount = 0;
     if (!($saleRaw || $unit || $package) && count($unlabelledConsumerAmounts) === 1
         && !molavi_domain_extract_labeled_amounts($consumerContext, 'consumer')
-        && !molavi_domain_extract_labeled_amounts($consumerContext, 'consumer_package'))
+        && !molavi_domain_extract_labeled_amounts($consumerContext, 'consumer_package')) {
         $saleRaw = (int) array_keys($unlabelledConsumerAmounts)[0];
+        // The rescued amount surfaces as the sale-basis review below, so it
+        // is not also flagged as an unverified consumer amount.
+        $rescuedUnlabelledAmount = $saleRaw;
+    }
+    // Iteration 2 (a): an unlabeled consumer amount is evidence, not nothing.
+    // Zeroing it here must not drop it silently — that manufactured part of
+    // the 41 missing-regular-price cases. Keep it as an UNVERIFIED amount
+    // for the owner / re-extraction and force review below. It is never
+    // adopted as a price: consumer / actual_price stay null.
+    $unverifiedConsumer = (!$consumerIsLabeled && $consumer > 0 && $consumer !== $rescuedUnlabelledAmount) ? $consumer : 0;
+    $unverifiedConsumerPackage = (!$consumerPackageIsLabeled && $consumerPackage > 0 && $consumerPackage !== $rescuedUnlabelledAmount) ? $consumerPackage : 0;
     if (!$consumerIsLabeled) $consumer = 0;
     if (!$consumerPackageIsLabeled) $consumerPackage = 0;
     $aboveRetail = !$sourceUnitPrice && $count > 1 && $consumer && $sourceSalePrice > $consumer && $sourceSalePrice !== $sourcePackagePrice;
@@ -1156,6 +1172,11 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
         $reasons[] = 'product title contains conflicting package-count markers';
     }
     if ($measurementReviewReasons) $review = true;
+    if ($unverifiedConsumer > 0 || $unverifiedConsumerPackage > 0) {
+        $review = true;
+        if ($unverifiedConsumer > 0) $reasons[] = 'unlabeled consumer amount ' . $unverifiedConsumer . '; regular price unverified';
+        if ($unverifiedConsumerPackage > 0) $reasons[] = 'unlabeled consumer package amount ' . $unverifiedConsumerPackage . '; regular price unverified';
+    }
     if ($conflictingRoleAmount) {
         $sale = 0;
         $package = 0;
@@ -1241,6 +1262,8 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
         'package_price' => $sourcePackagePrice ?: null,
         'double_pack_price' => $sourcePackagePrice ?: null,
         'double_pack_consumer_price' => $consumerPackage ?: null,
+        'unverified_consumer_price' => $unverifiedConsumer ?: null,
+        'unverified_consumer_package_price' => $unverifiedConsumerPackage ?: null,
         'price_type' => $priceType,
         'currency' => $currency,
         'packaging' => $packaging,
