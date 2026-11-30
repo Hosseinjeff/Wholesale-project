@@ -59,7 +59,8 @@ function molavi_band(int $cost, int $shelf): array {
 // the full registered catalog (drafts included).
 function molavi_catalog_identity_snapshot(bool $publishedOnly = false, bool $includeRegistered = false): array {
     $rows = [
-        ['source_record_id'=>'p_bae3dc55fca5c1df9d6383f0', 'published'=>true, 'woo_product_id'=>100, 'purchasable'=>true],
+        ['source_record_id'=>'p_bae3dc55fca5c1df9d6383f0', 'published'=>true, 'woo_product_id'=>100, 'purchasable'=>true,
+            'active_offer_id'=>'owner-confirm:df397634'],
         ['source_record_id'=>'p_cappuccino', 'published'=>true, 'woo_product_id'=>105, 'purchasable'=>true],
         ['source_record_id'=>'p_coffee_black', 'published'=>false, 'woo_product_id'=>110, 'purchasable'=>false],
     ];
@@ -70,7 +71,7 @@ $root = __DIR__.'/../shop-wp/molavi-shop/runtime-host/';
 foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-publisher', 'domain-products',
           'domain-sale-offers', 'domain-market-basalam', 'domain-market-prices',
           'domain-market-sources', 'domain-autopilot', 'domain-product-step-trace',
-          'domain-ai-published-reviews', 'domain-source-projection',
+          'domain-ai-published-reviews', 'domain-source-projection', 'domain-product-inbox',
           'domain-reference-parser', 'domain-orders'] as $module) {
     require $root.'molavi-'.$module.'.php';
 }
@@ -196,7 +197,7 @@ db_exec('pipeline', 'INSERT INTO market_agreement_checks (product_id,offer_id,ti
 // -3.7207, arm quote_spread). Coffee has no gA row — Arm 7 blocks it.
 $tunaInputs = ['spread'=>0.3448, 'supplier_price'=>190000, 'regular_price'=>290000, 'closeness'=>0.8593,
     'closeness_arm'=>'regular_expiry', 'closeness_arms'=>['spread'=>1.873, 'supplier_age'=>0.9286, 'regular_expiry'=>0.8593],
-    'risk_tier'=>'green'];
+    'risk_tier'=>'green', 'offer_id'=>'owner-confirm:df397634', 'source_revision'=>$revisions['p_bae3dc55fca5c1df9d6383f0']];
 db_exec('pipeline', 'INSERT INTO autopilot_log (rule_id,gate,product_id,case_id,inputs_json,confidence,action,result,verdict,verdict_reason,created_at,provenance,global_hold,closeness,closeness_arm,risk_tier) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     ['gA', 'admission', 'p_bae3dc55fca5c1df9d6383f0', '', molavi_domain_json($tunaInputs), 0.8593, 'live', 'admitted', 'ok',
      'قیمت مصرف‌کننده و تأمین‌کننده با قوانین حاشیه سود مطابقت دارد و انتشار محصول تأیید می‌شود.', $now - 3600, 'live', 0, 0.8593, 'regular_expiry', 'green']);
@@ -402,13 +403,7 @@ check(count($byId['p_bae3dc55fca5c1df9d6383f0']['step_trace']['steps']) === 7, '
 check(isset($byId['p_cappuccino']['step_trace']) && isset($byId['p_coffee_black']['step_trace']), 'status API attaches all three traces');
 check(db_snapshot() === $beforeApi, 'status API hook writes nothing new');
 
-// --- Snapshot branch: the dashboard path attaches the trace too ---
-// The dashboard loads products through /pipeline/dashboard-bootstrap,
-// which dispatches product_status with an empty query, so this branch
-// (not view=current) is what the workbench actually renders. Capture a
-// fresh snapshot from the fixture sheets first (the API's own daily
-// checkpoint does exactly this), then the snapshot view must carry the
-// same trace per product — and the attachment itself must write nothing.
+// The latest snapshot view still includes its evidence when the offer agrees.
 $capture = molavi_domain_status_capture($GLOBALS['sheets'], 'test-snapshot');
 check(($capture['product_count'] ?? 0) === 3, 'snapshot capture holds three products');
 $beforeSnapshot = db_snapshot();
@@ -433,6 +428,26 @@ check($byIdSnap['p_cappuccino']['step_trace']['autopilot']['state'] === 'blocked
 check($byIdSnap['p_coffee_black']['step_trace']['autopilot']['state'] === 'blocked', 'snapshot coffee trace carries the autopilot summary (blocked)');
 check(count($byIdSnap['p_bae3dc55fca5c1df9d6383f0']['step_trace']['autopilot']['history']) === 1, 'snapshot tuna trace carries the decision history');
 check(db_snapshot() === $beforeSnapshot, 'snapshot view hook writes nothing new');
+
+$tunaId='p_bae3dc55fca5c1df9d6383f0';
+$readCard=static fn()=>array_column(molavi_domain_status_api('GET',['view'=>'workbench'],null,'test')['products'],null,'product_id')[$tunaId];
+check($readCard()['step_trace']['autopilot']['current_offer_match']===true,'workbench admission binds to the exact accepted offer revision');
+$originalProducts=$GLOBALS['sheets']['Products'];
+$column=static fn($field)=>array_search($field,$originalProducts[0],true);
+$GLOBALS['sheets']['Products'][1][$column('Sale Price')]='200000';
+check($readCard()['step_trace']['autopilot']['current_offer_match']===false,'editing the accepted price supersedes the old admission');
+$GLOBALS['sheets']['Products'][1][$column('Latest Offer ID')]='offer-new';
+$GLOBALS['sheets']['Products'][1][$column('Source Post URL')]='https://t.me/bonakdar_javan/102';
+$card=$readCard();
+check($card['latest_offer_id']==='offer-new'&&$card['source_post_url']==='https://t.me/bonakdar_javan/102',
+    'workbench uses the current accepted offer while the saved snapshot is older');
+check($card['storefront_offer']['offer_id']==='owner-confirm:df397634'&&$card['storefront_offer']['purchasable']===true,
+    'the shelf still proves that only the earlier offer is purchasable');
+$archived=molavi_domain_status_api('GET',['snapshot_id'=>$capture['snapshot_id']],null,'test');
+check(array_column($archived['products'],null,'product_id')[$tunaId]['latest_offer_id']==='owner-confirm:df397634',
+    'opening the workbench preserves the original history');
+check(db_snapshot()===$beforeSnapshot,'workbench reads create no new snapshots or decisions');
+$GLOBALS['sheets']['Products']=$originalProducts;
 
 // --- Live tuna shape: 6 ok + 1 info ---
 // Live, the tuna has no market-agreement outcome recorded (the runner

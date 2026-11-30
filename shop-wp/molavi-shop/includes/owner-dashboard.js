@@ -918,9 +918,15 @@
         }
         function storefrontMilestone(product) {
             const record=product.status||{};
+            const listing=record.storefront_offer;
             const publication=record.step_trace?.steps?.find(step=>step.key==='publication');
             const canBuy=publication?.facts?.find(([name])=>name==='قابل خرید')?.[1];
             const woo=model.wooState(product);
+            if (listing?.ambiguous) return ['شناسهٔ فروشگاه تکراری است','blocked'];
+            if (listing?.published&&listing.purchasable&&record.latest_offer_id) {
+                if (!listing.offer_id) return ['قابل خرید؛ پیشنهاد فروشگاه نامشخص','attention'];
+                if (listing.offer_id!==record.latest_offer_id) return ['پیشنهاد قبلی قابل خرید است','attention'];
+            }
             if ((woo==='purchasable'&&(canBuy==='خیر'||record.published===false))
                 ||(canBuy==='بله'&&['held','not_visible','not_purchasable'].includes(woo))) return ['نیاز به تطبیق','attention'];
             if (woo==='held_but_purchasable') return ['قابل خرید با وجود توقف','blocked'];
@@ -967,7 +973,10 @@
             const verdict=record.step_trace?.autopilot;
             let admission=['ارزیابی نشده','neutral'];
             if (hold||verdict?.state==='blocked') admission=['پذیرش متوقف','blocked'];
-            else if (decision?.offer_id&&decision.offer_id!==record.latest_offer_id) admission=['نتیجهٔ پیشنهاد قبلی','neutral'];
+            else if (verdict?.current_offer_match===false||decision?.offer_id&&decision.offer_id!==record.latest_offer_id)
+                admission=['نتیجهٔ پیشنهاد قبلی','neutral'];
+            else if (verdict?.current_offer_match===null&&['admitted','would_admit'].includes(verdict.state))
+                admission=['پیوند نتیجه با پیشنهاد تأیید نشده','neutral'];
             else if (verdict?.state==='reverted') admission=['پذیرش لغو شده','blocked'];
             else if (verdict?.verdict==='flag') admission=['داوری نیازمند بررسی','attention'];
             else if (verdict?.state==='admitted')
@@ -1078,7 +1087,7 @@
             if (alerts.childNodes.length) card.append(alerts);
             const ownerHold=model.data.autopilot?.holds?.some(hold=>
                 hold.gate==='admission_owner'&&String(hold.product_id)===String(product.product_id));
-            const awaitingPublication=admission?.state==='admitted'&&decision?.offer_id&&decision.offer_id===record.latest_offer_id
+            const awaitingPublication=admission?.state==='admitted'&&admission.current_offer_match===true
                 &&!publishFailure&&!autopilotHold&&!priceBlocked(product)&&!published(product);
             const nextLine=el('div',null,'md-next-action');
             if(preferred==='deferred'){
@@ -1227,9 +1236,13 @@
                             ||el('p','هنوز مدرک ارزیابی برای این کالا ثبت نشده است.'));
                     }
                     else if (key==='admission') {
+                        if (admission?.current_offer_match===false)
+                            panel.append(el('p','این تصمیم برای پیشنهاد فعلی معتبر نیست.'));
                         panel.append(model.renderAutopilotCard?.(product)||el('p','هنوز نتیجهٔ پذیرش برای این کالا ثبت نشده است.'));
                     }
                     else if(key==='storefront'){
+                        const [result]=storefrontMilestone(product);
+                        panel.append(el('p',result));
                         panel.append(el('p',model.wooLabel(model.wooState(product))));
                         const evidence=model.renderStepTrace?.(record.step_trace,['publication']);
                         if (evidence) panel.append(evidence);

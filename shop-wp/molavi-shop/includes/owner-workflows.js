@@ -1246,7 +1246,7 @@
         const supplier = holds.find(hold => hold.gate === 'supplier_price');
         if (supplier) return {key:'supplier_prices', reason:String(supplier.reason || ''), gate:'supplier_price'};
         const summary = product.status?.step_trace?.autopilot;
-        if (summary && summary.verdict === 'flag') {
+        if (summary && summary.verdict === 'flag' && summary.current_offer_match !== false) {
             const reason = `${summary.verdict_reason || ''} ${summary.reason || ''}`;
             if (/نقل‌قول|قیمت عادی/.test(reason)) return {key:'market_prices', reason:String(summary.verdict_reason || ''), gate:'verdict'};
             if (/قیمت تأمین‌کننده/.test(reason)) return {key:'supplier_prices', reason:String(summary.verdict_reason || ''), gate:'verdict'};
@@ -1846,7 +1846,13 @@
             if (!requested.has(key) && workbenchData && Object.prototype.hasOwnProperty.call(workbenchData,key)) {
                 return {data:workbenchData[key], error:workbenchErrors[key] || ''};
             }
-            return request('GET',undefined,undefined,key === 'operations' ? '' : key,{signal})
+            let url;
+            if (key==='product_status'&&config.dashboardBootstrap&&config.workflowApis?.product_status?.url) {
+                const currentStatus=new URL(config.workflowApis.product_status.url,config.apiUrl);
+                currentStatus.searchParams.set('view','workbench');
+                url=currentStatus.href;
+            }
+            return request('GET',undefined,url,key === 'operations' ? '' : key,{signal})
                 .then(data=>({data,error:''}))
                 .catch(error=>({data:null,error:`${labels[key]}: ${errorText(error.message)}`}));
         };

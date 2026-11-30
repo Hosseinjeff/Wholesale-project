@@ -259,8 +259,8 @@ function molavi_domain_product_step_trace(array $record,array $offer,array $maps
     $approval=trim((string)($record['Reference Approval State']??''));
     $matchId=trim((string)($record['Reference Match ID']??''));
     $regularSource=$marketProves?'بازار (Basalam)'
-        :($matchId!==''&&in_array($approval,['owner_approved','approved_compatible','approved_within_margin'],true)
-            ?'مرجع (تأیید مالک)':'شیت (قیمت مصرف‌کننده)');
+        :($matchId!==''&&in_array($approval,['owner_approved','approved_compatible','approved_within_margin','approved_auto_adopted'],true)
+            ?($approval==='approved_auto_adopted'?'مرجع (پذیرش خودکار)':'مرجع (تأیید مالک)'):'شیت (قیمت مصرف‌کننده)');
     $regularFacts=[['قیمت عادی',$regularAmount>0?$regularAmount:'ثبت نشده','amount'],
         ['منبع',$regularSource,'text'],
         ['وضعیت',match($regularState){'current'=>'جاری','expired'=>'منقضی شده','unverified'=>'تأیید نشده',default=>'ثبت نشده'},'text']];
@@ -437,6 +437,15 @@ function molavi_domain_product_step_trace(array $record,array $offer,array $maps
         if(!is_array($decisionInputs))$decisionInputs=[];
     }
     $autopilot=molavi_domain_step_trace_autopilot_summary($gaDecision,$gaHold,$decisionInputs,$maps['settings']??[]);
+    $decidedOffer=(string)($decisionInputs['offer_id']??'');
+    $decidedRevision=(string)($decisionInputs['source_revision']??'');
+    $currentOffer=(string)($record['Latest Offer ID']??'');
+    $currentRevision=molavi_domain_source_revision($record);
+    $autopilot['current_offer_match']=null;
+    if ($decidedOffer!==''&&$currentOffer!=='') {
+        if ($decidedOffer!==$currentOffer) $autopilot['current_offer_match']=false;
+        elseif ($decidedRevision!==''&&$currentRevision!=='') $autopilot['current_offer_match']=$decidedRevision===$currentRevision;
+    }
     $autopilot['history']=[];
     foreach(($maps['ga_history'][$id]??[]) as $historyRow) {
         try { $autopilot['history'][]=molavi_domain_step_trace_history_row($historyRow); }
