@@ -220,7 +220,7 @@ function molavi_domain_product_step_trace(array $record,array $offer,array $maps
     $steps=[];
 
     // (a) Supplier price verification: how, when, which price.
-    $supplierState=(string)($supplier['state']??'needs_review');
+    $supplierState=(string)($saleOffer['supplier_price_state']??$supplier['state']??'needs_review');
     $method=$saved?(string)($saved['method']??''):null;
     $verifiedAt=(string)($saved['verified_at']??($supplier['verified_at']??''));
     $sourceStamp=function_exists('molavi_domain_timestamp')
