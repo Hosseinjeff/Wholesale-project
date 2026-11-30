@@ -920,7 +920,8 @@
                 dismiss.textContent=`کنارگذاشتن کار (${fa(dismissCount)})`;
             }
             const list=el('div',null,'md-product-list');
-            const more=button('نمایش بیشتر',()=>{state.limit+=24;paintList();},'md-button md-more');
+            const loadMore=()=>{state.limit+=24;paintList();};
+            const more=button('نمایش بیشتر',loadMore,'md-button md-more');
             const paintList=()=>{
                 const rows=candidates.filter(matches).sort((a,b)=>{
                     const holdA=model.autopilotHold?model.autopilotHold(a):null;
@@ -962,7 +963,26 @@
             });
             action.addEventListener('change',()=>{clearSelection();state.action=action.value;state.limit=24;saveURL();paintList();});
             channel.addEventListener('change',()=>{clearSelection();state.channel=channel.value;state.limit=24;saveURL();paintList();});
-            view.append(controls,selection,list,more);paintList();return view;
+            view.append(controls,selection,list,more);paintList();
+            if ('IntersectionObserver' in window) {
+                // Auto load-more on scroll (phone-width fix): when the
+                // "show more" button scrolls into view, load the next
+                // batch — the same action as tapping it. Only on a
+                // false→true visibility transition, so a tall viewport
+                // never cascade-loads the whole list at once; the user
+                // scrolling the button out of view and back in loads the
+                // next batch. The button stays as the tap fallback.
+                let moreVisible=false;
+                const moreObserver=new IntersectionObserver(entries=>{
+                    for (const entry of entries) {
+                        const now=entry.isIntersecting;
+                        if (now&&!moreVisible&&!more.hidden) loadMore();
+                        moreVisible=now;
+                    }
+                },{rootMargin:'200px'});
+                moreObserver.observe(more);
+            }
+            return view;
         }
         function storefrontMilestone(product) {
             const record=product.status||{};
