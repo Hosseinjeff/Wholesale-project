@@ -17,6 +17,37 @@ function molavi_domain_restore_source_product(array $source,?string $clock=null)
     if($index===null){$ids=[];foreach($matching as $offer){$id=trim((string)molavi_domain_py_value($offer['Product ID']??null));if($id!=='')$ids[$id]=true;}
         if(count($ids)===1){$id=(string)array_key_first($ids);$matches=[];foreach($products as $i=>$product)if((string)molavi_domain_py_value($product['Product ID']??null)===$id&&(string)molavi_domain_py_value($product['Channel Username']??null)===$channel)$matches[]=$i;
             if(count($matches)===1)$index=$matches[0];}}
+    // Dedupe on import (round 4 follow-up): the exact-identity, latest-
+    // offer and product-id matches above all miss a re-extract whose
+    // spelling/pack fields differ from the existing row, so without this
+    // step a duplicate product row is created. Resolve by normalised
+    // name before creating: exactly one product with that name (same
+    // channel) -> reuse/update it; ambiguous -> fail closed, log, create
+    // nothing; no match -> create as today. Guarded: harnesses load
+    // runtime-host files a la carte; production loads the whole directory,
+    // so the resolver is always present there.
+    if($index===null&&function_exists('molavi_domain_resolve_product_by_name')){
+        $resolved=molavi_domain_resolve_product_by_name($products,$name,$channel);
+        if($resolved['status']==='ambiguous'){error_log('[molavi-native] dedupe_ambiguous_product name='.$name.' channel='.$channel.' product_ids='.implode(',',$resolved['product_ids']));return;}
+        if($resolved['status']==='unique'){
+            foreach($products as $i=>$product)if((string)molavi_domain_py_value($product['Product ID']??null)===$resolved['product_id']){$index=$i;break;}
+            if($index!==null){
+                // Widen the refresh set to the full name-history: the
+                // identity-matched $matching holds only the new offer(s),
+                // so rebuilding from it alone would drop the row's offer
+                // count and previous-price history. Same channel only;
+                // the refresh below re-sorts by message/import time.
+                $nameKey=molavi_domain_dedupe_link_name($name);$seen=[];
+                foreach($matching as $offer)$seen[(string)molavi_domain_py_value($offer['Offer ID']??null)]=true;
+                foreach($offers as $offer){$oid=(string)molavi_domain_py_value($offer['Offer ID']??null);
+                    if($oid===''||isset($seen[$oid]))continue;
+                    if(molavi_domain_dedupe_link_name((string)molavi_domain_py_value($offer['Product Name']??null))!==$nameKey)continue;
+                    $offerChannel=(string)molavi_domain_py_value($offer['Channel Username']??null,molavi_domain_py_value($offer['Channel']??null));
+                    if(trim($offerChannel)!==$channel)continue;
+                    $matching[]=$offer;$seen[$oid]=true;}
+            }
+        }
+    }
     if($index!==null){$existing=$products[$index];molavi_domain_refresh_conflict_product(['product_id'=>(string)molavi_domain_py_value($existing['Product ID']??null),'product_name'=>$name,'channel'=>$channel],$existing,$headers,$matching,$clock);return;}
     $latest=end($matching);$product=molavi_domain_product_reference_review(molavi_domain_product_from_offers($matching),$latest,null,$clock);
     $row=molavi_domain_product_row($headers,$product,molavi_domain_message_from_offer($latest),$clock);$record=array_combine($headers,$row);
@@ -44,7 +75,19 @@ function molavi_domain_confirmed_offer(array $source,array $decision,string $now
         foreach($products as $record)if(molavi_domain_product_identity($record)===$target)$matches[]=$record;
         if(count($matches)!==1){$matches=[];foreach($products as $record)if(trim((string)molavi_domain_py_value($record['Product Name']??null))===$name&&trim((string)molavi_domain_py_value($record['Channel Username']??null))===trim($channel))$matches[]=$record;}
         if(count($matches)===1)$id=trim((string)molavi_domain_py_value($matches[0]['Product ID']??null));
-        if($id==='')$id=molavi_domain_product_row(['Product ID'],array_merge($product,['name'=>$name]),['channel_username'=>$channel],$now)[0];}
+        // Dedupe on import: a re-extract spelling (Persian digits,
+        // trailing ':') misses the exact-name match above, so minting a
+        // fresh id here would write a dangling pointer on the offer row.
+        // Unique normalised-name match -> the existing row's id; ambiguous
+        // -> leave it empty and log, never guess; no match -> mint as
+        // today (the new product row will carry this id).
+        if($id===''){
+            $resolved=function_exists('molavi_domain_resolve_product_by_name')?molavi_domain_resolve_product_by_name($products,$name,$channel):['status'=>'none','product_id'=>null,'product_ids'=>[]];
+            if($resolved['status']==='unique')$id=(string)$resolved['product_id'];
+            elseif($resolved['status']==='ambiguous')error_log('[molavi-native] dedupe_ambiguous_product name='.$name.' channel='.$channel.' product_ids='.implode(',',$resolved['product_ids']));
+            else $id=molavi_domain_product_row(['Product ID'],array_merge($product,['name'=>$name]),['channel_username'=>$channel],$now)[0];
+        }
+    }
     $map=['Product Name'=>'name','Currency'=>'currency','Packaging'=>'packaging','Volume'=>'volume','Category'=>'category','Variation Type'=>'variation_type','Stock Status'=>'stock_status',
         'Description'=>'description','Brand'=>'brand','Weight'=>'weight','Package Count'=>'package_count','Min Qty'=>'min_qty','Price Type'=>'price_type','Status'=>'status','Confidence'=>'confidence','Extraction Confidence Score'=>'extraction_confidence'];$offer=[];
     foreach($map as $field=>$key)$offer[$field]=molavi_domain_py_value($product[$key]??null);

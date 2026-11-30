@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 from catalog.measurements import measurement_signature, normalize_measurement_tokens
+from catalog.product_identity import canonical_name_key
 from .importer import normalize_name, HEADERS
 
 try:
@@ -235,6 +236,26 @@ def explicit_reference_conflicts(product, reference):
     return conflicts
 
 
+def ambiguous_reference_names(rows):
+    """Canonical reference names claimed by more than one distinct reference ID.
+
+    Returns ``{canonical_name_key: [reference_id, ...]}`` for the duplicated
+    names only. A duplicated name means the catalog itself disagrees about
+    which row is the product, so no automatic pick may rely on that name.
+    """
+    by_name = {}
+    for row in rows or []:
+        if not isinstance(row, (list, tuple)) or len(row) != len(HEADERS):
+            continue
+        reference = _reference(row)
+        key = canonical_name_key(reference.get("clean_name") or reference.get("name"))
+        reference_id = reference.get("reference_id") or ""
+        if not key or not reference_id:
+            continue
+        by_name.setdefault(key, set()).add(reference_id)
+    return {key: sorted(ids) for key, ids in by_name.items() if len(ids) > 1}
+
+
 def candidate_match(product, rows, *, overrides=None):
     """Exact normalized identity plus strict explicit-attribute agreement.
 
@@ -283,6 +304,13 @@ def candidate_match(product, rows, *, overrides=None):
             selected['owner_decision_id'] = str(pinned.get('decision_id') or '')
             return {'state':'candidate','reason':'owner_approved_mapping','candidates':[selected]}
     if not candidates:return {'state':'needs_review','reason':'no_compatible_reference','candidates':[]}
+    if len(candidates)==1:
+        # An attribute may single out one row, but when the catalog lists the
+        # same normalised name under several reference IDs the name itself is
+        # duplicated: fail closed for an owner dedupe/pick instead of
+        # auto-selecting one of the duplicates.
+        if canonical_name_key(product.get('clean_name') or product.get('name')) in ambiguous_reference_names(rows):
+            return {'state':'needs_review','reason':'ambiguous_reference_name','candidates':[]}
     if len(candidates)>1:return {'state':'needs_review','reason':'multiple_candidates','candidates':candidates}
     if not candidates[0]['reference_id']:
         return {'state':'needs_review','reason':'missing_reference_identity','candidates':candidates}

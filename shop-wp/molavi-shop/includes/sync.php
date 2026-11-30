@@ -349,15 +349,33 @@ function molavi_apply_settings(array $settings): bool
 {
     $current = molavi_price_settings();
     $next = $current;
+    $intFields = ['min_profit', 'unlock_target',
+        'household_unlock_fallback', 'tuna_shell_units', 'shop_unlock_multiplier',
+        'household_discount_threshold_units', 'shop_discount_threshold_units'];
     foreach ($current as $field => $default) {
-        if (!isset($settings[$field]) || !is_numeric($settings[$field])) {
+        if (!isset($settings[$field]) || !is_numeric($settings[$field]) || !is_finite((float) $settings[$field])) {
             continue;
         }
-        $next[$field] = in_array($field, ['min_profit', 'unlock_target',
-            'household_unlock_fallback', 'tuna_shell_units', 'shop_unlock_multiplier',
-            'household_discount_threshold_units', 'shop_discount_threshold_units'], true)
-            ? (int) $settings[$field]
-            : (float) $settings[$field];
+        // Fail closed (slice 3b): a settings value outside its range is
+        // skipped (the current value stands) and logged, never written.
+        // Ratio fields are fractions 0..1; money/count fields are
+        // non-negative. Without this, one malformed sync payload could
+        // silently corrupt shop-wide pricing (e.g. min_margin 60).
+        if (in_array($field, $intFields, true)) {
+            $number = (int) $settings[$field];
+            if ($number < 0 || $number > 1000000000) {
+                error_log('[molavi-sync] apply_settings_out_of_range field=' . $field);
+                continue;
+            }
+            $next[$field] = $number;
+        } else {
+            $number = (float) $settings[$field];
+            if ($number < 0 || $number > 1) {
+                error_log('[molavi-sync] apply_settings_out_of_range field=' . $field);
+                continue;
+            }
+            $next[$field] = $number;
+        }
     }
     if ($next == $current) {
         return false;
@@ -399,8 +417,44 @@ function molavi_clean_product(array $row): ?array
         return null;
     }
     $sale = max(0, min(100000000, (int) ($row['sale'] ?? 0)));
-    if ($status === 'sell' && $sale <= 0) {
+    $shelf = max(0, min(100000000, (int) ($row['shelf'] ?? 0)));
+    // An explicitly provided shelf must be a positive regular price
+    // strictly above the supplier price. A row with NO shelf key at all
+    // is not rejected here: molavi_clean_product is also a pack-size /
+    // import helper whose callers pass shelf-less rows, and the upsert
+    // below still refuses a shelf-less sell row at the write — so the
+    // publish stays fail-closed either way.
+    $shelfProvided = array_key_exists('shelf', $row) && $row['shelf'] !== '' && $row['shelf'] !== null;
+    if ($status === 'sell' && ($sale <= 0 || ($shelfProvided && ($shelf <= 0 || $shelf <= $sale)))) {
+        // Fail closed (slice 3b): a sell row must carry a positive regular
+        // price strictly above the supplier price. The projection already
+        // holds such rows, but this is the direct ?molavi-sync=1 path,
+        // which bypasses the projection — without this check a malformed
+        // payload would publish a product with no usable price (upsert
+        // writes an empty regular price when shelf <= sale).
         return null;
+    }
+    // Fail closed (slice 3b): a sell row that EXPLICITLY carries
+    // verification evidence must carry good evidence — a non-current
+    // supplier-price state, or a verification stamp older than the
+    // 14-day clock (or in the future), is refused outright. A row with
+    // NO verification fields at all is still accepted: the legacy bot
+    // payload carries none (it sends supplier_price_state only when it
+    // has a freshness database), and the native projection — the path
+    // every other publish route takes — already holds unverified rows.
+    // Never invent a pass for explicitly-bad evidence.
+    if ($status === 'sell') {
+        $verifyState = (string) ($row['supplier_price_state'] ?? '');
+        if ($verifyState !== '' && !in_array($verifyState, ['current', 'warning'], true)) {
+            return null;
+        }
+        $verifiedRaw = trim((string) ($row['supplier_price_verified_at'] ?? ''));
+        if ($verifiedRaw !== '') {
+            $verifiedAt = strtotime($verifiedRaw);
+            if ($verifiedAt === false || $verifiedAt > time() + 300 || time() - $verifiedAt > 14 * 86400) {
+                return null;
+            }
+        }
     }
     $image = (string) ($row['image_file_id'] ?? '');
     if (!preg_match('/^[A-Za-z0-9_-]{8,300}$/', $image)) {
@@ -429,7 +483,7 @@ function molavi_clean_product(array $row): ?array
         'packaging' => $packaging,
         'category' => mb_substr(trim(wp_strip_all_tags((string) ($row['category'] ?? ''))), 0, 80),
         'sale' => $sale,
-        'shelf' => max(0, min(100000000, (int) ($row['shelf'] ?? 0))),
+        'shelf' => $shelf,
         'min' => $minimum,
         'pack_size' => $packSize,
         'source_post_url' => molavi_valid_source_post_url((string) ($row['source_post_url'] ?? '')),
@@ -593,6 +647,32 @@ function molavi_catalog_product_matches(WC_Product $product, array $clean, int $
 function molavi_upsert_product(int $productId, array $clean, ?bool &$changed = null): int
 {
     $changed = true;
+    // Fail-closed write validation (slice 3b): the upsert itself is the
+    // last write before WooCommerce, so it re-checks what the projection
+    // already guarantees — no direct caller (now or later) may publish a
+    // held row, a row with no positive spread, or a row whose verification
+    // is explicitly bad. Refusal returns 0, which molavi_apply_catalog
+    // turns into 'product_write_failed' with no partial write. A row
+    // with NO verification fields is still accepted (legacy bot payloads
+    // carry none); explicitly-bad evidence never is.
+    $refusal = '';
+    if (($clean['status'] ?? '') !== 'sell') $refusal = 'status_not_sell';
+    elseif ((int) ($clean['sale'] ?? 0) <= 0) $refusal = 'non_positive_supplier_price';
+    elseif ((int) ($clean['shelf'] ?? 0) <= 0) $refusal = 'non_positive_regular_price';
+    elseif ((int) ($clean['shelf'] ?? 0) <= (int) ($clean['sale'] ?? 0)) $refusal = 'no_price_spread';
+    elseif (($clean['supplier_price_state'] ?? '') !== ''
+        && !in_array($clean['supplier_price_state'], ['current', 'warning'], true)) $refusal = 'supplier_price_not_verified';
+    elseif (($clean['supplier_price_verified_at'] ?? '') !== '') {
+        $verifiedAt = strtotime((string) $clean['supplier_price_verified_at']);
+        if ($verifiedAt === false || $verifiedAt > time() + 300 || time() - $verifiedAt > 14 * 86400)
+            $refusal = 'supplier_verification_stale';
+    }
+    if ($refusal !== '') {
+        $changed = false;
+        error_log('[molavi-sync] upsert_refused reason=' . $refusal
+            . ' source_record_id=' . (string) ($clean['source_record_id'] ?? ''));
+        return 0;
+    }
     $shelf = max(0, (int) $clean['shelf']);
     $supplierCost = max(0, (int) $clean['sale']);
     $curve = molavi_public_opening_curve(molavi_curve_from_prices($shelf, $supplierCost));
@@ -1103,6 +1183,22 @@ function molavi_image_pending(int $limit): array
 function molavi_store_image(int $productId, string $fileId, string $data, string $mime): bool
 {
     if ($productId <= 0 || !preg_match('/^[A-Za-z0-9_-]{8,300}$/', $fileId)) {
+        return false;
+    }
+    // Fail closed (slice 3b): an image may only attach to a real
+    // WooCommerce product managed by Molavi. Without this, a payload
+    // naming any post id (a page, another plugin's post) would get a
+    // featured image set on it, and a payload naming a product id that
+    // does not exist would silently burn the bytes.
+    $product = function_exists('wc_get_product') ? wc_get_product($productId) : null;
+    if (!$product instanceof WC_Product) {
+        error_log('[molavi-sync] store_image_unknown_product product=' . $productId);
+        return false;
+    }
+    $managed = (string) get_post_meta($productId, '_molavi_source_id', true) !== ''
+        || (string) get_post_meta($productId, '_molavi_supplier_offer_id', true) !== '';
+    if (!$managed) {
+        error_log('[molavi-sync] store_image_unmanaged_product product=' . $productId);
         return false;
     }
     if ((int) get_post_meta($productId, '_molavi_owner_market_image_id', true) > 0) {

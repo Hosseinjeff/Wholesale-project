@@ -79,6 +79,24 @@ class ReferenceRefreshScheduler:
             db.execute("UPDATE reference_refresh_state SET state=? WHERE singleton=1 AND snapshot_id=?",
                        (state,snapshot_id))
 
+    @staticmethod
+    def _validate_refresh_candidate(candidate):
+        """Fail closed before staging: a refresh that returns no usable
+        catalog stages nothing. A usable candidate is a dict with a non-empty
+        ``rows`` list (full fetch) or a non-empty ``_source_products`` list
+        (incremental fetch) and an ``extracted_at`` timestamp. The store's
+        own coverage check is the second line of defence."""
+        if not isinstance(candidate, dict):
+            raise ValueError("refresh_candidate_invalid")
+        rows = candidate.get("rows")
+        source_products = candidate.get("_source_products")
+        has_rows = isinstance(rows, list) and bool(rows)
+        has_source = isinstance(source_products, list) and bool(source_products)
+        if not (has_rows or has_source):
+            raise ValueError("refresh_candidate_invalid")
+        if not isinstance(candidate.get("extracted_at"), str) or not candidate.get("extracted_at"):
+            raise ValueError("refresh_candidate_invalid")
+
     def run_if_due(self, refresh=None, *, now=None, force=False):
         now=now or datetime.now(timezone.utc)
         if now.tzinfo is None:
@@ -116,6 +134,7 @@ class ReferenceRefreshScheduler:
                     (now.isoformat(),occurrence))
             try:
                 candidate=(refresh or self._refresh_woocommerce)()
+                self._validate_refresh_candidate(candidate)
                 staged=self.store.stage_incremental(candidate)
                 snapshot_id=staged['snapshot_id']
                 state=staged['state']

@@ -14,6 +14,7 @@ from catalog.measurements import (
     parse_measurements,
     strip_measurement_tokens,
 )
+from catalog.product_identity import canonical_name_key
 from catalog.stock import explicit_stock_status, normalize_stock_status
 from catalog.google_quota import (
     GoogleProviderError, QuotaDeferred, configured_router,
@@ -1060,10 +1061,15 @@ def _product(item, content, channel, source_titles=()):
     product = {
         'name': name,
         'brand': str(item.get('brand') or '').strip(),
-        'sale_price': sale,
-        'price': sale,
-        'detected_price': source_unit_price or source_package_price or source_sale_price or unit or package or sale_raw or 0,
-        'source_price_amount': source_unit_price or source_package_price or source_sale_price or sale_raw or unit or package or 0,
+        # A missing sale price is None, never 0: zero is not a price, and a
+        # zero stored downstream reads as a free product. price_missing marks
+        # it explicitly so writers and reviewers can tell "no price" apart
+        # from a price that was never examined.
+        'sale_price': sale or None,
+        'price': sale or None,
+        'price_missing': sale <= 0,
+        'detected_price': source_unit_price or source_package_price or source_sale_price or unit or package or sale_raw or None,
+        'source_price_amount': source_unit_price or source_package_price or source_sale_price or sale_raw or unit or package or None,
         'supplier_price_basis_conflict': above_retail and not (source_unit_price or source_package_price),
         'confirmed_price_role': confirmed_role,
         'actual_price': consumer or None,
@@ -1090,6 +1096,34 @@ def _product(item, content, channel, source_titles=()):
     if sale <= 0:
         product['needs_review'] = True
     return product
+
+
+def _dedupe_extracted_products(products):
+    """Collapse exact duplicate extractions inside one batch.
+
+    Two records with the same normalised name, variant, size, pack and
+    price evidence are one offer seen twice, not two products. Genuine
+    multiples differ in at least one of those fields (size blocks, flavour
+    variants, different amounts) and are kept: dropping price evidence
+    would silently lose an offer, so the price is part of the key.
+    """
+    seen = set()
+    deduped = []
+    for product in products:
+        key = (
+            canonical_name_key(product.get("name")),
+            _title_identity(_clean_variant(product.get("variation_type"))),
+            product.get("volume") or "",
+            product.get("weight") or "",
+            product.get("package_count") or "",
+            product.get("sale_price"),
+            product.get("detected_price"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(product)
+    return deduped
 
 
 def parse_message_products(response_text, content, channel):
@@ -1179,6 +1213,7 @@ def parse_message_products(response_text, content, channel):
                 expanded['consumer_price'] = consumer or None
                 expanded['actual_price'] = consumer or None
             products.append(expanded)
+    products = _dedupe_extracted_products(products)
     if len(products) == 1:
         source_stock = explicit_stock_status(content)
         if source_stock != 'Unknown':

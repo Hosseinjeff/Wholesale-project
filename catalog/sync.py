@@ -52,10 +52,14 @@ from catalog.pricing import (
     shop_setting_rows,
 )
 from catalog.product_identity import (
+    AmbiguousProductIdentity,
+    canonical_name_key,
     identity_fields as _identity_fields,
     legacy_product_id as _legacy_product_id,
     product_identity_key as _product_identity_key,
     product_row_id as _product_row_id,
+    resolve_product_id as _resolve_product_id,
+    sanitize_price as _sanitize_price,
 )
 
 logger = logging.getLogger(__name__)
@@ -923,10 +927,22 @@ def import_product_data(
             if requires_review and not stage_for_review:
                 _log_issue(store, "WARN", data.get("id"), review_reason)
             offer_id = f"{data.get('batch_id') or 'offer'}:{data.get('id') or index}:{index}"
+            try:
+                product_id = _product_id_for_offer(product, channel, existing_products)
+            except AmbiguousProductIdentity:
+                # Same normalised name, several product IDs: fail closed for
+                # this product only. No offer row, no new product row, and the
+                # rest of the batch still imports.
+                logger.error("Ambiguous product name %r for channel %s; skipping import",
+                             product.get("name"), channel)
+                _log_issue(store, "WARN", data.get("id"),
+                           f"Ambiguous product name; no offer written for "
+                           f"{product.get('name') or ''}")
+                continue
             staged_offer_ids.append(offer_id)
             fields = _offer_fields(
                 product, data, offer_id, imported_at, review_reason,
-                product_id=_product_id_for_offer(product, channel, existing_products),
+                product_id=product_id,
             )
             staged_product_ids[offer_id] = str(fields.get("Product ID") or "")
             if reference_snapshot is not None:
@@ -1857,6 +1873,19 @@ def _find_product_row(rows: list[list[Any]], headers: list[str], product_name: s
     return matches[0] if len(matches) == 1 else None
 
 
+def _sheet_price(value: Any) -> Any:
+    """Write a price cell: a missing price is blank, never 0.
+
+    Zero, empty and ``None`` all mean "no price". Negative or non-numeric
+    values are invalid input and are also written blank rather than stored.
+    """
+    try:
+        price = _sanitize_price(value, "price")
+    except ValueError:
+        return ""
+    return "" if price is None else price
+
+
 def _product_row(headers: list[str], product: dict[str, Any], message: dict[str, Any]) -> list[Any]:
     now = _now()
     return _row_from_map(headers, {
@@ -1868,14 +1897,14 @@ def _product_row(headers: list[str], product: dict[str, Any], message: dict[str,
         }),
         "Product Name": product.get("name") or "",
         "Variation Type": product.get("variation_type") or "",
-        "Sale Price": product.get("sale_price"),
-        "Actual Price": product.get("actual_price"),
+        "Sale Price": _sheet_price(product.get("sale_price")),
+        "Actual Price": _sheet_price(product.get("actual_price")),
         "Price Type": product.get("price_type") or "",
-        "Price": product.get("price"),
+        "Price": _sheet_price(product.get("price")),
         "Currency": product.get("currency") or "",
-        "Consumer Price": product.get("consumer_price"),
-        "Double Pack Price": product.get("double_pack_price"),
-        "Double Pack Consumer Price": product.get("double_pack_consumer_price"),
+        "Consumer Price": _sheet_price(product.get("consumer_price")),
+        "Double Pack Price": _sheet_price(product.get("double_pack_price")),
+        "Double Pack Consumer Price": _sheet_price(product.get("double_pack_consumer_price")),
         "Packaging": product.get("packaging") or "",
         "Volume": product.get("volume") or "",
         "Category": product.get("category") or "",
@@ -2467,15 +2496,20 @@ def _product_id_for_offer(product: dict[str, Any], channel: str,
                 identity=_identity_fields(identity),
             )
             if not row_number:
-                # Owner-confirmed edits can correct a product dimension while
-                # retaining its stable Product ID. Fall back only when an exact
-                # supplier/title match is unique; never guess across siblings.
-                exact_matches = [index + 2 for index, row in enumerate(product_rows[1:])
-                    if str(_cell(row, headers, "Product Name") or "").strip() == name
-                    and str(_cell(row, headers, "Channel Username") or "").strip()
-                        == str(identity["Channel Username"] or "").strip()]
-                if len(exact_matches) == 1:
-                    row_number = exact_matches[0]
+                # Canonical-name fallback: a re-extract that differs only in
+                # spelling (Arabic letters, digit script, punctuation,
+                # spacing) is the same product. Exactly one known ID reuses
+                # it; several distinct IDs raise AmbiguousProductIdentity and
+                # the offer is skipped upstream instead of minting a new ID.
+                records = [
+                    {str(header): row[position] if position < len(row) else ""
+                     for position, header in enumerate(headers)}
+                    for row in product_rows[1:]
+                ]
+                resolved = _resolve_product_id(
+                    records, name, str(identity["Channel Username"] or ""))
+                if resolved:
+                    return resolved
             if row_number and row_number <= len(product_rows):
                 existing_id = str(_cell(product_rows[row_number - 1], headers, "Product ID") or "").strip()
                 if existing_id:
@@ -2500,15 +2534,15 @@ def _offer_fields(product: dict[str, Any], message: dict[str, Any], offer_id: st
         "Product Name": product.get("name") or "",
         "Channel Username": channel if message.get("channel_username") else "",
         "Channel": message.get("channel") or "",
-        "Sale Price": product.get("sale_price") if product.get("sale_price") is not None else "",
-        "Consumer Price": product.get("consumer_price") if product.get("consumer_price") is not None else "",
-        "Price": product.get("price") if product.get("price") is not None else "",
-        "Actual Price": product.get("actual_price") if product.get("actual_price") is not None else "",
+        "Sale Price": _sheet_price(product.get("sale_price")),
+        "Consumer Price": _sheet_price(product.get("consumer_price")),
+        "Price": _sheet_price(product.get("price")),
+        "Actual Price": _sheet_price(product.get("actual_price")),
         "Price Type": product.get("price_type") or "",
         "Currency": product.get("currency") or "",
         "Packaging": product.get("packaging") or "",
         "Volume": product.get("volume") or "",
-        "Package Price": product.get("package_price") or "",
+        "Package Price": _sheet_price(product.get("package_price")),
         "Category": product.get("category") or "",
         "Variation Type": product.get("variation_type") or "",
         "Stock Status": product.get("stock_status") or "",
@@ -2542,7 +2576,7 @@ def _offer_fields(product: dict[str, Any], message: dict[str, Any], offer_id: st
         "Owner Decision Actor": "",
         "Owner Decision At": "",
         "Media OCR Text": "",  # Historical column retained; image transcription is disabled.
-        "Detected Price": product.get("detected_price") if product.get("detected_price") is not None else "",
+        "Detected Price": _sheet_price(product.get("detected_price")),
         "Price Anchor Type": product.get("price_anchor_type") or "",
         "Price Anchor ID": product.get("price_anchor_id") or "",
         "Price Anchor Name": product.get("price_anchor_name") or "",
@@ -2687,10 +2721,32 @@ def _offers_for_product(offers: list[dict[str, Any]], name: str, channel: str,
         "Channel Username": channel,
         **(identity or {}),
     })
-    return [
+    exact = [
         offer for offer in offers
         if _product_identity_key(offer) == target
     ]
+    if exact:
+        return exact
+    # Canonical-name fallback: a re-extract whose title differs only in
+    # spelling (Arabic letters, digit script, punctuation, spacing) belongs
+    # to the same product. Fail closed when the name spans several distinct
+    # products or unlinked offers: returning nothing leaves the current book
+    # untouched instead of merging or duplicating rows.
+    key = canonical_name_key(name)
+    if not key:
+        return []
+    channel_key = str(channel or "").strip()
+    named = [offer for offer in offers
+             if canonical_name_key(offer.get("Product Name") or "") == key
+             and str(offer.get("Channel Username") or "").strip() == channel_key]
+    if not named:
+        return []
+    dimension_keys = {_product_identity_key(offer) for offer in named}
+    product_ids = {str(offer.get("Product ID") or "").strip() for offer in named
+                   if str(offer.get("Product ID") or "").strip()}
+    if len(dimension_keys) > 1 and len(product_ids) != 1:
+        return []
+    return named
 
 
 def _sort_offers_by_source_time(offers: list[dict[str, Any]]) -> list[dict[str, Any]]:

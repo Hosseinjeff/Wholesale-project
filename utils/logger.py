@@ -32,14 +32,3 @@ def setup_logger(log_level: int = logging.INFO, log_file: str | None = 'channel_
     logging.getLogger('google.auth').setLevel(logging.WARNING)
     logging.getLogger('urllib3').setLevel(logging.WARNING)
 
-def get_logger(name: str) -> logging.Logger:
-    """
-    Get a logger instance with the specified name.
-
-    Args:
-        name: Logger name (usually __name__)
-
-    Returns:
-        Configured logger instance
-    """
-    return logging.getLogger(name)

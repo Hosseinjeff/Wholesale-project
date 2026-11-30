@@ -447,10 +447,6 @@ def _product_column(header: str) -> str:
     return column_letter(PRODUCT_HEADERS.index(header) + 1)
 
 
-def _args(parts: list[str], sep: str) -> str:
-    return sep.join(parts)
-
-
 def _formula(expression: str, sep: str) -> str:
     if sep != ",":
         expression = expression.replace(",", sep)
