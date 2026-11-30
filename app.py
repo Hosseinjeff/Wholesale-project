@@ -1419,6 +1419,77 @@ def extract_route():
     return response
 
 
+@app.route("/pipeline/market-search", methods=["POST"])
+def market_search_route():
+    """One grounded market-search model call for WordPress orchestration.
+
+    WordPress builds the prompt and parses/validates/stores the result;
+    the host only runs the model. Prompt in, raw model response JSON out:
+    no prompt construction, no parsing, no business state. The call uses
+    Google Search grounding on gemini-2.5-flash — the only model that
+    grounds on this project's free tier (live probe 2026-11-30; Gemini 3+
+    returns 429 with search enabled, 2.5-flash-lite 404s). Model failures
+    return HTTP 200 with ok=false so the caller can tell a model failure
+    from a transport failure. Grounded calls are slow: the host allows a
+    120s read timeout and WordPress posts with timeout 120.
+    """
+    token = os.getenv("REFERENCE_BRIDGE_TOKEN") or ""
+    owners = {x.strip() for x in (os.getenv("REFERENCE_OWNER_IDS") or "").split(",") if x.strip()}
+    if len(token) < 32 or not owners:
+        return jsonify({"ok": False, "error": "unconfigured"}), 503
+    actor, auth_error = _owner_api_actor('owner:/pipeline/market-search', token, owners)
+    if auth_error:
+        return jsonify({"ok": False, "error": "unauthorized" if auth_error == 401 else "owner_required"}), auth_error
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    prompt = body.get('prompt')
+    if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100000
+            or set(body) - {'prompt', 'model'}):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    model = body.get('model')
+    if model is not None and (not isinstance(model, str) or not model
+                              or len(model) > 120 or not re.fullmatch(r'[A-Za-z0-9._-]+', model)):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    from catalog.gemini import GeminiError, grounded_generate
+    from catalog.google_quota import configured_router
+    cache_key = 'wp-market-search:' + hashlib.sha256(
+        (prompt + '|' + (model or '')).encode('utf-8')).hexdigest()
+    router = None
+    try:
+        router = configured_router()
+    except Exception:
+        router = None
+    if router is not None:
+        try:
+            cached = router.cached(cache_key)
+        except Exception:
+            cached = None
+        if isinstance(cached, dict) and isinstance(cached.get('response'), dict):
+            response = jsonify({"ok": True, "response": cached['response'],
+                                "model": cached.get('model'), "cached": True})
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+    try:
+        data = grounded_generate(prompt, model=model)
+    except QuotaDeferred as exc:
+        return jsonify({"ok": False, "error": "market_search_deferred", "retry_at": exc.retry_at}), 200
+    except GeminiError:
+        return jsonify({"ok": False, "error": "market_search_failed"}), 200
+    except Exception:
+        logger.exception('Market search generation failed')
+        return jsonify({"ok": False, "error": "market_search_unavailable"}), 503
+    selected_model = model or 'gemini-2.5-flash'
+    if router is not None:
+        try:
+            router.cache(cache_key, {'response': data, 'model': selected_model})
+        except Exception:
+            pass
+    response = jsonify({"ok": True, "response": data, "model": selected_model, "cached": False})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 TELEGRAM_FETCH_URL_RE = re.compile(r"^https://t\.me/[A-Za-z0-9_]{5,64}(/[0-9]{1,12})?$")
 TELEGRAM_FETCH_MAX_URL_LEN = 200
 TELEGRAM_FETCH_MAX_BODY_BYTES = 300000

@@ -146,6 +146,10 @@ Return every block with its own prices,
 measurement and count, even when the title appears once. Keep the title and use variant,
 volume, weight and package_count to distinguish the offers.
 
+Brand is the manufacturer name on the product, for example روژین، تحفه or تیمز.
+It is usually a word in the product title. Copy it to brand when the message
+states it. Leave brand null when the message names no brand. Never guess a brand.
+
 Price rules:
 - `قیمت فروش ما` states a supplier amount. Copy it to sale_price if it gives no basis.
   `قیمت واحد`, `دونه ای`, `هر عدد` and `کیلویی` explicitly identify a unit price.
@@ -940,12 +944,39 @@ def _product(item, content, channel, source_titles=()):
             (consumer, consumer_is_labeled), (consumer_package, consumer_package_is_labeled))
         if amount > 0 and not labeled
     }
+    rescued_unlabelled_amount = 0
     if (not (sale_raw or unit or package) and len(unlabelled_consumer_amounts) == 1
             and not _labeled_amounts(consumer_context, _CONSUMER_PRICE_LABEL)
             and not _labeled_amounts(consumer_context, _CONSUMER_PACKAGE_PRICE_LABEL)):
         # A sole unlabeled amount from a wholesale channel is a supplier sale amount,
         # even if Gemini put it in a consumer field. Its unit/package basis is separate.
         sale_raw = next(iter(unlabelled_consumer_amounts))
+        # The rescued amount surfaces as the sale-basis review below, so it
+        # is not also flagged as an unverified consumer amount.
+        rescued_unlabelled_amount = sale_raw
+    # Iteration 2 (a): an unlabeled consumer amount is evidence, not nothing.
+    # Zeroing it here must not drop it silently — that manufactured part of
+    # the 41 missing-regular-price cases. Keep it as an UNVERIFIED amount
+    # for the owner / re-extraction and force review below. It is never
+    # adopted as a price: consumer / actual_price stay None.
+    # Exception (merge resolution): an amount that already matches a LABELED
+    # source amount (unit / package / sale) is an echo of that amount, not
+    # new evidence — the model merely copied the labeled price into the
+    # consumer field. Flagging it forced review on every product whose
+    # labels match (it broke the pre-existing
+    # test_unit_and_package_labels_match_their_amounts_and_drop_unlabeled_consumer_field,
+    # where consumer 41000 == labeled unit 41000). A genuinely unexplained
+    # amount still forces review below.
+    explained_amounts = {amount for amount in (
+        source_unit_price, source_package_price, source_sale_price) if amount > 0}
+    unverified_consumer = consumer if (
+        not consumer_is_labeled and consumer > 0
+        and consumer != rescued_unlabelled_amount
+        and consumer not in explained_amounts) else 0
+    unverified_consumer_package = consumer_package if (
+        not consumer_package_is_labeled and consumer_package > 0
+        and consumer_package != rescued_unlabelled_amount
+        and consumer_package not in explained_amounts) else 0
     if not consumer_is_labeled:
         consumer = 0
     if not consumer_package_is_labeled:
@@ -981,6 +1012,12 @@ def _product(item, content, channel, source_titles=()):
         reasons.append('product title contains conflicting package-count markers')
     if measurement_review_reasons:
         review = True
+    if unverified_consumer > 0 or unverified_consumer_package > 0:
+        review = True
+        if unverified_consumer > 0:
+            reasons.append(f'unlabeled consumer amount {unverified_consumer}; regular price unverified')
+        if unverified_consumer_package > 0:
+            reasons.append(f'unlabeled consumer package amount {unverified_consumer_package}; regular price unverified')
 
     # A model's unit/package field is not enough by itself: the matched product title
     # and a source line with that same amount and explicit role must agree.
@@ -1077,6 +1114,8 @@ def _product(item, content, channel, source_titles=()):
         'package_price': source_package_price or None,
         'double_pack_price': source_package_price or None,
         'double_pack_consumer_price': consumer_package or None,
+        'unverified_consumer_price': unverified_consumer or None,
+        'unverified_consumer_package_price': unverified_consumer_package or None,
         'price_type': price_type,
         'currency': currency,
         'packaging': packaging,
@@ -1248,14 +1287,14 @@ class _RoutedResponse:
         return self.data
 
 
-def _generation_post(session, endpoint, key, payload, *, task, pinned_model):
+def _generation_post(session, endpoint, key, payload, *, task, pinned_model, timeout=None):
     router = configured_router()
     if router is None:
         return session.post(endpoint, headers={'x-goog-api-key': key},
-                            timeout=(10, 60), json=payload)
+                            timeout=timeout or (10, 60), json=payload)
     try:
         data, _selected_model = router.request(task, payload, session=session,
-            api_key=key, model=pinned_model)
+            api_key=key, model=pinned_model, timeout=timeout)
     except GoogleProviderError as exc:
         raise GeminiError(str(exc)) from None
     return _RoutedResponse(data)
@@ -1324,6 +1363,84 @@ def verdict_generate(prompt, *, session=None, api_key=None, model=None):
     if not isinstance(reason, str):
         reason = ''
     return {'verdict': decoded['verdict'], 'reason': reason}
+
+
+# Grounded market search (owner directive 2026-11-30: "Use every Google's free
+# models to their last drop"). Live probe 2026-11-30 against the project's own
+# key: Google Search grounding is NOT on the free tier for Gemini 3+ models
+# (429), gemini-2.5-flash-lite is 404 for this project, and ONLY
+# gemini-2.5-flash grounds (200 + groundingMetadata). The model is config,
+# not a hardcoded fact: swap GOOGLE_FREE_MARKET_MODELS to a billing-enabled
+# 3.x model if 2.5 access dies (owner decision — billing costs money).
+MARKET_GROUNDED_MODEL = 'gemini-2.5-flash'
+
+
+def grounded_generate(prompt, *, session=None, api_key=None, model=None):
+    """Run one grounded prompt through the routed generate path, raw JSON out.
+
+    Slice 2 model transport for the market search: WordPress builds the
+    prompt, the host only runs the model and returns the raw response
+    (candidates + groundingMetadata). The payload carries
+    tools=[{"googleSearch": {}}]; the router task is 'market', pinned to
+    gemini-2.5-flash — the only model that grounds on this project's free
+    tier (live probe 2026-11-30). Returns the raw parsed response dict.
+    Raises GeminiError on any model failure and QuotaDeferred when the
+    router has no budget left. Grounded calls are slow: 120s read timeout.
+
+    NOTE (live probe 2026-11-30): Google REJECTS responseMimeType /
+    responseSchema together with the googleSearch tool — 400
+    "Tool use with a response mime type: 'application/json' is
+    unsupported". So the payload carries NO responseMimeType and NO
+    responseSchema; the prompt itself demands JSON-only output and the
+    callers parse tolerantly (code fences stripped). The expected record
+    shape is [{product_index, title, url, merchant, price, regular_price,
+    currency, pack_count}].
+    """
+    pinned_model = model
+    key = (api_key or google_api_key()).strip()
+    model = model or MARKET_GROUNDED_MODEL
+    if not key:
+        raise GeminiError('GOOGLE_API_KEY is not configured')
+    if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9._-]+', model):
+        raise GeminiError('Invalid Gemini model')
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100000:
+        raise GeminiError('Grounded prompt is empty or too long')
+    if session is None:
+        import requests
+        session = requests.Session()
+    endpoint = (
+        'https://generativelanguage.googleapis.com/v1beta/models/'
+        f'{quote(model, safe="-._")}:generateContent'
+    )
+    try:
+        response = _generation_post(session, endpoint, key, {
+            'contents': [{'parts': [{'text': prompt}]}],
+            'tools': [{'googleSearch': {}}],
+            'generationConfig': {
+                'temperature': 0,
+                'candidateCount': 1,
+                # Grounded calls "think" hard: a 5-product batch burned
+                # ~12,700 thinking tokens before writing ~400 answer tokens
+                # (live probe 2026-11-30), and thinking counts toward the
+                # output cap — 8192 hit MAX_TOKENS. 32768 leaves room for
+                # the search reasoning while staying inside the 250k TPM
+                # budget (5 RPM x 32k worst case is still under it).
+                'maxOutputTokens': 32768,
+            },
+        }, task='market', pinned_model=pinned_model, timeout=(10, 120))
+    except QuotaDeferred:
+        raise
+    except Exception as exc:
+        raise GeminiError('Gemini request failed') from exc
+    if response.status_code != 200:
+        raise GeminiError(f'Gemini model {model} request failed (HTTP {response.status_code})')
+    try:
+        data = response.json()
+    except (ValueError, TypeError):
+        raise GeminiError('Gemini returned an invalid response') from None
+    if not isinstance(data, dict) or not isinstance(data.get('candidates'), list):
+        raise GeminiError('Gemini returned an invalid response')
+    return data
 
 
 def extract_generate(prompt, *, session=None, api_key=None, model=None):

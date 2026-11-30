@@ -300,6 +300,10 @@ function molavi_domain_market_tick(int $now): void {
         update_option('molavi_market_seed_at',$now+MOLAVI_REFERENCE_REFRESH_SECONDS,false);
     }
     molavi_domain_market_run($now);
+    // Gemini-grounded search fills the remainder Basalam/Tavily missed:
+    // no-quote identities only, at most once per Pacific day, own budget.
+    // It never changes molavi_domain_market_run or the 25/day Basalam budget.
+    molavi_domain_market_gemini_run($now);
 }
 
 function molavi_domain_market_price_api(string $method,array $input,string $actor): array {
