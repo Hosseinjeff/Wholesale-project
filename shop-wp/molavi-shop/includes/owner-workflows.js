@@ -1349,7 +1349,11 @@
         // ordinary market-prices wording does not apply at all.
         const holdRoute = workbenchHoldRoute(product);
         if (holdRoute && key === holdRoute.key) {
-            if (holdRoute.key === 'market_prices') return 'نقل‌قول‌های بازار همخوان نیستند؛ یک نقل‌قول را انتخاب کنید.';
+            if (holdRoute.key === 'market_prices') {
+                if (!product.status?.latest_offer_id && !product.ai.some(item=>item.offer_id))
+                    return 'برای بررسی قیمت عادی، ابتدا پیام منبع این کالا را پیدا کنید.';
+                return 'نقل‌قول‌های بازار همخوان نیستند؛ یک نقل‌قول را انتخاب کنید.';
+            }
             if (holdRoute.key === 'supplier_prices') return 'قیمت تأمین‌کننده به بازبینی نیاز دارد؛ منبع فعلی را بررسی و تأیید کنید.';
         }
         // Slice 3 (persistent matching): the catalog change the reconcile
@@ -3378,16 +3382,19 @@
             renderMarketPrice: marketPriceReview,
             marketPriceOffers:(product,key)=>{
                 const status=product.status;
-                if (product.ai.length&&(key==='ai'||!status?.latest_offer_id)) {
+                const offerId=status?.latest_offer_id;
+                if (product.ai.length&&(key==='ai'||!offerId)) {
                     return product.ai.filter(item=>item.offer_id&&(item.market_tracked||!normalizedAiInteger(item.actual_price||item.consumer_price)))
                         .map(item=>({offer_id:item.offer_id,case_id:item.case_id,name:item.product_name||product.name}));
                 }
+                if (!offerId) return [];
                 // G3: a hold-routed market product must reach the quote picker
                 // even when the regular price is current (so none of the
                 // ordinary market-tracked flags apply) — the market hold is
                 // exactly the reason the picker is needed.
-                return (status?.regular_price_missing||status?.regular_price_due||status?.market_tracked||workbenchHoldRoute(product)?.key==='market_prices'||['no_spread','thin_spread'].includes(status?.sale_offer_blocker))&&status.latest_offer_id
-                    ? [{offer_id:status.latest_offer_id,name:product.name}] : [];
+                const needsQuote=status.regular_price_missing||status.regular_price_due||status.market_tracked
+                    ||workbenchHoldRoute(product)?.key==='market_prices'||['no_spread','thin_spread'].includes(status.sale_offer_blocker);
+                return needsQuote ? [{offer_id:offerId,name:product.name}] : [];
             },
             renderReferenceTools: productReferenceTools,
             reconcile:reconcileStorefront,

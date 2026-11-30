@@ -266,7 +266,7 @@ function molavi_owner_workflow_proxy_ajax(): void {
         $sections=is_string($query['sections']??null)?explode(',',$query['sections']):[];
         $result=molavi_owner_dashboard_bootstrap(($query['force']??'')==='1',$sections);
         nocache_headers();
-        wp_send_json($result['body'],$result['status']);
+        wp_send_json($result['body'],$result['status'],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
         return;
     }
     if (!in_array($path, molavi_owner_workflow_proxy_paths(), true)) {

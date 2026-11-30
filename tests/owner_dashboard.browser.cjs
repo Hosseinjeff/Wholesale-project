@@ -203,7 +203,7 @@ const fixtures={
      const routes={product_status:'/pipeline/product-status-snapshots',ai_confirmations:'/pipeline/ai-confirmations',
       reference_items:'/reference/item-reviews',supplier_prices:'/pipeline/supplier-price-evidence',
       sheet_conflicts:'/pipeline/sheet-conflicts',publication_holds:'/pipeline/publication-holds',
-      reference_decisions:'/reference/decisions',operations:'/pipeline/operations-dashboard'};
+      reference_decisions:'/reference/decisions',operations:'/pipeline/operations-dashboard',autopilot:'/pipeline/autopilot'};
      return await route.fulfill({json:{ok:true,sources:Object.fromEntries(Object.entries(routes).map(([k,v])=>[k,{ok:true,...fixtures[v]}]))}});
     }
     if(path==='/pipeline/reconciliation'){
@@ -298,6 +298,22 @@ const fixtures={
     ['product_status','/pipeline/product-status-snapshots'],['ai_confirmations','/pipeline/ai-confirmations'],['reference_items','/reference/item-reviews'],['supplier_prices','/pipeline/supplier-price-evidence'],['sheet_conflicts','/pipeline/sheet-conflicts'],['publication_holds','/pipeline/publication-holds'],['reference_decisions','/reference/decisions'],['reconciliation','/pipeline/reconciliation']].map(([key,path])=>[key,{url:'https://api.test'+path}]))},{dashboardBootstrap,dashboardActivity,dashboardDismissals,ownerCacheKey});
   for(const file of ['reference-snapshots.js','owner-dashboard.js','owner-workflows.js'])await page.addScriptTag({content:fs.readFileSync(base+file,'utf8')});
   await page.waitForSelector('.md-product-card');
+ }
+ if (process.env.MOLAVI_CARD_LOADING_ONLY==='1') {
+  fixtures['/pipeline/supplier-price-evidence'].offers.push({product_id:'source-needed',offer_id:'old-source',
+   name:'کالای بدون پرونده',channel:'@supplier',acknowledged:true});
+  fixtures['/pipeline/autopilot']={holds:[{product_id:'source-needed',gate:'market',reason:'نقل‌قول تأیید نشده'}]};
+  await mount('&scope=all',true);
+  const card=page.locator('.md-product-card').filter({has:page.getByRole('heading',{name:'کالای بدون پرونده',exact:true})});
+  await card.getByText('برای بررسی قیمت عادی، ابتدا پیام منبع این کالا را پیدا کنید.').waitFor();
+  await card.getByRole('button',{name:'بررسی قیمت عادی',exact:true}).click();
+  await card.getByRole('button',{name:'جست‌وجوی پیام منبع',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'سس کچاپ',exact:true}).waitFor();
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(writes,[]);
+  await browser.close();
+  console.log('PASS a market hold without a catalog record does not prevent dashboard loading');
+  return;
  }
  if (process.env.MOLAVI_CARD_FLOW_ONLY==='1') {
   const product=fixtures['/pipeline/product-status-snapshots'].products[0];
