@@ -795,6 +795,39 @@ conflict_same((int)conflict_sheet_value('Sale Price'),85000,'tick third price sh
 conflict_same(conflict_count('supplier_price_evidence'),0,'tick third price no evidence');
 conflict_same(conflict_count('jobs'),0,'tick third price no job');
 
+// --- Slice 3: master gate — a live tick never auto-settles while the
+// autopilot master is off (default settings here); it logs a master_off
+// skip and leaves the conflict open. With master on, the same live tick
+// settles. Test provenance (the settle test above) exercises the settle
+// path regardless of master.
+conflict_reset_all();
+molavi_domain_verify_price('prod-beer-167421','rev-15','wp:7','Confirmed price evidence for master-gate test.',conflict_iso($now-86400),hash('sha256','tick-master-gate-evidence'),'manual');
+$rev=molavi_domain_source_revision(conflict_sheet_record());
+$d=molavi_domain_conflict_decide(conflict_reading(),conflict_confirmed(),conflict_ctx(['now'=>$now]));
+$gateR=conflict_record($d,conflict_reading(),conflict_confirmed(),conflict_ctx(['now'=>$now]),$now);
+conflict_same($gateR['state'],'open','master gate starts open');
+conflict_seed_link_check(['checked_at'=>(int)$now-3600,'source_revision'=>$rev]);
+$tickOff=molavi_domain_conflict_tick($now,'live');
+conflict_same($tickOff['settled'],0,'master gate live off settled 0');
+conflict_same($tickOff['skipped'],1,'master gate live off skipped 1');
+conflict_same($tickOff['master_off'],1,'master gate live off master_off 1');
+conflict_same($tickOff['errors'],[],'master gate live off no errors');
+conflict_same((int)conflict_sheet_value('Sale Price'),85000,'master gate live off sheet unchanged');
+conflict_same(conflict_unresolved()[0]['code'],'master_off','master gate live off code master_off');
+conflict_same(conflict_count_where("SELECT COUNT(*) c FROM autopilot_log WHERE action='tick_skip' AND gate='conflict'"),1,'master gate live off logged tick_skip');
+// A second live tick with master still off does not re-log the same skip.
+$tickOff2=molavi_domain_conflict_tick($now,'live');
+conflict_same($tickOff2['settled'],0,'master gate live off 2 settled 0');
+conflict_same($tickOff2['master_off'],1,'master gate live off 2 master_off 1');
+conflict_same(conflict_count_where("SELECT COUNT(*) c FROM autopilot_log WHERE action='tick_skip' AND gate='conflict'"),1,'master gate live off 2 no re-log');
+// With master on, the same live tick settles.
+$GLOBALS['options']['molavi_autopilot_settings_v1']=['master_enabled'=>true];
+$tickOn=molavi_domain_conflict_tick($now,'live');
+conflict_same($tickOn['settled'],1,'master gate live on settled 1');
+conflict_same($tickOn['master_off'],0,'master gate live on master_off 0');
+conflict_same((int)conflict_sheet_value('Sale Price'),75000,'master gate live on sheet 75000');
+unset($GLOBALS['options']['molavi_autopilot_settings_v1']);
+
 // --- Slice 3: the aggregated report through the API GET the dashboard
 // loads (GET /pipeline/autopilot), the watch POST, and the card actions.
 $fixture=conflict_digest_fixture($now);

@@ -1145,7 +1145,7 @@ const MOLAVI_CONFLICT_TICK_LIMIT = 20;
 // row with no recorded reason at all is fail-visible: it goes to the
 // owner queue, never to skipped.
 const MOLAVI_CONFLICT_OWNER_ACTION_SKIPS = ['pack_changed','basis_ambiguous','basis_mismatch',
-    'deleted_post','out_of_stock','third_price','ambiguous_product','invalid_price','reversed'];
+    'deleted_post','out_of_stock','third_price','ambiguous_product','invalid_price','reversed','master_off'];
 
 function molavi_domain_conflict_skip_code(string $note): string {
     if(preg_match_all('/\[skip: ([^\]]+)\]/',$note,$m)&&!empty($m[1]))return (string)end($m[1]);
@@ -1522,7 +1522,11 @@ function molavi_domain_conflict_refresh_note(SQLite3 $db,array $row,array $decis
 // product; a stale row is NOT re-seeded here, the link-check tick
 // owns re-running due checks), then re-run decide, and call
 // execute_settle ONLY when decide returns auto_settled (it
-// re-validates at execution time). Never execute on judge-only,
+// re-validates at execution time). Master gate: a live/probe tick
+// auto-settles only when the autopilot master is on; with the master
+// off the conflict stays open with skip code 'master_off' and a
+// tick_skip log row. Test provenance exercises the settle path
+// regardless of master (harness only). Never execute on judge-only,
 // never on stale data: a stale check, a revision mismatch, a third
 // price, or a fresh override all fail closed and leave the conflict
 // open. Every tick ACTION is logged to autopilot_log (gate
@@ -1537,10 +1541,16 @@ function molavi_domain_conflict_refresh_note(SQLite3 $db,array $row,array $decis
 function molavi_domain_conflict_tick(?float $clock=null,string $provenance='live'): array {
     if(!in_array($provenance,['live','probe','test'],true))$provenance='probe';
     $now=$clock??microtime(true);
-    $summary=['checked'=>0,'seeded'=>0,'settled'=>0,'skipped'=>0,'errors'=>[]];
+    $summary=['checked'=>0,'seeded'=>0,'settled'=>0,'skipped'=>0,'master_off'=>0,'errors'=>[]];
     try {
         $settings=function_exists('molavi_autopilot_settings')?molavi_autopilot_settings():[];
         $tolerance=(float)(($settings['conflict_tolerance']??0.05)?:0.05);
+        // Master gate: a live/probe tick auto-settles only when the
+        // autopilot master is on. Test provenance (the harness) exercises
+        // the settle path regardless of master, the way the autopilot
+        // rules treat live vs shadow; production live/probe runs respect
+        // the master switch, so pausing the master pauses auto-settle.
+        $canSettle=$provenance==='test'||!empty($settings['master_enabled']);
         $settingsVersion=function_exists('molavi_autopilot_settings_version')
             ?molavi_autopilot_settings_version($settings):'';
         $records=[];
@@ -1560,7 +1570,7 @@ function molavi_domain_conflict_tick(?float $clock=null,string $provenance='live
             if(!isset($byId[$id]))$byId[$id]=$record;
         }
         return molavi_domain_read('pipeline',static function(SQLite3 $db)use($now,$provenance,$tolerance,
-            $settingsVersion,$byId,$idCounts,$summary): array {
+            $settingsVersion,$byId,$idCounts,$summary,$canSettle): array {
             molavi_domain_conflict_ensure_tables($db);
             molavi_domain_conflict_ensure_log($db);
             $open=molavi_domain_rows($db,"SELECT * FROM message_conflicts WHERE state='open'
@@ -1617,6 +1627,23 @@ function molavi_domain_conflict_tick(?float $clock=null,string $provenance='live
                         'case_id'=>'conflict:'.$conflictId,'settings_version'=>$settingsVersion];
                     $decision=molavi_domain_conflict_decide($readings['detected'],$readings['confirmed'],$context);
                     if(($decision['outcome']??'')==='auto_settle') {
+                        if(!$canSettle) {
+                            // Master gate: the autopilot master is off, so a
+                            // live/probe tick must not auto-settle. Fail
+                            // closed — the conflict stays open, and the skip
+                            // is logged once (refresh_note returns false
+                            // while the code is unchanged, so a paused master
+                            // does not spam the log one row per tick).
+                            $summary['skipped']++;
+                            $summary['master_off']++;
+                            $gateDecision=['outcome'=>'open','skip_reason'=>'master_off',
+                                'note'=>'Autopilot master is off; auto-settle is paused — conflict stays open for the owner.'];
+                            if(molavi_domain_conflict_refresh_note($db,$row,$gateDecision,$now))
+                                molavi_domain_autopilot_log($db,(string)($row['kind']??''),'conflict',$productId,
+                                    'conflict:'.$conflictId,['conflict_id'=>$conflictId,'code'=>'master_off'],
+                                    null,'tick_skip','fail_closed:master_off',$now,$provenance);
+                            continue;
+                        }
                         $executed=molavi_domain_conflict_execute_settle($db,$conflictId,
                             $readings['detected'],$readings['confirmed'],$context,$now,$provenance);
                         if(!empty($executed['executed'])) {
