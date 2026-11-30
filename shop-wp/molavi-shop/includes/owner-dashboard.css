@@ -212,6 +212,20 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     #molavi-owner-workflow .md-activity {padding-inline:12px;font-size:12px;}
     #molavi-owner-workflow .md-activity-source {min-height:44px;}
     #molavi-owner-workflow .md-activity-icon {width:44px;height:44px;}
+    /* Phone width: the card section tabs must not wrap into a cramped
+       two-row strip — 7–8 tabs total ~680–830px wide against ~430px of
+       card width at 500px (~820px at 886px), so wrapping is inevitable.
+       One horizontally scrollable row instead, 44px-tall tabs, labels
+       never wrapping inside a tab. */
+    #molavi-owner-workflow .md-card-tabs {flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:thin;}
+    #molavi-owner-workflow .md-card-tab {flex:0 0 auto;height:44px;white-space:nowrap;}
+    /* The "فقط توقفدار" label is the tap target for its checkbox: the
+       whole label row is 44px tall and the box itself grows to 28px. */
+    #molavi-owner-workflow .md-filter-held {min-height:44px;}
+    #molavi-owner-workflow.molavi-dashboard .md-filter-held input[type="checkbox"] {flex-basis:28px;width:28px;min-width:28px;max-width:28px;height:28px;min-height:28px;}
+    /* The dismiss × button is already a 44px box; its 16px glyph is what
+       looked small — enlarge the glyph on phone width. */
+    #molavi-owner-workflow .md-activity-icon .dashicons {font-size:20px;width:20px;height:20px;}
     #molavi-owner-workflow .md-nav-item {font-size:12px;}
     #molavi-owner-workflow .md-main {padding:18px 12px;}
     #molavi-owner-workflow .md-filters {grid-template-columns:repeat(2,minmax(0,1fr));}
@@ -233,6 +247,15 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
    under the fixed admin bar. */
 @media (hover:none) and (pointer:coarse){
     body.admin-bar #molavi-owner-workflow .md-navigation {top:0;}
+    /* Same phone-width tab fix above 782px (e.g. an 886px phone): the
+       tab row scrolls horizontally in one 44px row instead of wrapping,
+       the "فقط توقفدار" label row is a 44px tap target with a 28px box,
+       and the dismiss × glyph is 20px inside its 44px button. */
+    #molavi-owner-workflow .md-card-tabs {flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:thin;}
+    #molavi-owner-workflow .md-card-tab {flex:0 0 auto;height:44px;white-space:nowrap;}
+    #molavi-owner-workflow .md-filter-held {min-height:44px;}
+    #molavi-owner-workflow.molavi-dashboard .md-filter-held input[type="checkbox"] {flex-basis:28px;width:28px;min-width:28px;max-width:28px;height:28px;min-height:28px;}
+    #molavi-owner-workflow .md-activity-icon .dashicons {font-size:20px;width:20px;height:20px;}
 }
 #molavi-owner-workflow .md-source-context {display:grid;gap:8px;padding:15px;margin-top:15px;border:1px solid var(--md-line);border-radius:8px;background:white;}
 #molavi-owner-workflow .md-last-read {align-self:center;color:var(--md-muted);font-size:11px;}
