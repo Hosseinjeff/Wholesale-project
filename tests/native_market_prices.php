@@ -340,12 +340,28 @@ require $root.'molavi-domain-ai-published-reviews.php';
 $GLOBALS['sheets']=$tables;
 molavi_domain_tx('pipeline',static fn(SQLite3 $db)=>molavi_domain_sql($db,"UPDATE jobs SET state='done' WHERE kind='publish'"));
 $request=['action'=>'request_publication','product_id'=>'rani-1','offer_id'=>'rani'];
-$receipt=molavi_domain_status_api('POST',[],$request,'wp:7');
-check_market($receipt['state']==='queued'&&str_starts_with($receipt['publish_job'],'publish:owner-catalog:')
-    &&molavi_domain_status_api('POST',[],$request,'wp:7')['publish_job']===$receipt['publish_job'],
-    'a verified card can request publication and repeated requests reuse the active job');
-$GLOBALS['sheets']['Products'][1][array_search('Sale Price',$tables['Products'][0],true)]=200000;
 try {molavi_domain_status_api('POST',[],$request,'wp:7');$blocked=false;}
+catch (MolaviWorkflowError $e) {$blocked=$e->getMessage()==='product_publication_no_image';}
+check_market($blocked,'publication without a picture is refused with its own reason');
+// Imaged twin of rani-1: the same prices and evidence, but with a picture,
+// so the publish path itself is still exercised after the no-picture gate.
+$imagedRecord=array_replace($record,['Product ID'=>'rani-2','Latest Offer ID'=>'rani-img','Image File ID'=>'AgADimagedFixture01']);
+$imagedManual=array_replace($manual,['Offer ID'=>'rani-img']);
+$imagedHeaders=array_merge($tables['Products'][0],['Image File ID']);
+$imagedProducts=[$imagedHeaders,array_merge($tables['Products'][1],['']),
+    array_map(static fn($field)=>$imagedRecord[$field]??'', $imagedHeaders)];
+$imagedOffers=[$tables['Offers'][0],array_map(static fn($field)=>$imagedManual[$field]??'', $tables['Offers'][0])];
+$GLOBALS['sheets']=['Products'=>$imagedProducts,'Offers'=>$imagedOffers];
+$imagedRevision=molavi_domain_source_revision($imagedRecord);
+molavi_domain_tx('pipeline',static fn(SQLite3 $db)=>molavi_domain_sql($db,
+    'INSERT OR REPLACE INTO supplier_price_evidence VALUES (?,?,?,?,?)',[$imagedRecord['Product ID'],$imagedRevision,gmdate('c',time()-180),'manual','wp:7']));
+$imagedRequest=['action'=>'request_publication','product_id'=>'rani-2','offer_id'=>'rani-img'];
+$receipt=molavi_domain_status_api('POST',[],$imagedRequest,'wp:7');
+check_market($receipt['state']==='queued'&&str_starts_with($receipt['publish_job'],'publish:owner-catalog:')
+    &&molavi_domain_status_api('POST',[],$imagedRequest,'wp:7')['publish_job']===$receipt['publish_job'],
+    'a verified card with a picture can request publication and repeated requests reuse the active job');
+$GLOBALS['sheets']['Products'][2][array_search('Sale Price',$imagedHeaders,true)]=200000;
+try {molavi_domain_status_api('POST',[],$imagedRequest,'wp:7');$blocked=false;}
 catch (MolaviWorkflowError $e) {$blocked=$e->getMessage()==='product_publication_prerequisite';}
 check_market($blocked,'the publication action rechecks current prices and refuses a changed supplier quote');
 foreach(glob(ABSPATH.'wp-admin/includes/*.php') as $file) unlink($file);
