@@ -1,0 +1,222 @@
+<?php
+/** Plugin Name: Molavi Keyless Market-Price Supplements */
+declare(strict_types=1);
+defined('ABSPATH') || exit;
+
+/**
+ * Keyless supplements to Google grounding for regular-price discovery
+ * (owner directive 2026-11-30: "Find a supplement to google grounding.
+ * We can't wait on google."). Google grounding is capped at ~15-20
+ * prompts/day, so the system fans out across every working keyless source
+ * — Torob, Digikala, Tavily keyless, Emalls — and merges the candidates.
+ * If one source is down, capped or throttled, the others carry the run;
+ * no single source is ever a bottleneck.
+ *
+ * Live probe findings baked in (2026-11-30, host egress):
+ * - Torob: JSON API, prices in تومان, skip is_adv ads, 490/429 after 2-3
+ *   quick requests — the host paces it at 1 request per 45s.
+ * - Digikala v2 discovery search (+ Fresh as a second pass): JSON, prices
+ *   in RIAL (÷10 → تومان), no block seen at 2s pacing.
+ * - Tavily keyless: POST + X-Tavily-Access-Mode: keyless, no key; prices
+ *   live in the result snippets (~5 quick queries then 429).
+ * - Emalls: HTML search page, prices in تومان, no throttle at 3s;
+ *   exact-phrase search is brittle (silent zero-result pages).
+ * Dead ends, deliberately not built: Brave, Bing, Google CSE, Together,
+ * SearxNG, Common Crawl, Snapp Market, Okala, Hyperstar, DuckDuckGo
+ * HTML/Lite (bot-blocks the shared egress IP), Bamilo, Modiseh.
+ *
+ * Shape: WordPress owns the validation and the store; the host only
+ * fetches listing data and matches it (POST /pipeline/market-sources,
+ * same bridge auth as /pipeline/market-search). Results land in the
+ * existing market_price_lookups.candidates_json store with
+ * provider='torob' / 'digikala' / 'tavily' / 'emalls', through the shared
+ * Gemini validator and store (molavi-domain-market-gemini.php) — the same
+ * deterministic checks (URL, price sanity, pack, terms, sizes) apply, and
+ * no price is stored unless it passes them. A failed check rejects the
+ * quote, it never gets stored. A quote the Tier 1 page check cannot
+ * confirm keeps verified='source' (host-fetched listing) or 'snippet'
+ * (Tavily: the price came from a search snippet, not a fetched page).
+ * No billing, no keys.
+ */
+
+const MOLAVI_MARKET_SUPPLEMENT_BATCH_SIZE = 5;
+const MOLAVI_MARKET_SUPPLEMENT_MAX_CANDIDATES = 10;
+/** Wall-clock budget per run invocation (seconds). Torob pacing makes a
+ * full pass over the no-quote pool ~70 minutes; the run stops at the
+ * budget and later ticks resume (processed rows leave state='no_match',
+ * unprocessed rows stay). One batch of 5 takes ~4 minutes worst case, so
+ * a run may overshoot the budget by up to one batch. */
+const MOLAVI_MARKET_SUPPLEMENT_TIME_BUDGET_SECONDS = 600;
+/** Host call timeout: one batch of 5, Torob-paced, is ~4 minutes. */
+const MOLAVI_MARKET_SUPPLEMENT_CALL_TIMEOUT = 600;
+
+/**
+ * Ask the host for one fan-out across the keyless sources
+ * (POST /pipeline/market-sources). Returns the decoded results array:
+ * one entry per identity with 'quotes' and per-source 'errors'. Throws
+ * MolaviExtractError on any failure (unconfigured bridge, transport
+ * error, non-200, invalid JSON, route error). A throttled or down source
+ * is NOT an error here — it arrives inside results[].errors and the run
+ * continues with the sources that answered. Never logs the bridge token.
+ */
+function molavi_domain_market_supplement_call(array $identities): array {
+    if (!$identities) throw new MolaviExtractError('Empty market supplement identities');
+    $bridge = molavi_domain_railway_bridge();
+    if ($bridge === null) throw new MolaviExtractError('Railway bridge not configured');
+    [$base, $token] = $bridge;
+    $body = wp_json_encode(['identities' => array_values($identities)]);
+    if (!is_string($body)) throw new MolaviExtractError('Market supplement request could not be encoded');
+    $url = rtrim($base, '/').'/pipeline/market-sources';
+    $exception = molavi_domain_railway_http_exception('/pipeline/market-sources');
+    add_filter('pre_http_request', $exception, PHP_INT_MAX, 3);
+    try {
+        $response = wp_safe_remote_post($url, [
+            'timeout' => MOLAVI_MARKET_SUPPLEMENT_CALL_TIMEOUT,
+            'redirection' => 0,
+            'headers' => [
+                'X-Molavi-Reference-Token' => $token,
+                'X-Molavi-Actor' => molavi_domain_railway_actor(),
+                'Content-Type' => 'application/json',
+            ],
+            'body' => $body,
+        ]);
+    } finally {
+        remove_filter('pre_http_request', $exception, PHP_INT_MAX);
+    }
+    if (is_wp_error($response)) throw new MolaviExtractError('Market supplement transport failed: '.$response->get_error_message());
+    $data = json_decode((string) wp_remote_retrieve_body($response), true);
+    if (!is_array($data)) throw new MolaviExtractError('Market supplement route returned invalid JSON');
+    if (($data['ok'] ?? false) !== true) throw new MolaviExtractError('Market supplement failed: '.(string)($data['error'] ?? ''));
+    if (!is_array($data['results'] ?? null)) throw new MolaviExtractError('Market supplement route returned no results');
+    return $data['results'];
+}
+
+/**
+ * Validate one host quote with the shared deterministic checks. The host
+ * already matched the title and converted the price to تومان; WordPress
+ * re-checks everything (URL, terms, sizes, pack, price sanity) through
+ * molavi_domain_market_gemini_validate and rejects on ANY failure. The
+ * returned quote keeps its provider and its verification level
+ * ('source' for a host-fetched listing, 'snippet' for a Tavily snippet);
+ * only the Tier 1 page check in the store can earn 'page'.
+ */
+function molavi_domain_market_supplement_validate(array $quote, array $identity): ?array {
+    $provider = (string)($quote['provider'] ?? '');
+    if (!in_array($provider, MOLAVI_MARKET_CANDIDATE_PROVIDERS, true) || $provider === 'gemini') return null;
+    $record = [
+        'title' => $quote['title'] ?? null,
+        'url' => $quote['url'] ?? null,
+        'merchant' => $quote['merchant'] ?? null,
+        'price' => $quote['price'] ?? null,
+        'regular_price' => null,
+        'currency' => 'TMN',
+        'pack_count' => $quote['pack_count'] ?? null,
+        'provider' => $provider,
+    ];
+    $grounding = [
+        'uris' => [is_string($quote['url'] ?? null) ? $quote['url'] : ''],
+        'titles' => [is_string($quote['title'] ?? null) ? $quote['title'] : ''],
+    ];
+    $validated = molavi_domain_market_gemini_validate($record, $identity, $grounding);
+    if ($validated === null) return null;
+    $validated['verified'] = in_array($quote['verified'] ?? '', ['source', 'snippet'], true)
+        ? $quote['verified'] : 'source';
+    return $validated;
+}
+
+/**
+ * Store one identity's validated quotes: the shared Gemini store (Tier 1
+ * page check, merge by URL, cap 10, state ready / no_match with the 7-day
+ * backoff). Shared on purpose — the supplement candidates live in the
+ * same candidates_json store, under the same rules, as the Gemini ones.
+ */
+function molavi_domain_market_supplement_store(SQLite3 $db, string $key, array $identity, array $quotes, int $now, ?callable $check = null): void {
+    molavi_domain_market_gemini_store($db, $key, $identity, $quotes, $now, $check);
+}
+
+/**
+ * One supplement pass over the no-quote identities: state='no_match',
+ * active=1, batched 5 per host call. There is no once-per-day guard like
+ * the Gemini run's — a full pass is Torob-paced to ~70 minutes and spans
+ * ticks — so progress is a per-day cursor instead: the option
+ * 'molavi_market_supplement_cursor' holds {day, key}, the last processed
+ * lookup_key of the current pass, and rows are selected by
+ * lookup_key > cursor in key order. A run stops at the wall-clock budget
+ * (or on a host error) and the next tick resumes after the cursor; when a
+ * run processes every remaining row the pass is done and
+ * 'molavi_market_supplement_done_day' is set, so the pass runs at most
+ * once per Pacific day. A row that found nothing keeps state='no_match'
+ * with the 7-day backoff (which gates the Basalam/Tavily runner); like
+ * the Gemini run, the next day's pass retries it. On a host error the run
+ * stops and retries next tick — it never spins. $call injects the host
+ * call (defaults to molavi_domain_market_supplement_call); $check injects
+ * the Tier 1 page check. Never changes molavi_domain_market_run, the
+ * 25/day Basalam budget, or the Gemini run.
+ */
+function molavi_domain_market_supplement_run(int $now, ?callable $call = null, ?callable $check = null): void {
+    $day = molavi_domain_market_gemini_pacific_day($now);
+    if ((string)get_option('molavi_market_supplement_done_day', '') === $day) return;
+    $cursor = get_option('molavi_market_supplement_cursor', []);
+    $cursorKey = (is_array($cursor) && ($cursor['day'] ?? '') === $day) ? (string)($cursor['key'] ?? '') : '';
+    $rows = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_rows($db,
+        "SELECT lookup_key,identity_json FROM market_price_lookups WHERE active=1 AND state='no_match' AND lookup_key>? ORDER BY lookup_key",
+        [$cursorKey]));
+    if (!$rows) {
+        update_option('molavi_market_supplement_done_day', $day, false);
+        update_option('molavi_market_supplement_cursor', [], false);
+        return;
+    }
+    if ($call === null && molavi_domain_railway_bridge() === null) return;
+    $call = $call ?? 'molavi_domain_market_supplement_call';
+    $started = microtime(true);
+    $handled = 0;
+    foreach (array_chunk($rows, MOLAVI_MARKET_SUPPLEMENT_BATCH_SIZE) as $batch) {
+        if (microtime(true) - $started >= MOLAVI_MARKET_SUPPLEMENT_TIME_BUDGET_SECONDS) break;
+        $identities = [];
+        $keys = [];
+        foreach ($batch as $row) {
+            try {
+                $identity = molavi_domain_decode($row['identity_json']);
+            } catch (Throwable $e) {
+                continue;
+            }
+            if (!is_array($identity) || empty($identity['terms'])) continue;
+            $identities[] = $identity;
+            $keys[] = $row['lookup_key'];
+        }
+        $results = null;
+        if ($identities) {
+            try {
+                $results = $call($identities);
+            } catch (MolaviExtractError $e) {
+                break;  // Host error: stop, cursor stays — next tick retries this batch.
+            }
+        }
+        if (is_array($results)) {
+            foreach ($identities as $index => $identity) {
+                $key = $keys[$index];
+                $result = $results[$index] ?? null;
+                $quotes = [];
+                if (is_array($result)) {
+                    foreach (is_array($result['quotes'] ?? null) ? $result['quotes'] : [] as $quote) {
+                        if (!is_array($quote)) continue;
+                        $validated = molavi_domain_market_supplement_validate($quote, $identity);
+                        if ($validated !== null) $quotes[] = $validated;
+                    }
+                }
+                molavi_domain_tx('reference', static function (SQLite3 $db) use ($key, $identity, $quotes, $now, $check): void {
+                    molavi_domain_market_supplement_store($db, $key, $identity, $quotes, $now, $check);
+                });
+            }
+        }
+        // Every row in the batch is handled — stored, skipped (no usable
+        // identity), or answered with malformed results (retried tomorrow,
+        // never spun on here). The cursor advances past the whole batch.
+        $handled += count($batch);
+        update_option('molavi_market_supplement_cursor', ['day' => $day, 'key' => end($batch)['lookup_key']], false);
+    }
+    if ($handled >= count($rows)) {
+        update_option('molavi_market_supplement_done_day', $day, false);
+        update_option('molavi_market_supplement_cursor', [], false);
+    }
+}
