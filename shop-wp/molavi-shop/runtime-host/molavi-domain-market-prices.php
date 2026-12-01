@@ -1024,6 +1024,106 @@ function molavi_domain_market_tick(int $now): void {
     if (function_exists('molavi_domain_market_supplement_run')) molavi_domain_market_supplement_run($now);
 }
 
+/**
+ * Manual regular price (owner-typed on the card, 2026-12-02): the owner
+ * types a regular price in toman and saves it. This is the only
+ * owner-typed regular price in the system — every other regular price
+ * arrives from a market quote, the catalogue, or the supplier message.
+ * The save reuses the sync-ledger human-price path (regular-price-sync.php)
+ * instead of inventing a new evidence source: the price is written to
+ * the Products sheet Consumer Price (system of record, verified by
+ * re-read) and recorded in the ledger as a human/owner price with a
+ * 14-day deadline, so the regular-price evidence reads current and the
+ * projection writes it to WooCommerce (regular_price +
+ * _molavi_market_shelf_toman) through the normal path. No auto-publish.
+ * Provenance: regular_price_source 'owner' (ledger) + a 'manual' event
+ * with code 'owner_entered' (market_source_events, with the actor).
+ * The price is NOT auto-renewed: after 14 days it expires until the
+ * owner re-enters it or a catalogue/market price takes over.
+ */
+const MOLAVI_MANUAL_REGULAR_PRICE_MIN = 100;
+const MOLAVI_MANUAL_REGULAR_PRICE_MAX = 100000000;
+const MOLAVI_MANUAL_REGULAR_PRICE_FRESH_DAYS = 14;
+
+function molavi_domain_market_manual_price(string $productId,int $now): ?array {
+    if ($productId===''||!function_exists('molavi_domain_regular_price_sync_row')) return null;
+    $row=molavi_domain_regular_price_sync_row($productId);
+    if (!$row||(string)($row['regular_price_source']??'')!=='owner') return null;
+    $deadline=(float)($row['regular_price_deadline']??0);
+    if ($deadline<=$now) return null;
+    $price=(int)($row['regular_price']??0);
+    if ($price<=0) return null;
+    // SELECT * (not the actor column by name): an old database without
+    // the actor column still returns the row; the actor is null there.
+    $event=molavi_domain_read('reference',static fn(SQLite3 $db)=>molavi_domain_row($db,
+        "SELECT * FROM market_source_events WHERE product_id=? AND kind='manual' ORDER BY occurred_at DESC,rowid DESC LIMIT 1",[$productId]));
+    return ['price'=>$price,'deadline'=>(int)$deadline,
+        'actor'=>$event['actor']??null,'occurred_at'=>$event?(int)$event['occurred_at']:null,
+        'previous_price'=>$event&&$event['old_price']!==null?(int)$event['old_price']:null];
+}
+
+function molavi_domain_market_manual_regular_price(array $input,array $subject,string $actor,int $now): array {
+    $price=$input['price']??null;
+    if (!is_int($price)||$price<MOLAVI_MANUAL_REGULAR_PRICE_MIN||$price>MOLAVI_MANUAL_REGULAR_PRICE_MAX)
+        molavi_domain_fail('invalid_manual_regular_price',400);
+    $productId=(string)($subject['product_id']??'');
+    if ($productId==='') molavi_domain_fail('manual_price_no_product',400);
+    $tables=molavi_domain_sheets(['Products','Offers'],true);
+    $headers=array_map('strval',$tables['Products'][0]??[]);
+    $records=molavi_domain_records($tables['Products']??[]);
+    $rowNumber=null;$record=null;
+    foreach ($records as $index=>$candidate) {
+        if ((string)molavi_domain_py_value($candidate['Product ID']??null)===$productId) {$rowNumber=$index+2;$record=$candidate;break;}
+    }
+    if ($rowNumber===null||!is_array($record)) molavi_domain_fail('manual_price_no_product',400);
+    $previous=molavi_domain_positive_price($record['Consumer Price']??null);
+    // Write the sheet (system of record), verified by re-read — an
+    // unverified write records nothing (same rule as the sync tick).
+    molavi_domain_sheet_fields('Products',$rowNumber,$headers,['Consumer Price'=>$price]);
+    $verified=molavi_domain_records(molavi_domain_sheets(['Products'],true,true)['Products']??[]);
+    $ok=false;
+    foreach ($verified as $rec) {
+        if ((string)molavi_domain_py_value($rec['Product ID']??null)===$productId) {
+            $ok=molavi_domain_positive_price($rec['Consumer Price']??null)===$price;break;
+        }
+    }
+    if (!$ok) molavi_domain_fail('manual_price_sheet_unverified',503);
+    // Sync ledger: human/owner price, 14-day deadline (the human-price rule).
+    $existing=function_exists('molavi_domain_regular_price_sync_row')?molavi_domain_regular_price_sync_row($productId):null;
+    $offerId=(string)($subject['offer_id']??'');
+    $offer=null;
+    foreach (molavi_domain_records($tables['Offers']??[]) as $candidate)
+        if ((string)molavi_domain_py_value($candidate['Offer ID']??null)===$offerId) {$offer=$candidate;break;}
+    $offerPrice=$offer?molavi_domain_positive_price($offer['Consumer Price']??null):0;
+    $offerAt=$offer?molavi_domain_timestamp($offer['Import Timestamp']??null):null;
+    $deadline=$now+MOLAVI_MANUAL_REGULAR_PRICE_FRESH_DAYS*86400;
+    if (function_exists('molavi_domain_regular_price_sync_ledger_row')&&function_exists('molavi_domain_regular_price_sync_save')) {
+        $decision=['action'=>'human_wins','price'=>$price,'source'=>'owner','deadline'=>$deadline,
+            'sheet_price'=>$price,'reason'=>'manual_owner_entry','human_observed_at'=>(float)$now];
+        $ledgerInput=['sheet_price'=>$price,
+            'catalogue_price'=>$existing?(int)($existing['catalogue_price']??0):0,
+            'catalogue_updated_at'=>$existing?(float)($existing['catalogue_updated_at']??0):0.0,
+            'offer_price'=>$offerPrice,'offer_imported_at'=>$offerAt!==null?(float)$offerAt:0.0,
+            'ledger'=>$existing,
+            'reference_id'=>$existing?(string)($existing['reference_id']??''):'',
+            'snapshot_id'=>$existing?(string)($existing['snapshot_id']??''):'',
+            'now'=>$now];
+        $ledgerRow=molavi_domain_regular_price_sync_ledger_row($productId,$decision,$ledgerInput,$existing,$now);
+        if ($ledgerRow!==null) molavi_domain_regular_price_sync_save($ledgerRow);
+    }
+    // Audit event (who/when/value/previous), then the projection so
+    // WooCommerce picks the price up through the normal path.
+    $eventActor=function_exists('molavi_domain_market_match_actor')?molavi_domain_market_match_actor($actor):$actor;
+    molavi_domain_tx('reference',static fn(SQLite3 $db)=>molavi_domain_market_record_event(
+        $db,$subject,'manual',$previous>0?$previous:null,$price,'owner_entered',$now,false,$eventActor));
+    $fresh=molavi_domain_sheets(['Products','Offers','Shop'],true);
+    $publishJob=function_exists('molavi_domain_observe_projection')&&function_exists('molavi_domain_projection_digest')
+        ?molavi_domain_observe_projection(molavi_domain_projection_digest($fresh)):null;
+    if (function_exists('delete_transient')) delete_transient('molavi_market_subject_v2_'.hash('sha256',(string)($subject['offer_id']??'')));
+    return ['price'=>$price,'previous_price'=>$previous,'deadline'=>$deadline,
+        'actor'=>$actor,'occurred_at'=>$now,'publish_job'=>$publishJob];
+}
+
 function molavi_domain_market_price_api(string $method,array $input,string $actor): array {
     $offer=$input['offer_id']??'';
     if (!is_string($offer)||$offer===''||strlen($offer)>300) molavi_domain_fail('invalid_query',400);
@@ -1044,6 +1144,15 @@ function molavi_domain_market_price_api(string $method,array $input,string $acto
     $key=molavi_domain_hash($identity);$now=time();
     $sources=molavi_domain_market_source_for($subject['keys'],molavi_domain_market_source_rows(),$identity);
     if (!$subject['missing']&&!$sources) return ['ok'=>true,'state'=>'not_needed'];
+    if ($action==='set_manual_regular_price') {
+        // Owner-typed regular price: the owner has decided the price,
+        // so it is a verified source (not an invented price). This
+        // branch sits before the queue/search branches so it never
+        // falls through to a lookup.
+        $manual=molavi_domain_market_manual_regular_price($input,$subject,$actor,$now);
+        return ['ok'=>true,'state'=>'idle','data'=>$manual,'product_id'=>$subject['product_id']??'',
+            'manual_price'=>molavi_domain_market_manual_price((string)($subject['product_id']??''),$now)];
+    }
     $provided=null;
     if ($action==='add_market_price_url') {
         $raw=is_string($input['url']??null)?trim((string)$input['url']):'';
@@ -1201,7 +1310,12 @@ function molavi_domain_market_price_api(string $method,array $input,string $acto
         'suggested_price'=>$recommended,'candidates'=>$quotes,'selected_url'=>$pinned,'sanity_dropped'=>$sanityDropped,
         'product'=>molavi_domain_market_photo_meta($subject,$sources['photo']??null),
         'tracking'=>$tracking?array_intersect_key($tracking,array_flip(['regular_price','next_at','checked_at','verified_at','failure'])):null,
-        'price_change'=>$priceChange]
+        'price_change'=>$priceChange,
+        // The owner-entered manual price (null when none): the card shows
+        // it with its provenance so a typed price is never mistaken for
+        // a market/catalog price.
+        'manual_price'=>molavi_domain_market_manual_price((string)($subject['product_id']??''),$now),
+        'product_id'=>$subject['product_id']??'']
         +($event?['publish_job'=>'publish:market-source:'.$event]:[]);
 }
 

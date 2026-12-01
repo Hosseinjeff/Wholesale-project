@@ -465,7 +465,8 @@ CREATE TABLE IF NOT EXISTS market_source_events (
     id TEXT PRIMARY KEY, product_id TEXT NOT NULL, offer_id TEXT NOT NULL,
     title TEXT NOT NULL, kind TEXT NOT NULL,
     old_price INTEGER, regular_price INTEGER, code TEXT,
-    occurred_at INTEGER NOT NULL, publish_pending INTEGER NOT NULL DEFAULT 0
+    occurred_at INTEGER NOT NULL, publish_pending INTEGER NOT NULL DEFAULT 0,
+    actor TEXT
 );
 CREATE INDEX IF NOT EXISTS market_source_events_recent ON market_source_events(occurred_at);
 CREATE INDEX IF NOT EXISTS market_source_events_pending ON market_source_events(publish_pending,occurred_at);

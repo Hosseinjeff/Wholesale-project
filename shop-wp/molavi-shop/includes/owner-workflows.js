@@ -330,6 +330,9 @@
             source_current_verification_required: 'زمان پیام برای اثبات تازگی قیمت کافی نیست؛ منبع فعلی را بررسی و گزینهٔ تأیید منبع را علامت بزنید.',
             package_count_required: 'برای قیمت بسته، تعداد داخل بسته را مشخص کنید.',
             invalid_market_price_link: 'پیوند مستقیم و امن صفحهٔ کالا را وارد کنید.',
+            invalid_manual_regular_price: 'قیمت عادی باید عددی بین ۱۰۰ تا ۱۰۰٬۰۰۰٬۰۰۰ تومان باشد.',
+            manual_price_no_product: 'این کالا برای ثبت قیمت عادی پیدا نشد؛ فهرست را تازه کنید.',
+            manual_price_sheet_unverified: 'نوشتن قیمت روی شیت تأیید نشد؛ دوباره تلاش کنید.',
             market_price_source_not_verified: 'قیمت این کالا و تعداد در بسته از این منبع تأیید نشد.',
             market_image_unavailable: 'ذخیرهٔ این تصویر ممکن نبود. تصویر آگهی را بررسی کنید.',
             product_message_target_changed: 'پیوند کالا تغییر کرده است. فهرست پیام‌های کالا را تازه کنید.',
@@ -413,6 +416,7 @@
 
     const actionNames = {
         request_market_prices:'یافتن قیمت بازار',add_market_price_url:'بررسی پیوند فروشگاه',
+        set_manual_regular_price:'ثبت قیمت عادی دستی',
         select_market_price_source:'انتخاب منبع قیمت عادی',use_market_product_image:'تغییر تصویر اصلی کالا',suggest_reference:'درخواست پیشنهاد مرجع',
         assign_ai_reference:'انتخاب مرجع',proceed_without_reference:'ادامه بدون مرجع',
         start_offer_reextraction:'بازاستخراج پیام',start_reextraction:'بازاستخراج گروهی',
@@ -4385,6 +4389,40 @@
             });
             return form;
         }
+        function manualForm(result) {
+            // Manual regular price (2026-12-02): the path forward for a
+            // product stuck for "no regular price" — the owner types the
+            // price himself. The provenance line keeps a typed price
+            // visibly distinct from a market/catalog price.
+            const details = node('details');
+            details.append(node('summary','ثبت قیمت عادی دستی'));
+            const manual=result.manual_price||null;
+            if (manual&&manual.price>0) {
+                const line=['قیمت عادی دستی: '+amount(manual.price)];
+                if (manual.deadline) line.push('معتبر تا '+formatSourceTimestamp(Math.floor(manual.deadline)));
+                line.push('ثبت‌شده توسط مالک');
+                details.append(node('p',line.join(' · ')));
+            }
+            const form = node('form',null,'molavi-market-manual-form');
+            const input = document.createElement('input');
+            input.type='number';input.required=true;input.dir='ltr';input.min='100';input.max='100000000';input.step='1';
+            input.placeholder='قیمت عادی (تومان)';
+            input.value=manual&&manual.price>0?String(manual.price):'';
+            input.setAttribute('aria-label','قیمت عادی دستی به تومان');
+            const save = node('button','ثبت قیمت عادی','button button-primary');save.type='submit';
+            form.append(input,save);
+            form.addEventListener('submit',event=>{
+                event.preventDefault();
+                const price=Math.trunc(Number(input.value));
+                if (!(price>=100&&price<=100000000)) {
+                    body.prepend(notice(errorText('invalid_manual_regular_price'),'error'));
+                    return;
+                }
+                load({action:'set_manual_regular_price',offer_id:offerId,price});
+            });
+            details.append(form);
+            return details;
+        }
         function linkForm() {
             const details = node('details');
             details.append(node('summary','ثبت پیوند فروشگاه'));
@@ -4448,7 +4486,7 @@
                 });
                 body.append(search);
             }
-            if (!['not_needed','ambiguous_identity'].includes(result.state)) body.append(linkForm());
+            if (!['not_needed','ambiguous_identity'].includes(result.state)) body.append(manualForm(result),linkForm());
             if (remaining>0&&['queued','searching'].includes(result.state)) {
                 remaining--;
                 timer=setTimeout(()=>{if(section.open&&section.isConnected)load();},12000);
@@ -4460,7 +4498,8 @@
             const buttons=payload?[...body.querySelectorAll('button:not(:disabled)')]:[];
             buttons.forEach(button=>button.disabled=true);
             const progress=node('p',payload?.action==='add_market_price_url'?'در حال بررسی صفحهٔ فروشگاه…'
-                :payload?.action==='use_market_product_image'?'در حال ذخیرهٔ تصویر…':'در حال دریافت قیمت‌های بررسی‌شده…');
+                :payload?.action==='use_market_product_image'?'در حال ذخیرهٔ تصویر…'
+                :payload?.action==='set_manual_regular_price'?'در حال ثبت قیمت عادی…':'در حال دریافت قیمت‌های بررسی‌شده…');
             progress.setAttribute('role','status');
             if (payload||!body.childNodes.length) body.prepend(progress);
             try {render(await request(payload?'POST':'GET',payload,(payload?endpoint:readUrl).href,'reference_items',{ttl:remaining===6?10000:0}));}

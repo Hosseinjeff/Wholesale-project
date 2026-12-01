@@ -457,7 +457,7 @@
                     const failure={listing_unavailable:'آگهی در دسترس نیست یا مشخصاتش تغییر کرده است.',
                         regular_price_unverified:'قیمت عادی قابل تأیید نبود.',market_price_quota:'سهمیهٔ منبع پر شده است.'};
                     actions.set(id,{id,automaticMarket:true,state:failed?'failed':'completed',
-                        label:failed?'بررسی قیمت عادی ناموفق بود':event.kind==='restored'?'منبع قیمت دوباره در دسترس است':'قیمت عادی به‌روز شد',
+                        label:failed?'بررسی قیمت عادی ناموفق بود':event.kind==='restored'?'منبع قیمت دوباره در دسترس است':event.kind==='manual'?'قیمت عادی دستی ثبت شد':'قیمت عادی به‌روز شد',
                         detail:failed?(failure[event.code]||'منبع قیمت پاسخ معتبر نداد.'):prices.join(' ← ')+' تومان',
                         origin:{view:'products',key:event.product_id?'product:'+event.product_id:'offer:'+event.offer_id,
                             offer:event.offer_id,product:event.title,section:'market_prices',market:true}});

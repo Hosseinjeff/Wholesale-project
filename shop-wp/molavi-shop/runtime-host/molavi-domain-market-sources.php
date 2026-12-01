@@ -86,11 +86,35 @@ function molavi_domain_market_source_price(array $quote): ?int {
     return is_int($price) && $price>0 && $price<=100000000?$price:null;
 }
 
-function molavi_domain_market_record_event(SQLite3 $db,array $source,string $kind,?int $old,?int $price,?string $code,int $now,bool $publish=false): string {
+/**
+ * Manual-price audit column (2026-12-02): market_source_events gains an
+ * `actor` column so an owner-entered manual price records WHO typed it.
+ * Fresh databases get it from the schema; existing ones get it here
+ * (same PRAGMA/ALTER pattern as molavi_domain_supplier_link_check_ensure_columns).
+ */
+function molavi_domain_market_source_events_ensure_columns(SQLite3 $db): void {
+    static $ensured=false;
+    if ($ensured) return;
+    $ensured=true;
+    $columns=array_column(molavi_domain_rows($db,'PRAGMA table_info(market_source_events)'),'name');
+    if (!in_array('actor',$columns,true)) molavi_domain_sql($db,'ALTER TABLE market_source_events ADD COLUMN actor TEXT');
+}
+
+function molavi_domain_market_record_event(SQLite3 $db,array $source,string $kind,?int $old,?int $price,?string $code,int $now,bool $publish=false,?string $actor=null): string {
     $id=bin2hex(random_bytes(16));
-    molavi_domain_sql($db,'INSERT INTO market_source_events
-        (id,product_id,offer_id,title,kind,old_price,regular_price,code,occurred_at,publish_pending) VALUES(?,?,?,?,?,?,?,?,?,?)',
-        [$id,$source['product_id'],$source['offer_id'],$source['title'],$kind,$old,$price,$code,$now,(int)$publish]);
+    if ($actor!==null) {
+        // Ensure the column first: an old database without it would
+        // fail the INSERT. When $actor is null the original INSERT
+        // runs unchanged, so old databases keep working.
+        molavi_domain_market_source_events_ensure_columns($db);
+        molavi_domain_sql($db,'INSERT INTO market_source_events
+            (id,product_id,offer_id,title,kind,old_price,regular_price,code,occurred_at,publish_pending,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+            [$id,$source['product_id'],$source['offer_id'],$source['title'],$kind,$old,$price,$code,$now,(int)$publish,$actor]);
+    } else {
+        molavi_domain_sql($db,'INSERT INTO market_source_events
+            (id,product_id,offer_id,title,kind,old_price,regular_price,code,occurred_at,publish_pending) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            [$id,$source['product_id'],$source['offer_id'],$source['title'],$kind,$old,$price,$code,$now,(int)$publish]);
+    }
     return $id;
 }
 

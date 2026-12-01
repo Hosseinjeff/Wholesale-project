@@ -371,6 +371,92 @@ $GLOBALS['sheets']['Products'][2][array_search('Sale Price',$imagedHeaders,true)
 try {molavi_domain_status_api('POST',[],$imagedRequest,'wp:7');$blocked=false;}
 catch (MolaviWorkflowError $e) {$blocked=$e->getMessage()==='product_publication_prerequisite';}
 check_market($blocked,'the publication action rechecks current prices and refuses a changed supplier quote');
+// Manual regular price (owner-typed on the card, 2026-12-02).
+require $root.'molavi-domain-regular-price-sync.php';
+require $root.'molavi-domain-reference-reviews.php';
+// Sheet write (stub): record the call and apply it to the stubbed
+// sheets so the verification re-read sees the new price. The projection
+// and transient helpers are stubbed the same way — the harness loads
+// neither connectors.php (sheet_fields) nor jobs.php (projection).
+function molavi_domain_sheet_fields(string $name,int $row,array $headers,array $values): void {
+    $GLOBALS['sheet_writes'][]=['name'=>$name,'row'=>$row,'values'=>$values];
+    foreach ($values as $field=>$value) {
+        $col=array_search($field,$headers,true);
+        if ($col!==false) $GLOBALS['sheets'][$name][$row-1][$col]=$value;
+    }
+}
+function molavi_domain_projection_digest(array $tables): string {return hash('sha256',molavi_domain_json($tables));}
+function molavi_domain_observe_projection(string $digest): ?string {
+    $GLOBALS['projection_jobs'][]=$digest;return 'publish:projection:test';
+}
+function delete_transient($key){$GLOBALS['deleted_transients'][]=$key;return true;}
+// A product with no regular price (Consumer Price empty) and its offer.
+$manualProduct=['Product ID'=>'manual-1','Sale Price'=>90000,'Latest Offer ID'=>'manual-offer',
+    'Product Name'=>'تن ماهی دستی 180 گرم','Consumer Price'=>'','Image File ID'=>''];
+$GLOBALS['sheets']['Products'][]=array_map(static fn($field)=>$manualProduct[$field]??'', $GLOBALS['sheets']['Products'][0]);
+$manualOffer=['Offer ID'=>'manual-offer','Consumer Price'=>'','Owner Decision ID'=>'','Owner Decision At'=>''];
+$GLOBALS['sheets']['Offers'][]=array_map(static fn($field)=>$manualOffer[$field]??'', $GLOBALS['sheets']['Offers'][0]);
+// A second stuck product, for the allow-list routing check (a product
+// stops being stuck once its manual price is current, so the allow-list
+// save needs its own fresh product).
+$manualProduct2=['Product ID'=>'manual-2','Sale Price'=>80000,'Latest Offer ID'=>'manual-offer-2',
+    'Product Name'=>'تن ماهی دستی دوم 180 گرم','Consumer Price'=>'','Image File ID'=>''];
+$GLOBALS['sheets']['Products'][]=array_map(static fn($field)=>$manualProduct2[$field]??'', $GLOBALS['sheets']['Products'][0]);
+$manualOffer2=['Offer ID'=>'manual-offer-2','Consumer Price'=>'','Owner Decision ID'=>'','Owner Decision At'=>''];
+$GLOBALS['sheets']['Offers'][]=array_map(static fn($field)=>$manualOffer2[$field]??'', $GLOBALS['sheets']['Offers'][0]);
+// The card shows the manual entry when the regular price is missing:
+// the GET state is one the manual form renders for (not not_needed).
+$manualBefore=molavi_domain_market_price_api('GET',['offer_id'=>'manual-offer'],'wp:7');
+check_market($manualBefore['state']==='idle'&&($manualBefore['manual_price']??null)===null,
+    'the card shows the manual entry when the regular price is missing');
+// Invalid inputs are rejected with no write (and no ledger or event).
+$manualSheetBefore=count($GLOBALS['sheet_writes']??[]);
+foreach ([0,-5,'abc',50,200000000,125000.5] as $bad) {
+    try {molavi_domain_market_price_api('POST',['offer_id'=>'manual-offer','action'=>'set_manual_regular_price','price'=>$bad],'wp:7');$rejected=false;}
+    catch (MolaviWorkflowError $e) {$rejected=$e->getMessage()==='invalid_manual_regular_price';}
+    check_market($rejected,'an invalid manual price ('.var_export($bad,true).') is rejected with no write');
+}
+check_market(count($GLOBALS['sheet_writes']??[])===$manualSheetBefore,'rejected manual prices write nothing to the sheet');
+// A valid price sets the field, the owner provenance, and the audit event.
+$manualSaved=molavi_domain_market_price_api('POST',['offer_id'=>'manual-offer','action'=>'set_manual_regular_price','price'=>125000],'wp:7');
+check_market($manualSaved['ok']===true&&$manualSaved['state']==='idle'
+    &&($manualSaved['data']['price']??null)===125000&&($manualSaved['product_id']??null)==='manual-1'
+    &&($manualSaved['manual_price']['price']??null)===125000,
+    'a valid manual price saves and returns the owner-entered price');
+$manualRow=array_values(array_filter(molavi_domain_records($GLOBALS['sheets']['Products']),
+    static fn($row)=>(string)($row['Product ID']??'')==='manual-1'))[0];
+check_market(molavi_domain_positive_price($manualRow['Consumer Price']??null)===125000,
+    'the manual price is written to the sheet Consumer Price');
+$manualLedger=molavi_domain_regular_price_sync_row('manual-1');
+check_market($manualLedger&&($manualLedger['regular_price_source']??'')==='owner'
+    &&(int)($manualLedger['regular_price']??0)===125000
+    &&($manualLedger['sheet_price_source']??'')==='human'
+    &&(int)($manualLedger['regular_price_deadline']??0)>time()
+    &&(int)($manualLedger['regular_price_deadline']??0)<=time()+14*86400,
+    'the ledger records the manual price as owner-provided with a 14-day deadline');
+$manualEvent=molavi_domain_read('reference',static fn(SQLite3 $db)=>molavi_domain_row($db,
+    "SELECT * FROM market_source_events WHERE product_id='manual-1' AND kind='manual' ORDER BY occurred_at DESC,rowid DESC LIMIT 1"));
+check_market($manualEvent&&($manualEvent['code']??'')==='owner_entered'
+    &&(int)($manualEvent['regular_price']??0)===125000&&($manualEvent['actor']??null)==='wp:7',
+    'the manual save records an audit event with who, when, value and previous value');
+check_market(!empty($GLOBALS['projection_jobs']),'the manual save triggers the projection so WooCommerce picks the price up');
+// The allow-list routes the action through the reference-reviews API.
+$manualViaReviews=molavi_domain_reference_reviews_api('POST',
+    ['action'=>'set_manual_regular_price','offer_id'=>'manual-offer-2','price'=>130000],'wp:7');
+check_market($manualViaReviews['ok']===true&&($manualViaReviews['data']['price']??null)===130000,
+    'the reference-reviews allow-list routes the manual action');
+// A second save on the same product records the previous price. The
+// API returns not_needed once the price is current (the product is no
+// longer stuck), so the second save is exercised through the function
+// directly — the card path is the first save.
+$manualSubject=molavi_domain_market_subject('manual-offer',molavi_domain_sheets(['Products','Offers'],true));
+$manualSecond=molavi_domain_market_manual_regular_price(['price'=>130000],$manualSubject,'wp:7',time());
+check_market($manualSecond['price']===130000&&$manualSecond['previous_price']===125000,
+    'a second manual save returns the previous price');
+$manualEvent2=molavi_domain_read('reference',static fn(SQLite3 $db)=>molavi_domain_row($db,
+    "SELECT * FROM market_source_events WHERE product_id='manual-1' AND kind='manual' ORDER BY occurred_at DESC,rowid DESC LIMIT 1"));
+check_market($manualEvent2&&(int)($manualEvent2['regular_price']??0)===130000&&(int)($manualEvent2['old_price']??0)===125000,
+    'the second manual save records the previous price in its audit event');
 foreach(glob(ABSPATH.'wp-admin/includes/*.php') as $file) unlink($file);
 rmdir(ABSPATH.'wp-admin/includes');rmdir(ABSPATH.'wp-admin');rmdir(ABSPATH);
 foreach(glob(MOLAVI_STATE_ROOT.'/*') as $file) unlink($file);
