@@ -358,6 +358,20 @@ function molavi_domain_product_image_import(array $product, callable $fetch): ar
         );
         return ['ok' => true, 'url' => (string) $hit['url'], 'reused' => true, 'code' => 'dedupe_hit'];
     }
+    // The sideload helpers live in wp-admin/includes, which a non-admin
+    // context (WP-Cron tick, wp-load probe) never loads — without them
+    // the guard below fails closed on every import (Gap 3, 2026-12-01:
+    // Beer re-proof returned sideload_unavailable with the fetch leg
+    // proven working). Load them here first, the same pattern as
+    // molavi_domain_market_adopt_photo (market-sources.php:228-230).
+    // require_once, so an admin context that already loaded them is
+    // unaffected; if ABSPATH is somehow undefined the guard below
+    // still fails closed exactly as before.
+    if (defined('ABSPATH')) {
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/media.php';
+        require_once ABSPATH . 'wp-admin/includes/image.php';
+    }
     if (!function_exists('media_handle_sideload') || !function_exists('wp_get_attachment_url') || !function_exists('wp_tempnam')) {
         molavi_domain_product_image_note_failure($productId, 'sideload_unavailable', $now);
         return ['ok' => false, 'url' => '', 'reused' => false, 'code' => 'sideload_unavailable'];
