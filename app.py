@@ -1714,6 +1714,43 @@ def telegram_fetch_route():
     return response
 
 
+@app.route("/pipeline/telegram-photo", methods=["POST"])
+def telegram_photo_route():
+    """Fetch one supplier-post photo on behalf of the WP-media thumbnail fix.
+
+    WordPress cannot fetch t.me itself (staging blocks all outbound HTTP
+    except the bridge host), and the host's /media/file/<id> route cannot
+    serve these photos either (Telegram file_ids are per-bot; these came
+    from the supplier-channel harvest). So WordPress asks the host to
+    fetch the post's embed page, extract the photo URL, download the
+    bytes, and return them base64 — WordPress then stores them in its
+    media library once and the card stops depending on Telegram file ids.
+    A per-post failure (no photo, fetch failure) returns HTTP 200 with
+    ok=false so the caller can tell it from a transport failure (same
+    pattern as /pipeline/telegram-fetch). Post URLs and photo bytes are
+    never logged.
+    """
+    token = os.getenv("REFERENCE_BRIDGE_TOKEN") or ""
+    owners = {x.strip() for x in (os.getenv("REFERENCE_OWNER_IDS") or "").split(",") if x.strip()}
+    if len(token) < 32 or not owners:
+        return jsonify({"ok": False, "error": "unconfigured"}), 503
+    actor, auth_error = _owner_api_actor('owner:/pipeline/telegram-photo', token, owners)
+    if auth_error:
+        return jsonify({"ok": False, "error": "unauthorized" if auth_error == 401 else "owner_required"}), auth_error
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) != {"url"} or not is_valid_telegram_fetch_url(body.get("url")):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    try:
+        from catalog.telegram_photo import fetch_telegram_photo
+        result = fetch_telegram_photo(body["url"])
+    except Exception:
+        logger.exception('Telegram photo fetch failed')
+        return jsonify({"ok": False, "error": "photo_failed"}), 200
+    response = jsonify(result)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @app.route('/pipeline/runtime',methods=['GET','POST'])
 def runtime_host_route():
     token=os.getenv('REFERENCE_BRIDGE_TOKEN') or ''
