@@ -189,8 +189,15 @@ function molavi_domain_product_message_catalog_rules(array $products,array $offe
         if (!$source||!empty($source['Owner Decision ID'])||empty($source['Message ID'])) continue;
         $matches=molavi_domain_product_message_matches($source,$catalog);
         if (!$matches) continue;
-        $needsChoice=array_filter($matches,static fn($row)=>!empty($row['active_offer_id'])?$row['active_offer_id']!==$offer
-            :(empty($row['source_post_url'])||$row['source_post_url']!==($source['Source Post URL']??'')));
+        // Ghost listings (never linked to a pipeline product AND unsellable
+        // under the shop's verified-price policy: the shop hides them and
+        // refuses them at the cart) cannot be replaced, so a name match
+        // against one is not a pending owner choice and must not hold the
+        // product back. Linked listings and sellable manual listings still
+        // guard their product (fail-closed).
+        $needsChoice=array_filter($matches,static fn($row)=>((string)($row['source_record_id']??'')!==''||!empty($row['purchasable']))
+            &&(!empty($row['active_offer_id'])?$row['active_offer_id']!==$offer
+            :(empty($row['source_post_url'])||$row['source_post_url']!==($source['Source Post URL']??''))));
         if ($needsChoice) $rules[$id]=['keep_registered'=>array_column($needsChoice,'woo_product_id')];
     }
     return $rules;
