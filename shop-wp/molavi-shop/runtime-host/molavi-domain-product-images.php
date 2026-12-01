@@ -429,11 +429,37 @@ function molavi_domain_product_image_fetch_via_host(array $product): array
     return ['bytes' => $bytes, 'mime' => $mime !== '' ? $mime : 'image/jpeg'];
 }
 
+/** Product id for one projection row. The publisher projection
+ * (molavi_domain_site_products) is a numerically-indexed list whose
+ * rows carry NO product_id — they carry `id` = Woo SKU and
+ * `source_record_id` = sheet Product ID. A row without product_id
+ * therefore resolves to its source_record_id, never to the numeric
+ * list index: recording an import under "0", "1", … would make the
+ * card lookup by real product id never match and the tick drain
+ * silently do nothing (Beer proof, 2026-12-01). */
+function molavi_domain_product_image_row_product_id(array $row, $key): string
+{
+    $id = (string) ($row['product_id'] ?? '');
+    if ($id !== '') {
+        return $id;
+    }
+    $source = (string) ($row['source_record_id'] ?? '');
+    if ($source !== '') {
+        return $source;
+    }
+    return (string) $key;
+}
+
 /** Import due products from a projection list, capped per run.
  * $products: list of ['product_id','name','image_file_id',
  * 'image_file_unique_id','source_post_url'] (molavi_domain_site_products
  * rows keyed by product id are accepted too — the key is the id).
- * $fetch defaults to the host-bridge fetch. Returns counts + failures. */
+ * Publisher-shaped rows (no product_id, `id` = Woo SKU,
+ * `source_record_id` = sheet Product ID) are accepted as well — the
+ * product id resolves to source_record_id, never to the numeric list
+ * index. The unique id is the one the projection carries from the
+ * latest offer. $fetch defaults to the host-bridge fetch. Returns
+ * counts + failures. */
 function molavi_domain_product_image_import_tick(array $products, ?callable $fetch = null, int $limit = MOLAVI_PRODUCT_IMAGE_TICK_PER_RUN): array
 {
     $fetch ??= 'molavi_domain_product_image_fetch_via_host';
@@ -452,7 +478,7 @@ function molavi_domain_product_image_import_tick(array $products, ?callable $fet
         if (!is_array($row)) {
             continue;
         }
-        $productId = (string) ($row['product_id'] ?? $key);
+        $productId = molavi_domain_product_image_row_product_id($row, $key);
         $fileId = (string) ($row['image_file_id'] ?? '');
         $uniqueId = (string) ($row['image_file_unique_id'] ?? '');
         if (!molavi_domain_product_image_import_due($productId, $fileId, $uniqueId, $byProduct, $failures, $now)) {
@@ -529,7 +555,7 @@ function molavi_domain_product_image_duplicates(array $products): array
             continue;
         }
         $byUnique[$unique][] = [
-            'product_id' => (string) ($row['product_id'] ?? $key),
+            'product_id' => molavi_domain_product_image_row_product_id($row, $key),
             'name' => (string) ($row['name'] ?? ''),
         ];
     }

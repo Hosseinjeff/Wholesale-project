@@ -42,6 +42,18 @@ EMBED_DELETED = ('<html><body><div class="tgme_widget_message_text">'
                  'Post not found</div></body></html>')
 EMBED_OTHER_HOST = ('<img class="tgme_widget_message_photo" '
                     'src="https://example.com/evil.jpg">')
+# Telesco.pe is Telegram's widget CDN: the live t.me embed page serves
+# its photos from cdn*.telesco.pe, not cdn*.telegram.org (Beer,
+# 2026-12-01 — the live /1523 page carries the photo in the wrap
+# anchor's background-image on cdn4.telesco.pe and no telegram.org
+# URL at all). The extractor must accept both CDN hosts.
+EMBED_TELESCO_BG = ('<a class="tgme_widget_message_photo_wrap blured" '
+                    'style="width:533px;background-image:url(\'https://cdn4.telesco.pe/file/Q6BLYcE/photo.jpg\')">'
+                    '<div class="tgme_widget_message_photo"></div></a>')
+EMBED_TELESCO_IMG = ('<img class="tgme_widget_message_photo" '
+                     'src="https://cdn4.telesco.pe/file/ABC123/photo.jpg">')
+EMBED_TELESCO_BARE = '<p>see https://cdn4.telesco.pe/file/Q/photo.jpg here</p>'
+EMBED_TELESCO_NO_CDN = '<p>see https://telesco.pe/file/Q/photo.jpg here</p>'
 
 POST_URL = "https://t.me/bonakdarjavan/1523"
 
@@ -85,6 +97,27 @@ class ExtractPhotoUrlTests(unittest.TestCase):
         self.assertEqual(
             extract_telegram_photo_url(html),
             "https://cdn4.telegram.org/file/REAL/photo.jpg")
+
+    def test_telesco_background_image_photo_div(self):
+        # Live Beer page shape: wrap anchor, blured class, telesco.pe.
+        self.assertEqual(
+            extract_telegram_photo_url(EMBED_TELESCO_BG),
+            "https://cdn4.telesco.pe/file/Q6BLYcE/photo.jpg")
+
+    def test_telesco_widget_photo_img(self):
+        self.assertEqual(
+            extract_telegram_photo_url(EMBED_TELESCO_IMG),
+            "https://cdn4.telesco.pe/file/ABC123/photo.jpg")
+
+    def test_telesco_bare_cdn_url_fallback(self):
+        self.assertEqual(
+            extract_telegram_photo_url(EMBED_TELESCO_BARE),
+            "https://cdn4.telesco.pe/file/Q/photo.jpg")
+
+    def test_telesco_without_cdn_prefix_never_returned(self):
+        # The bare fallback only accepts cdn<N>.telesco.pe, same as
+        # cdn<N>.telegram.org — a bare telesco.pe URL is not a CDN URL.
+        self.assertIsNone(extract_telegram_photo_url(EMBED_TELESCO_NO_CDN))
 
 
 class PhotoBytesExtensionTests(unittest.TestCase):
@@ -133,6 +166,16 @@ class FetchTelegramPhotoTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["mime"], "image/png")
         self.assertEqual(base64.b64decode(result["bytes_b64"]), PNG)
+
+    def test_telesco_background_image_page_works(self):
+        result = fetch_telegram_photo(
+            POST_URL, fetch_page=_page_ok(EMBED_TELESCO_BG),
+            download=_download_ok(JPEG))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(
+            result["photo_url"],
+            "https://cdn4.telesco.pe/file/Q6BLYcE/photo.jpg")
+        self.assertEqual(base64.b64decode(result["bytes_b64"]), JPEG)
 
     def test_deleted_post_is_no_photo(self):
         result = fetch_telegram_photo(

@@ -28,7 +28,8 @@ import requests
 TELEGRAM_PHOTO_POST_URL_RE = re.compile(
     r"^https://t\.me/[A-Za-z0-9_]{5,64}/[0-9]{1,12}$")
 TELEGRAM_PHOTO_CDN_RE = re.compile(
-    r"https://cdn\d+\.telegram\.org/file/[^\"'\s<>]+", re.IGNORECASE)
+    r"https://cdn\d+\.(?:telegram\.org|telesco\.pe)/file/[^\"'\s<>]+",
+    re.IGNORECASE)
 TELEGRAM_PHOTO_MAX_EMBED_BYTES = 300000
 TELEGRAM_PHOTO_TIMEOUT_SEC = 15
 TELEGRAM_PHOTO_USER_AGENT = (
@@ -53,11 +54,14 @@ def is_valid_telegram_photo_url(url):
 
 
 def _is_telegram_cdn_url(url):
-    """True only for a cdn*.telegram.org file URL — the only host a
-    widget photo ever comes from. A photo img pointing anywhere else
-    is not a Telegram photo and must never be fetched."""
+    """True only for a Telegram CDN file URL — cdn*.telegram.org, or
+    cdn*.telesco.pe, Telegram's widget CDN. The t.me embed page serves
+    its photos from telesco.pe, not telegram.org (Beer, 2026-12-01:
+    the live page carries the photo on cdn4.telesco.pe and no
+    telegram.org URL at all). A photo img pointing anywhere else is
+    not a Telegram photo and must never be fetched."""
     return (isinstance(url, str)
-            and re.fullmatch(r"https://cdn\d+\.telegram\.org/file/\S+",
+            and re.fullmatch(r"https://cdn\d+\.(?:telegram\.org|telesco\.pe)/file/\S+",
                              url, re.IGNORECASE) is not None)
 
 
@@ -65,9 +69,10 @@ def extract_telegram_photo_url(page_html):
     """Photo URL out of a t.me embed page, or None when the page has none.
 
     Prefers the widget photo img; then a background-image photo div;
-    then any cdn*.telegram.org file URL. A deleted-post page (message
+    then any Telegram CDN file URL. A deleted-post page (message
     text only, no photo markup) returns None. HTML entities in the URL
-    are unescaped. Only cdn.telegram.org URLs are ever returned.
+    are unescaped. Only cdn.telegram.org / cdn.telesco.pe URLs are
+    ever returned.
     """
     if not isinstance(page_html, str) or not page_html:
         return None

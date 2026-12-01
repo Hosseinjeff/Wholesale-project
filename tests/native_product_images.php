@@ -247,5 +247,30 @@ pi_check(($wf7['error'] ?? '') === 'no_source_url', 'fetch-host: missing source 
 $wf8 = molavi_domain_product_image_fetch_via_host(pi_product('w8', 'AgACAgQAAxkBAAAA28', 'AQADw8', 'https://example.com/not-telegram'));
 pi_check(($wf8['error'] ?? '') === 'no_source_url', 'fetch-host: non-telegram url rejected', json_encode($wf8));
 
+// 17. Publisher-shaped rows: the live projection is a numerically-indexed
+// list whose rows carry NO product_id (they carry `id` = Woo SKU and
+// `source_record_id` = sheet Product ID). The tick must record imports
+// under the real product id (source_record_id), never under the numeric
+// list index — otherwise the card lookup by real product id never
+// matches and the drain silently does nothing (Beer proof, 2026-12-01).
+$GLOBALS['fetch_jpeg'] = "\xFF\xD8\xFF\xE0" . str_repeat("\x06", 2000);
+$pubProducts = [
+    ['id' => '21b2b5d71b1f', 'name' => 'آب جو بلک لیبل،۱۲ عددی', 'image_file_id' => 'AgACAgQAAxkBAAIcMmrigFDH9W9TrmkjPs45HGmCKJ0YAALVDmsbRZK4UjraKVmY3MWgAQADAgADeQADPQQ', 'image_file_unique_id' => '', 'source_post_url' => 'https://t.me/bonakdarjavan/1523', 'source_record_id' => '_____________________167421'],
+    ['id' => 'sku-pub2', 'name' => 'Test pub2', 'image_file_id' => 'AgACAgQAAxkBAAAA31', 'image_file_unique_id' => 'AQADpub2', 'source_post_url' => 'https://t.me/bonakdarjavan/1523', 'source_record_id' => 'pub2'],
+    ['id' => 'sku-pub3', 'name' => 'Test pub3', 'image_file_id' => 'AgACAgQAAxkBAAAA32', 'image_file_unique_id' => '', 'source_post_url' => 'https://t.me/bonakdarjavan/1523', 'source_record_id' => 'pub3'],
+];
+$pubTick = molavi_domain_product_image_import_tick($pubProducts, 'pi_fetch', 5);
+pi_check($pubTick['imported'] === 1 && $pubTick['reused'] === 2 && $pubTick['failed'] === 0, 'tick publisher rows: first imports, rest dedupe-hit by content hash', json_encode($pubTick));
+$byProductAfterPub = molavi_domain_product_image_by_product();
+pi_check(isset($byProductAfterPub['_____________________167421']), 'tick publisher rows: Beer stored under its real product id, not the numeric index', json_encode(array_keys($byProductAfterPub)));
+pi_check(!isset($byProductAfterPub['0']) && !isset($byProductAfterPub['1']) && !isset($byProductAfterPub['2']), 'tick publisher rows: no numeric list-index keys recorded');
+pi_check(molavi_domain_product_image_url_for_product('_____________________167421', 'AgACAgQAAxkBAAIcMmrigFDH9W9TrmkjPs45HGmCKJ0YAALVDmsbRZK4UjraKVmY3MWgAQADAgADeQADPQQ', '') !== '', 'tick publisher rows: card lookup by real product id resolves the stored url');
+pi_check(isset($byProductAfterPub['pub2']) && isset($byProductAfterPub['pub3']), 'tick publisher rows: other products stored under their source_record_id');
+$dupsPub = molavi_domain_product_image_duplicates([
+    ['id' => 'sku-a', 'name' => 'A', 'image_file_unique_id' => 'AQADdupPub', 'source_record_id' => 'pubA'],
+    ['id' => 'sku-b', 'name' => 'B', 'image_file_unique_id' => 'AQADdupPub', 'source_record_id' => 'pubB'],
+]);
+pi_check(count($dupsPub['by_unique_id']) === 1 && array_column($dupsPub['by_unique_id'][0]['products'], 'product_id') === ['pubA', 'pubB'], 'duplicates publisher rows: groups list source_record_ids, not numeric indexes', json_encode($dupsPub['by_unique_id']));
+
 echo "\n$pass passed, $fail failed\n";
 exit($fail > 0 ? 1 : 0);
