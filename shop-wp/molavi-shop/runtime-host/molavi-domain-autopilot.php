@@ -406,6 +406,9 @@ function molavi_domain_autopilot_market_quotes(array $record): array {
     if(!is_array($quotes))return [];
     $priced=[];
     foreach($quotes as $quote) {
+        // Flagged placements carry no price fields by construction; the
+        // status check is defence-in-depth so one can never be picked.
+        if(($quote['verification_status']??'verified')!=='verified')continue;
         $unit=(int)($quote['regular_unit_price']??$quote['unit_price']??0);
         if($unit>0)$priced[]=$quote;
     }
@@ -1534,6 +1537,22 @@ function molavi_domain_autopilot_tick(?float $clock=null,string $provenance='liv
                 error_log('[molavi-native] autopilot_rule_failed gate='.$gate);
             }
         }
+        // Message-conflict detection (detection-wiring slice): scans
+        // Products/Offers fresh from Sheets for a new reading that
+        // disagrees with a confirmed price and records it as an open
+        // conflict. It runs BEFORE the conflict tick in the same pass,
+        // so a row created here is re-decided (and settled,
+        // master-gated) by the tick below. Detection never settles and
+        // never writes a price; a detection failure never fails the
+        // autopilot tick, its counts land in $summary['conflict_detect'].
+        if(function_exists('molavi_domain_conflict_detect_tick')) {
+            try {
+                $summary['conflict_detect']=molavi_domain_conflict_detect_tick($tables,$settings,$now,$provenance);
+            } catch(Throwable $e) {
+                $summary['errors']['conflict_detect']='conflict_detect_failed';
+                error_log('[molavi-native] conflict_detect_failed');
+            }
+        }
         // Message-conflict tick (slice 3): seeds a link check for an
         // open conflicted product that has none, re-runs decide, and
         // settles only when decide returns auto_settled. It runs here
@@ -1788,7 +1807,8 @@ function molavi_domain_autopilot_rule_market(array $settings,array $tables,float
         }
         $quotes=molavi_domain_decode($row['candidates_json']??null);
         $priced=array_values(array_filter($quotes,static fn($quote)=>
-            (int)($quote['regular_unit_price']??$quote['unit_price']??0)>0));
+            ($quote['verification_status']??'verified')==='verified'
+            &&(int)($quote['regular_unit_price']??$quote['unit_price']??0)>0));
         // Sanity (very low regular price): a retail regular price at or
         // below the wholesale supply price cannot be a functioning regular
         // price, so it is dropped from the pick set entirely; a quote whose
