@@ -73,6 +73,35 @@ function molavi_domain_stale_derived_stock_states(array $matching): array {
     for($k=1;$k<count($matching);$k++)$states[]=molavi_domain_stock_status(molavi_domain_py_value(molavi_domain_product_from_offers(array_slice($matching,0,$k))['stock_status']??null));
     return array_values(array_unique($states));
 }
+/** Canonical Statuses the system itself derived from strict prefixes of the
+ * offers. A sheet Status in this set was produced by the system from an
+ * earlier offer prefix (stale-derived), not typed by hand: the sheet row was
+ * written when that prefix was the latest, and later offers (or a reference
+ * decision) moved the derivation on. Statuses are plain tokens, so no
+ * canonicalisation is needed beyond lower-case trim. */
+function molavi_domain_stale_derived_status_states(array $matching): array {
+    $states=[];
+    for($k=1;$k<count($matching);$k++)$states[]=strtolower(trim((string)molavi_domain_py_value(molavi_domain_product_from_offers(array_slice($matching,0,$k))['status']??null)));
+    return array_values(array_unique(array_filter($states,static fn($s)=>$s!=='')));
+}
+/** Stale-derived Status: server==base + sheet!=base is normally a manual
+ * sheet edit, preserved forever. But when the sheet Status is the blocking
+ * 'needs_review', the derivation says 'imported', and the system itself
+ * derived that sheet value from an earlier offer prefix, the sheet value is
+ * stale system output (written when the needs_review offer was latest, or
+ * before the reference decision that now resolves it), not a manual edit —
+ * so the server value wins. Anything else stays preserved: a sheet Status
+ * the system never derived, a sheet 'imported'/'skipped'/'not_product', or
+ * a server that does not say 'imported'. Scoped to this one transition:
+ * the catalog-wide shadow (2026-12-01) showed the rule flips exactly 3
+ * products, all with the sheet value in their prefix-derived set, while a
+ * fourth needs_review row whose sheet value was never derived stays put. */
+function molavi_domain_stale_derived_status_wins(string $field,string $action,$sheet,$server,array $staleDerived): bool {
+    if($field!=='Status'||$action!=='sheet_to_server'||!isset($staleDerived['Status']))return false;
+    $sheetStatus=strtolower(trim((string)$sheet));$serverStatus=strtolower(trim((string)$server));
+    return $sheetStatus==='needs_review'&&$serverStatus==='imported'
+        &&in_array($sheetStatus,array_map(static fn($s)=>strtolower(trim((string)$s)),$staleDerived['Status']),true);
+}
 /** Reconcile an existing product after its source changes, preserving concurrent Sheet edits. */
 function molavi_domain_reconcile_product(array $existing,array $base,array $server,array $identity,array $staleDerived=[]): void {
     $targets=[];$active=[];$provenance=molavi_domain_sheet_provenance();
@@ -95,6 +124,7 @@ function molavi_domain_reconcile_product(array $existing,array $base,array $serv
             &&molavi_domain_stock_status($sheet)==='Out of Stock'
             &&molavi_domain_stock_status($value)!=='Out of Stock'
             &&in_array(molavi_domain_stock_status($sheet),$staleDerived['Stock Status'],true))$action='server_to_sheet';
+        if(molavi_domain_stale_derived_status_wins($field,$action,$sheet,$value,$staleDerived))$action='server_to_sheet';
         if(in_array($action,['in_sync','server_to_sheet'],true)){if($action==='server_to_sheet'&&$value!==$sheet)$targets[$field]=$value;continue;}
         if($action==='sheet_to_server')continue;
         $id=molavi_domain_record_sheet_conflict($identity+['field'=>$field],$b,$value,$sheet);$active[]=$id;$saved=molavi_domain_sheet_conflict($id);
@@ -143,7 +173,7 @@ function molavi_domain_refresh_conflict_product(array $conflict,array $existing,
         molavi_domain_reference_match_maybe_record_exact($conflict['product_id'],$product,$latest,$clock);
     $server=array_combine($headers,$row);$server['Last Updated']=molavi_domain_py_value($latest['Import Timestamp']??null);$base=$existing;
     if(count($matching)>1){$prior=array_slice($matching,0,-1);$base=array_combine($headers,molavi_domain_product_row($headers,molavi_domain_product_from_offers($prior),molavi_domain_message_from_offer(end($prior)),$clock));}
-    molavi_domain_reconcile_product($existing,$base,$server,['product_id'=>$conflict['product_id'],'product_name'=>$conflict['product_name'],'channel'=>$conflict['channel'],'source_revision'=>(string)molavi_domain_py_value($latest['Offer ID']??null)],['Stock Status'=>molavi_domain_stale_derived_stock_states($matching)]);
+    molavi_domain_reconcile_product($existing,$base,$server,['product_id'=>$conflict['product_id'],'product_name'=>$conflict['product_name'],'channel'=>$conflict['channel'],'source_revision'=>(string)molavi_domain_py_value($latest['Offer ID']??null)],['Stock Status'=>molavi_domain_stale_derived_stock_states($matching),'Status'=>molavi_domain_stale_derived_status_states($matching)]);
 }
 function molavi_domain_sheet_conflicts_api(string $method,?array $body,string $actor): array {
     if($method==='GET'){$rows=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>molavi_domain_rows($db,"SELECT * FROM sheet_sync_conflicts WHERE state='open' ORDER BY created_at,conflict_id"));$conflicts=[];
