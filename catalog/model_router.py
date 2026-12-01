@@ -147,6 +147,15 @@ from dynamic_credentials import (
     url_with_surrogate_query_param,
 )
 
+try:
+    # Capability registry (2026-12-01): what each model can actually
+    # do. Guarded — if the registry file is absent (partial deploy),
+    # the router still works; validation and the status readout are
+    # simply skipped.
+    from catalog import model_capabilities as _capabilities
+except Exception:  # pragma: no cover - missing registry file
+    _capabilities = None
+
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 # Normal client User-Agent: Groq/Cloudflare returns error 1010 for the
 # default urllib User-Agent. Keep this header on every Groq request.
@@ -466,6 +475,20 @@ class MultiProviderRouter:
                       GROQ_MODELS + NVIDIA_NIM_MODELS + OPENROUTER_MODELS +
                       CLOUDFLARE_MODELS +
                       GOOGLE_MODELS + GOOGLE_KEY_MODELS + POLLINATIONS_MODELS}
+        # Capability registry (2026-12-01): the pool + task orders must
+        # match what the models can actually do (grounding is workspace
+        # 2.5-flash only; the indexed keys never ground). Violations are
+        # logged, never raised — a registry drift must not break the
+        # live tick. Tests assert zero violations.
+        self.capability_violations = []
+        if _capabilities is not None:
+            try:
+                self.capability_violations = _capabilities.validate_pool(
+                    self._pool, self.task_orders)
+            except Exception:
+                self.capability_violations = ["capability validation failed"]
+            for violation in self.capability_violations:
+                print(f"  [router] capability violation: {violation}")
         self._init_db()
 
     def _init_db(self):
@@ -1299,4 +1322,15 @@ class MultiProviderRouter:
         # google_router_status row, so existing consumers ignore it
         # safely): revocation state and today's usage per index.
         rows.append({"google_key_indexes": self.key_index_status()})
+        # Capability registry readout (2026-12-01): what each task can
+        # use, the grounding reservation, and any order violations.
+        # No "model" key, so existing consumers ignore it safely.
+        if _capabilities is not None:
+            try:
+                summary = _capabilities.capabilities_summary()
+                summary["order_violations"] = list(
+                    getattr(self, "capability_violations", []))
+                rows.append({"capabilities": summary})
+            except Exception:
+                pass
         return rows
