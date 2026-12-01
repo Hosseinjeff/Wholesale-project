@@ -138,6 +138,84 @@ function molavi_domain_market_identity(array $row): ?array {
     return $identity;
 }
 
+// Fix #1 — Brand/Variation provenance for the Basalam matcher. This is
+// NOT part of the identity: the identity is hashed as the lookup key
+// (molavi_domain_hash) and the seed only preserves candidates when the
+// key is stable, so adding fields would re-key every product and orphan
+// every stored quote. It also does NOT change the search terms (the
+// research proved the enriched terms are byte-identical to the tick's
+// last search for 0/30). It labels which identity terms are variation
+// words, so the matcher can tell a missing variation word from a
+// missing core term. Brand comes ONLY from the Brand column — never
+// guessed from the name (the extraction rule: "Leave brand null when
+// the message names no brand. Never guess a brand"), so for the 50/99
+// no_quotes rows with an empty Brand column brand_terms is empty, and
+// that is correct. Variation comes from the Variation Type column
+// (same non-numeric terms the identity builder merges into `terms`)
+// plus name-derived variation words ("در X" / طعم|مزه|رنگ|مدل|نوع
+// markers) for rows whose column is empty — measured 0/59 for the
+// empty-variation rows, but it covers future rows whose name carries
+// the marker. Name-derivation only labels words already in the
+// identity terms; it never invents a term.
+function molavi_domain_market_identity_provenance(array $row,?array $identity=null): array {
+    $identity=$identity??molavi_domain_market_identity($row);
+    $variation=array_values(array_filter(molavi_domain_market_terms((string)($row['Variation Type']??'')),
+        static fn($term)=>!is_numeric($term)));
+    if ($identity) {
+        $variation=array_merge($variation,molavi_domain_market_identity_name_variations((string)($row['Product Name']??''),$identity['terms']??[]));
+    }
+    return ['brand_terms'=>molavi_domain_market_terms((string)($row['Brand']??'')),
+        'variation_terms'=>array_values(array_unique($variation))];
+}
+
+function molavi_domain_market_identity_name_variations(string $name,array $terms): array {
+    $words=preg_split('/\s+/u',trim(molavi_domain_normalize_name($name)));
+    if (!$words) return [];
+    $markers=['طعم','مزه','رنگ','مدل','نوع'];
+    $found=[];$after=false;
+    foreach ($words as $word) {
+        if ($after) {$found[]=$word;$after=false;continue;}
+        if ($word==='در'||in_array($word,$markers,true)) $after=true;
+    }
+    return array_values(array_intersect($found,$terms));
+}
+
+// Recover the Brand/Variation provenance for a stored identity by
+// matching its terms+sizes against the Products sheet — the same
+// orphan-resolver pattern as molavi_domain_auto99_market_resolve_orphan
+// (terms+sizes, exactly one match wins). Ambiguous, absent or unreadable
+// rows return [] and the matcher stays strict (fail-closed). $rows is an
+// injectable override for tests (a list of product records); when null
+// the sheet is read once (5 s transient cache, so a tick that just
+// loaded Products pays nothing). The tick's run calls this once per
+// lookup, only when the lookup is not pinned (pinned skips Basalam).
+function molavi_domain_market_identity_provenance_for(array $identity,?array $rows=null): array {
+    if (empty($identity['terms'])) return [];
+    if ($rows===null) {
+        if (!function_exists('molavi_domain_sheets')||!function_exists('molavi_domain_records')) return [];
+        try {
+            $rows=molavi_domain_records(molavi_domain_sheets(['Products'])['Products']??[]);
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+    if (!is_array($rows)) return [];
+    $terms=array_values($identity['terms']);sort($terms);
+    $sizes=$identity['sizes']??[];
+    $matches=[];
+    foreach ($rows as $row) {
+        if (!is_array($row)||trim((string)($row['Product Name']??''))==='') continue;
+        $candidate=molavi_domain_market_identity($row);
+        if (!$candidate) continue;
+        $candidateTerms=array_values($candidate['terms']);sort($candidateTerms);
+        if ($candidateTerms!==$terms) continue;
+        if (($candidate['sizes']??[])!=$sizes) continue;
+        $matches[]=[$row,$candidate];
+    }
+    if (count($matches)!==1) return [];
+    return molavi_domain_market_identity_provenance($matches[0][0],$matches[0][1]);
+}
+
 function molavi_domain_market_previous_key(array $identity): string {
     unset($identity['pack_count']);
     return molavi_domain_hash($identity);
@@ -690,14 +768,14 @@ function molavi_domain_market_from_page(string $html,string $url,array $identity
     return count($prices)===1?reset($prices):null;
 }
 
-function molavi_domain_market_fetch(array $identity,?string $pinned): array {
+function molavi_domain_market_fetch(array $identity,?string $pinned,array $provenance=[]): array {
     if ($pinned) {
-        $quote=molavi_domain_market_check_url($pinned,$identity);
+        $quote=molavi_domain_market_check_url($pinned,$identity,$provenance);
         return $quote?[$quote]:[];
     }
     $fallback=molavi_domain_market_key()!=='';
     try {
-        $quotes=molavi_domain_basalam_search($identity);
+        $quotes=molavi_domain_basalam_search($identity,$provenance);
         if ($quotes||!$fallback) return $quotes;
     } catch (MolaviWorkflowError $e) {
         if (!$fallback) throw $e;
@@ -706,7 +784,7 @@ function molavi_domain_market_fetch(array $identity,?string $pinned): array {
     $verified=[];$fetched=0;
     foreach (array_slice(array_values(array_unique($urls)),0,5) as $url) {
         try {
-            $quote=molavi_domain_market_check_url($url,$identity);
+            $quote=molavi_domain_market_check_url($url,$identity,$provenance);
             $fetched++;
             if ($quote) $verified[preg_replace('/^www\./','',$quote['merchant'])]??=$quote;
         } catch (MolaviWorkflowError $e) { continue; }
@@ -734,9 +812,9 @@ function molavi_domain_market_discover(array $identity): array {
     return $urls;
 }
 
-function molavi_domain_market_check_url(string $url,array $identity): ?array {
+function molavi_domain_market_check_url(string $url,array $identity,array $provenance=[]): ?array {
     if (!molavi_domain_market_url($url)||!wp_http_validate_url($url)) molavi_domain_fail('invalid_market_price_link',400);
-    if ($id=molavi_domain_basalam_listing_id($url)) return molavi_domain_basalam_quote($id,$identity);
+    if ($id=molavi_domain_basalam_listing_id($url)) return molavi_domain_basalam_quote($id,$identity,$provenance);
     $page=molavi_domain_http_exact('GET',$url,['timeout'=>8,'limit_response_size'=>600000]);
     if (wp_remote_retrieve_response_code($page)!==200) molavi_domain_fail('market_price_sources_unavailable',503);
     return molavi_domain_market_from_page(wp_remote_retrieve_body($page),$url,$identity);
@@ -781,7 +859,21 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
     $pinned=$row['selected_url'];
     $update=['next'=>$now+MOLAVI_REFERENCE_REFRESH_SECONDS,'state'=>'retry','checked'=>$row['checked_at'],'quotes'=>$row['candidates_json']];
     try {
-        $quotes=($fetch??'molavi_domain_market_fetch')(molavi_domain_decode($row['identity_json']),$pinned);
+        $identity=molavi_domain_decode($row['identity_json']);
+        // Fix #1: recover the Brand/Variation provenance for the Basalam
+        // matcher (one sheet read, 5 s transient; skipped when pinned,
+        // since pinned skips Basalam). Any failure falls back to [] and
+        // the matcher stays strict — a missing provenance never blocks
+        // the search.
+        $provenance=[];
+        if (!$pinned) {
+            try {
+                $provenance=molavi_domain_market_identity_provenance_for($identity);
+            } catch (\Throwable $e) {
+                $provenance=[];
+            }
+        }
+        $quotes=($fetch??'molavi_domain_market_fetch')($identity,$pinned,$provenance);
         foreach ($quotes as &$quote) $quote['verified_at']=$now;
         unset($quote);
         $update=['next'=>$quotes?$update['next']:$now+MOLAVI_MARKET_NO_MATCH_BACKOFF_SECONDS,'state'=>$quotes?'ready':'no_match','checked'=>$now,'quotes'=>molavi_domain_json($quotes)];

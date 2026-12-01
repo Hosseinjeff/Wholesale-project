@@ -142,9 +142,11 @@ check_market($quotes[0]['regular_price']===2626000&&$quotes[0]['current_price']=
     'the Basalam carton keeps the regular and sale totals separate from unit prices');
 check_market($quotes[0]['image_url']==='https://img.example/rani.jpg'&&$quotes[0]['thumbnail_url']==='https://img.example/rani-xs.jpg',
     'the Basalam quote carries the listing preview and thumbnail');
+$singlePackQuote=molavi_domain_basalam_quote(4,molavi_domain_market_identity(array_replace($rani,['Package Count'=>1])));
 check_market(molavi_domain_basalam_quote(4,$raniIdentity)['pack_count']===24
-    &&!molavi_domain_basalam_quote(4,molavi_domain_market_identity(array_replace($rani,['Package Count'=>1]))),
-    'explicit pack evidence in the description prevents a false single-unit quote');
+    &&$singlePackQuote&&$singlePackQuote['pack_count']===24&&$singlePackQuote['pack_mismatch']===true
+    &&$singlePackQuote['regular_unit_price']===109417&&$singlePackQuote['unit_price']===88417,
+    'explicit pack evidence in the description yields a per-unit quote for a single-unit product, not a false single-unit price');
 $GLOBALS['basalam_products'][4]['description']='تعداد در هر بسته: ۱۲ عددی';
 $GLOBALS['basalam_products'][4]['title']=$carton['title'];
 check_market(!molavi_domain_basalam_quote(4,$raniIdentity),'conflicting package counts are excluded');
