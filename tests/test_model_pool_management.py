@@ -364,7 +364,10 @@ class ReserveTests(RouterFixture):
 
     def test_match_spends_reserve_to_zero_then_skips(self):
         # Shared usage 49/50: match spends the last request, then the
-        # lane is exhausted for every task.
+        # lane is exhausted for every task. The second call uses a
+        # DIFFERENT prompt on purpose: an identical prompt would now
+        # be served from the response cache (2026-12-01) instead of
+        # re-testing the exhausted lane.
         router = self.router()
         self.seed_openrouter(router, 49)
         live = {OPENROUTER_NEMOTRON, POLLINATIONS}
@@ -372,7 +375,7 @@ class ReserveTests(RouterFixture):
             _text, used = router.generate_text("match", '{"test": true}')
         self.assertEqual(used, OPENROUTER_NEMOTRON)
         with self._down_except(router, live) as fake:
-            _text, used = router.generate_text("match", '{"test": true}')
+            _text, used = router.generate_text("match", '{"test": 2}')
         self.assertEqual(used, POLLINATIONS)
         self.assertNotIn(("openai", OPENROUTER_NEMOTRON), fake.attempts)
 

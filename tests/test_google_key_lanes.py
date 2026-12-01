@@ -505,10 +505,13 @@ class RevocationTests(RouterFixture):
         # The 401 is recorded persistently: a second call skips G-01
         # entirely (no surrogate call, no HTTP attempt for it). It goes
         # to the least-used lane instead (G-03: G-02 served the first
-        # call, so usage-aware ordering prefers an unused lane).
+        # call, so usage-aware ordering prefers an unused lane). The
+        # second call uses a DIFFERENT prompt on purpose: an identical
+        # prompt would now be served from the response cache (2026-12-01)
+        # instead of re-testing the revoked lane.
         with _FakeOtherTransports(router), \
                 _FakeKeyHTTP(behaviour) as fake2:
-            _text, used = router.generate_text("extract", '{"test": true}')
+            _text, used = router.generate_text("extract", '{"test": 2}')
         self.assertEqual(used, G03_LITE)
         self.assertEqual([c for _u, c, _h in fake2.surrogate_calls],
                          ["custom.google-g3"])

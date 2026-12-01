@@ -129,6 +129,7 @@ prices, never auto-apply matches.
 
 Local build only: no host restart, no staging deploy, no WordPress changes.
 """
+import hashlib
 import json
 import os
 import sqlite3
@@ -261,6 +262,27 @@ POLLINATIONS_MODELS = [
 POLLINATIONS_CHAT_URL = "https://text.pollinations.ai/openai/v1/chat/completions"
 POLLINATIONS_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) Muse/1.0"
 POLLINATIONS_PACE_SECONDS = 45
+
+# RPM pacing + prompt/response cache (2026-12-01, owner-approved next
+# build after the restriction-avoidance investigation). Both are
+# limit-respecting only: pacing enforces the per-minute caps the
+# configs already declare, and the cache avoids re-running the model
+# on an identical prompt. Neither circumvents any provider quota.
+# RPM: declared rpm (3 for Google keys, 30 Groq, ...) was NOT enforced
+# pre-call — only daily RPD/TPD were checked. The per-minute sliding
+# window below is checked in _model_budget_left, so an RPM-exceeded
+# model is skipped exactly like a daily-exhausted one and the caller
+# falls through to the next lane/provider. The workspace Google slots
+# are the exception: their RPM is enforced inside FreeGoogleRouter
+# (google_quota.py reserve() counts the same 60 s window and defers),
+# so this router does not double-enforce them.
+# Cache: extract/match ONLY — never market/grounding (prices change;
+# grounding is fresh by design). Keyed by (task, prompt, max_tokens),
+# TTL-bounded, entry-bounded (same eviction pattern as
+# google_quota.py's google_ai_cache, which the sync path already uses).
+MODEL_CACHE_TTL_SECONDS = 3600
+MODEL_CACHE_MAX_ENTRIES = 500
+CACHEABLE_TASKS = ("extract", "match")
 
 # gemini-2.5-flash is RESERVED for grounding (task 'market') only
 # (owner decision 2026-12-01): it is the only free model that grounds,
@@ -469,6 +491,22 @@ class MultiProviderRouter:
             db.execute("CREATE TABLE IF NOT EXISTS google_key_revocations ("
                        "key_index TEXT PRIMARY KEY, revoked_at REAL NOT NULL, "
                        "status_code INTEGER NOT NULL)")
+            # RPM pacing (2026-12-01): one row per served call, so the
+            # per-minute sliding window can be counted pre-call. Only
+            # the last 60 s matters; rows older than an hour are pruned
+            # on each record to bound the table.
+            db.execute("CREATE TABLE IF NOT EXISTS model_minute_calls ("
+                       "model TEXT NOT NULL, started REAL NOT NULL)")
+            db.execute("CREATE INDEX IF NOT EXISTS model_minute_calls_idx "
+                       "ON model_minute_calls(model, started)")
+            # Prompt/response cache (2026-12-01): extract/match only,
+            # keyed by (task, prompt hash); TTL + entry bound enforced
+            # in _cache_get/_cache_put. Never market/grounding.
+            db.execute("CREATE TABLE IF NOT EXISTS model_response_cache ("
+                       "task TEXT NOT NULL, prompt_hash TEXT NOT NULL, "
+                       "response TEXT NOT NULL, model TEXT NOT NULL, "
+                       "created REAL NOT NULL, "
+                       "PRIMARY KEY(task, prompt_hash))")
         finally:
             db.close()
         os.chmod(self.db_path, 0o600)
@@ -617,6 +655,13 @@ class MultiProviderRouter:
         spend it while the shared remaining budget is above
         OPENROUTER_RESERVE_RPD, so bulk verdicts cannot burn the
         judgment reserve. The reserved tasks may spend the lane to zero.
+        The declared per-minute cap (``rpm``) is enforced here too as
+        a sliding 60 s window: a model that already served ``rpm``
+        calls in the last minute is skipped exactly like a
+        daily-exhausted one, and generate_text falls through to the
+        next lane/provider. Models with no ``rpm`` in their config
+        (the workspace Google slots, whose RPM the FreeGoogleRouter
+        enforces itself) skip this check.
         """
         if self._model_blocked_until(model) > self.clock():
             return False
@@ -624,6 +669,9 @@ class MultiProviderRouter:
         # A revoked key index skips every model of that index, for every
         # task, until the revocation is cleared by hand.
         if cfg["provider"] == "google-key" and self._key_index_revoked(cfg["index"]):
+            return False
+        rpm = cfg.get("rpm")
+        if rpm is not None and self._rpm_used(model) >= rpm:
             return False
         db = sqlite3.connect(self.db_path)
         try:
@@ -666,6 +714,100 @@ class MultiProviderRouter:
             db.commit()
         finally:
             db.close()
+
+    # -- RPM pacing: per-minute sliding window ------------------------------
+    def _record_minute_call(self, model):
+        """Record one served call for the RPM window.
+
+        Called by the real transports after a successful call, next to
+        _model_record. Deliberately NOT inside _model_record: that
+        method also seeds daily usage in tests, and a daily seed must
+        not count as a call served in the last minute.
+        """
+        now = self.clock()
+        db = sqlite3.connect(self.db_path)
+        try:
+            db.execute("INSERT INTO model_minute_calls VALUES (?,?)",
+                       (model, now))
+            db.execute("DELETE FROM model_minute_calls WHERE started<?",
+                       (now - 3600,))
+            db.commit()
+        finally:
+            db.close()
+
+    def _rpm_used(self, model):
+        """Calls served by ``model`` in the last 60 seconds (sliding)."""
+        db = sqlite3.connect(self.db_path)
+        try:
+            row = db.execute(
+                "SELECT COUNT(*) FROM model_minute_calls "
+                "WHERE model=? AND started>?",
+                (model, self.clock() - 60.0)).fetchone()
+            return row[0] if row else 0
+        finally:
+            db.close()
+
+    # -- Prompt/response cache: extract/match only --------------------------
+    def _cache_key(self, task, prompt, max_tokens):
+        """Hash of everything the reply depends on: task, prompt and
+        max_tokens (a different token budget can truncate the reply
+        differently, so it is part of the key)."""
+        return hashlib.sha256(json.dumps(
+            [task, prompt, max_tokens],
+            ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def _cache_get(self, task, prompt, max_tokens):
+        """Return (text, serving model) for an identical cached call,
+        or None on a miss or an expired entry (expired rows are
+        dropped on lookup). Never serves market/grounding: those tasks
+        are not in CACHEABLE_TASKS and always miss."""
+        if task not in CACHEABLE_TASKS:
+            return None
+        key = self._cache_key(task, prompt, max_tokens)
+        db = sqlite3.connect(self.db_path)
+        try:
+            row = db.execute(
+                "SELECT response, model, created FROM model_response_cache "
+                "WHERE task=? AND prompt_hash=?",
+                (task, key)).fetchone()
+            if row is None:
+                return None
+            if row[2] <= self.clock() - MODEL_CACHE_TTL_SECONDS:
+                db.execute("DELETE FROM model_response_cache "
+                           "WHERE task=? AND prompt_hash=?", (task, key))
+                db.commit()
+                return None
+            return row[0], row[1]
+        finally:
+            db.close()
+
+    def _cache_put(self, task, prompt, max_tokens, text, model):
+        """Store a served reply. Extract/match only; bounded to
+        MODEL_CACHE_MAX_ENTRIES rows (oldest evicted first, same
+        pattern as google_quota.py's google_ai_cache). Never raises:
+        a cache failure must not break the call that just succeeded.
+        """
+        if task not in CACHEABLE_TASKS:
+            return
+        try:
+            key = self._cache_key(task, prompt, max_tokens)
+            db = sqlite3.connect(self.db_path)
+            try:
+                db.execute("INSERT INTO model_response_cache "
+                           "VALUES (?,?,?,?,?) "
+                           "ON CONFLICT(task, prompt_hash) DO UPDATE SET "
+                           "response=excluded.response, "
+                           "model=excluded.model, created=excluded.created",
+                           (task, key, text, model, self.clock()))
+                db.execute("DELETE FROM model_response_cache WHERE rowid "
+                           "NOT IN (SELECT rowid FROM model_response_cache "
+                           "ORDER BY rowid DESC LIMIT ?)",
+                           (MODEL_CACHE_MAX_ENTRIES,))
+                db.commit()
+            finally:
+                db.close()
+        except Exception:
+            pass
 
     # -- OpenAI-compatible transport (Groq + Pollinations) -------------------
     def _openai_chat(self, model, prompt, max_tokens):
@@ -775,6 +917,7 @@ class MultiProviderRouter:
             raise ModelUnavailable(f"{provider} {model} transport failed: {exc}")
         usage = data.get("usage") or {}
         self._model_record(model, usage.get("total_tokens", 0))
+        self._record_minute_call(model)
         if provider == "pollinations":
             # 1 req/45s on the free Classic tier: pace by blocking briefly.
             self._model_block(model, POLLINATIONS_PACE_SECONDS)
@@ -852,6 +995,7 @@ class MultiProviderRouter:
         result = data.get("result") or {}
         usage = result.get("usage") or {}
         self._model_record(model, usage.get("total_tokens", 0))
+        self._record_minute_call(model)
         text = result.get("response")
         if not text:
             # Fallback: the result also carries OpenAI-shaped choices.
@@ -943,6 +1087,7 @@ class MultiProviderRouter:
                 f"google-key {index} {model} returned no content")
         usage = data.get("usageMetadata") or {}
         self._model_record(model_id, usage.get("totalTokenCount", 0))
+        self._record_minute_call(model_id)
         return text, model_id
 
     # -- Google transport (delegates to the existing FreeGoogleRouter) -------
@@ -1023,7 +1168,15 @@ class MultiProviderRouter:
         """Try the pool in the task's order for ``task`` (extract/match);
         return (text, model_id). Raises ModelUnavailable if every model
         fails. An explicit ``order`` (model pin) overrides the task order.
+        An identical extract/match call served before within the cache
+        TTL returns the cached reply without touching a model; market /
+        grounding never consults the cache.
         """
+        cached = self._cache_get(task, prompt, max_tokens)
+        if cached is not None:
+            text, used = cached
+            self.history.append((task, used, True))
+            return text, used
         tried = []
         if order is None and not self._explicit_order:
             # Spread the Google key lanes by today's usage (least-used
@@ -1039,6 +1192,7 @@ class MultiProviderRouter:
                     if not self._model_budget_left(model, task):
                         continue
                     text = self._cloudflare_chat(model, prompt, max_tokens)
+                    self._cache_put(task, prompt, max_tokens, text, model)
                     self.history.append((task, model, True))
                     return text, model
                 if cfg["provider"] in ("groq", "nvidia", "openrouter",
@@ -1046,6 +1200,7 @@ class MultiProviderRouter:
                     if not self._model_budget_left(model, task):
                         continue
                     text = self._openai_chat(model, prompt, max_tokens)
+                    self._cache_put(task, prompt, max_tokens, text, model)
                     self.history.append((task, model, True))
                     return text, model
                 if cfg["provider"] == "google-key":
@@ -1058,10 +1213,12 @@ class MultiProviderRouter:
                         continue
                     text, used = self._google_key_generate(
                         cfg, task, prompt, max_tokens)
+                    self._cache_put(task, prompt, max_tokens, text, used)
                     self.history.append((task, used, True))
                     return text, used
                 text, used = self._google_generate(
                     task, prompt, max_tokens, session, api_key)
+                self._cache_put(task, prompt, max_tokens, text, used)
                 self.history.append((task, used, True))
                 return text, used
             except ModelUnavailable as exc:
