@@ -168,6 +168,19 @@ check_step4(molavi_domain_title_counts_disagree('رب 800 گرم 24 عددی 12 
     &&molavi_domain_title_count('باکس 24 عددی')===24
     &&molavi_domain_title_count('چای 500 گرم 24 تایی',true)===24,
     '4d: two different counts disagree (null) while agreeing repeats still read 24');
+// --- (d2) rebase composition: Step 4 disagree detector vs live تیمز pack formats ---
+// Live title_count reads `تا` as a count unit and lets a glued carton digit
+// through ([^\pL] lookahead), so `48ع20بسته` is one count (48), not two.
+// The rebased disagree detector covers `تا` too — but with its own [^\w]
+// lookahead, so a glued digit (a word char) never counts there either.
+check_step4(molavi_domain_title_count('کاپوچینو تیمز 48ع20بسته')===48
+    &&molavi_domain_title_count('کاپوچینو تیمز 20تا12بسته')===20
+    &&molavi_domain_title_counts_disagree('کاپوچینو تیمز 48ع20بسته')===false
+    &&molavi_domain_title_counts_disagree('کاپوچینو تیمز 20تا12بسته')===false,
+    '4d-rebase: live تیمز glued pack+carton formats still read one count (48 / 20)');
+check_step4(molavi_domain_title_counts_disagree('کاپوچینو تیمز 20تا 12 عددی')===true
+    &&molavi_domain_title_count('کاپوچینو تیمز 20تا 12 عددی')===null,
+    '4d-rebase: a spaced Nتا plus a different M عددی disagrees (the تا hole is closed)');
 check_step4(molavi_domain_market_from_page(
     step4_page('رب چین چین 800 گرم 24 عددی 12 تایی',290000),
     'https://shop.example/paste',['terms'=>['رب','چین'],'sizes'=>['weight'=>'800 گرم'],'pack_count'=>24])===null,
