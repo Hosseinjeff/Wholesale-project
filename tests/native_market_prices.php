@@ -345,7 +345,7 @@ catch (MolaviWorkflowError $e) {$blocked=$e->getMessage()==='product_publication
 check_market($blocked,'publication without a picture is refused with its own reason');
 // Imaged twin of rani-1: the same prices and evidence, but with a picture,
 // so the publish path itself is still exercised after the no-picture gate.
-$imagedRecord=array_replace($record,['Product ID'=>'rani-2','Latest Offer ID'=>'rani-img','Image File ID'=>'AgADimagedFixture01']);
+$imagedRecord=array_replace($record,['Product ID'=>'rani-2','Latest Offer ID'=>'rani-img','Image File ID'=>'AgADimagedFixture01','Product Name'=>'Rani mango 240 ml']);
 $imagedManual=array_replace($manual,['Offer ID'=>'rani-img']);
 $imagedHeaders=array_merge($tables['Products'][0],['Image File ID']);
 $imagedProducts=[$imagedHeaders,array_merge($tables['Products'][1],['']),
