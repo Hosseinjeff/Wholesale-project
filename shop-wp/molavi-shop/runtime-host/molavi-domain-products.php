@@ -371,6 +371,16 @@ function molavi_domain_status_details(array $history,?array $tables=null): array
         if ($offerId!==''&&$offerId===$product['latest_offer_id']&&empty($product['source_integrity_issues'])) {
             $image=$offersById[$offerId]['Image File ID']??'';
             if (is_string($image)&&$image!=='') $product['image_file_id']=$image;
+            $unique=$offersById[$offerId]['Image File Unique ID']??'';
+            if (is_string($unique)&&$unique!=='') $product['image_file_unique_id']=$unique;
+        }
+        // WP-media thumbnail (2026-12-01): prefer the stored media URL
+        // over the per-bot Telegram file id; the card falls back to
+        // /media/file when empty. The lookup only trusts stored media
+        // for the product's CURRENT photo (see product-images.php).
+        if (function_exists('molavi_domain_product_image_url_for_product')) {
+            $product['image_media_url']=molavi_domain_product_image_url_for_product(
+                (string)$id,(string)($product['image_file_id']??''),(string)($product['image_file_unique_id']??''));
         }
         if (isset($market[$id])) {
             $product['market_tracked']=true;
