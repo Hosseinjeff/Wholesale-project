@@ -1,0 +1,447 @@
+"""Indexed Google keys G-01 (H2) and G-02 (FZ): extra Google lanes for
+extract/match only (owner key-indexing plan, 2026-12-01).
+
+Verified live 2026-12-01 (do not re-verify by burning budget):
+  - plain gemini-3.5-flash-lite returns 200 on both keys.
+  - gemini-2.5-flash returns 404 "no longer available to new users" —
+    new accounts do not get it. Never route it to G-01/G-02.
+  - grounding returns 429 billing on both keys (3.5-flash-lite and
+    4-hydrogen). Never route grounding to G-01/G-02; grounding stays on
+    the workspace key's 2.5-flash only.
+  - gemini-3.8-flash returns 503 high demand (transient) — usable when
+    it serves.
+
+Run: python3 -m unittest tests.test_google_key_lanes -v
+from the host-tree root. No network, no keys, no live services: the
+connector surrogate and the HTTP layer are both stubbed.
+"""
+import json
+import tempfile
+import unittest
+import urllib.error
+import urllib.parse
+from pathlib import Path
+from unittest.mock import patch
+
+from catalog.model_router import (
+    DEFAULT_ORDER, GOOGLE_KEY_LANES, GOOGLE_KEY_MODELS, TASK_ORDERS,
+    ModelUnavailable, MultiProviderRouter,
+)
+
+G01_LITE = "G-01/gemini-3.5-flash-lite"
+G01_38 = "G-01/gemini-3.8-flash"
+G02_LITE = "G-02/gemini-3.5-flash-lite"
+G02_38 = "G-02/gemini-3.8-flash"
+RESERVED = "gemini-2.5-flash"
+
+GOOD_BODY = {
+    "candidates": [{"finishReason": "STOP",
+                    "content": {"parts": [{"text": '{"ok": true}'}]}}],
+    "usageMetadata": {"totalTokenCount": 42},
+}
+
+
+class _FakeResponse:
+    """Minimal HTTP response: chunked reads, context manager."""
+
+    def __init__(self, payload):
+        self._payload = payload
+        self._sent = False
+
+    def read(self, _n=-1):
+        if self._sent:
+            return b""
+        self._sent = True
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _FakeOtherTransports:
+    """Patch the non-key transports down: only the key lanes can answer."""
+
+    def __init__(self, router):
+        self.router = router
+        self._patchers = []
+
+    def __enter__(self):
+        def _down(*_args, **_kwargs):
+            raise ModelUnavailable("down (test)")
+
+        self._patchers = [
+            patch.object(self.router, "_openai_chat", _down),
+            patch.object(self.router, "_cloudflare_chat", _down),
+            patch.object(self.router, "_google_generate", _down),
+        ]
+        for patcher in self._patchers:
+            patcher.start()
+        return self
+
+    def __exit__(self, *exc):
+        for patcher in self._patchers:
+            patcher.stop()
+        return False
+
+
+class _FakeKeyHTTP:
+    """Stub the connector surrogate + the HTTP layer for the key lanes.
+
+    ``behaviour`` maps a connector name to an HTTP status int to raise
+    as HTTPError (200 answers with GOOD_BODY). Records every surrogate
+    call and every request, so the test can prove the real path
+    (surrogate in the query, correct host, correct body, ledger record)
+    without a key or a network.
+    """
+
+    def __init__(self, behaviour):
+        self.behaviour = behaviour
+        self.surrogate_calls = []  # (url, connector, allowed_hosts)
+        self.requests = []         # urllib Request objects
+        self._patchers = []
+
+    def __enter__(self):
+        def fake_surrogate(url, credential_name, *, entry_name="access_token",
+                           allowed_hosts=()):
+            self.surrogate_calls.append(
+                (url, credential_name, tuple(allowed_hosts)))
+            parsed = urllib.parse.urlsplit(url)
+            query = urllib.parse.parse_qsl(parsed.query,
+                                           keep_blank_values=True)
+            query.append(("key", "FAKE-SURROGATE-" + credential_name))
+            return urllib.parse.urlunsplit(parsed._replace(
+                query=urllib.parse.urlencode(query)))
+
+        def fake_build_opener(*_handlers):
+            outer = self
+
+            class _Opener:
+                def open(self, request, timeout=None):
+                    outer.requests.append(request)
+                    parsed = urllib.parse.urlsplit(request.full_url)
+                    query = dict(urllib.parse.parse_qsl(parsed.query))
+                    surrogate = query.get("key", "")
+                    connector = surrogate.replace("FAKE-SURROGATE-", "")
+                    status = outer.behaviour.get(connector, 200)
+                    if status != 200:
+                        raise urllib.error.HTTPError(
+                            request.full_url, status, "test", None, None)
+                    return _FakeResponse(json.dumps(GOOD_BODY).encode())
+
+            return _Opener()
+
+        self._patchers = [
+            patch("catalog.model_router.url_with_surrogate_query_param",
+                  fake_surrogate),
+            patch("urllib.request.build_opener", fake_build_opener),
+        ]
+        for patcher in self._patchers:
+            patcher.start()
+        return self
+
+    def __exit__(self, *exc):
+        for patcher in self._patchers:
+            patcher.stop()
+        return False
+
+
+class _FakeKeyTransports:
+    """Patch all transports: only the key indexes in ``live`` answer."""
+
+    def __init__(self, router, live_indexes):
+        self.router = router
+        self.live = set(live_indexes)
+        self.attempts = []  # (kind, model) in try order
+        self._patchers = []
+
+    def __enter__(self):
+        def openai_chat(model, prompt, max_tokens):
+            self.attempts.append(("openai", model))
+            raise ModelUnavailable(f"{model} down (test)")
+
+        def cloudflare_chat(model, prompt, max_tokens):
+            self.attempts.append(("cloudflare", model))
+            raise ModelUnavailable(f"{model} down (test)")
+
+        def google_generate(task, prompt, max_tokens, session, api_key):
+            self.attempts.append(("google", task))
+            raise ModelUnavailable("google down (test)")
+
+        def google_key_generate(cfg, task, prompt, max_tokens):
+            self.attempts.append(("google-key", cfg["model"]))
+            if cfg["index"] in self.live:
+                self.router._model_record(cfg["model"], 100)
+                return '{"ok": true}', cfg["model"]
+            raise ModelUnavailable(f"{cfg['model']} down (test)")
+
+        self._patchers = [
+            patch.object(self.router, "_openai_chat", openai_chat),
+            patch.object(self.router, "_cloudflare_chat", cloudflare_chat),
+            patch.object(self.router, "_google_generate", google_generate),
+            patch.object(self.router, "_google_key_generate",
+                         google_key_generate),
+        ]
+        for patcher in self._patchers:
+            patcher.start()
+        return self
+
+    def __exit__(self, *exc):
+        for patcher in self._patchers:
+            patcher.stop()
+        return False
+
+
+class RouterFixture(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.db_path = str(Path(self.temp.name) / 'router.sqlite')
+
+    def router(self, **kwargs):
+        return MultiProviderRouter(None, db_path=self.db_path, **kwargs)
+
+
+class ConfigTests(RouterFixture):
+    def test_two_lanes_g01_g02_with_their_connectors(self):
+        self.assertEqual([lane["index"] for lane in GOOGLE_KEY_LANES],
+                         ["G-01", "G-02"])
+        self.assertEqual([lane["connector"] for lane in GOOGLE_KEY_LANES],
+                         ["custom.google-g1", "custom.google-g2"])
+        for lane in GOOGLE_KEY_LANES:
+            self.assertEqual(lane["tasks"], ["extract", "match"])
+            self.assertEqual(lane["models"],
+                             ["gemini-3.5-flash-lite", "gemini-3.8-flash"])
+
+    def test_pool_entries_carry_the_index(self):
+        self.assertEqual([m["model"] for m in GOOGLE_KEY_MODELS],
+                         [G01_LITE, G01_38, G02_LITE, G02_38])
+        for entry in GOOGLE_KEY_MODELS:
+            self.assertEqual(entry["provider"], "google-key")
+            self.assertEqual(entry["tasks"], ["extract", "match"])
+            self.assertNotEqual(entry["key_model"], RESERVED)
+
+    def test_no_2_5_flash_anywhere_in_the_key_lanes(self):
+        self.assertNotIn(RESERVED, [m["model"] for m in GOOGLE_KEY_MODELS])
+        for order in TASK_ORDERS.values():
+            self.assertNotIn(RESERVED, order)
+        self.assertNotIn(RESERVED, DEFAULT_ORDER)
+
+    def test_key_lanes_sit_after_workspace_google_in_both_orders(self):
+        for task in ("extract", "match"):
+            order = TASK_ORDERS[task]
+            self.assertLess(order.index("gemma-4-26b"), order.index(G01_LITE))
+            self.assertLess(order.index(G01_LITE), order.index(G01_38))
+            self.assertLess(order.index(G01_38), order.index(G02_LITE))
+            self.assertLess(order.index(G02_LITE), order.index(G02_38))
+
+
+class RoutingTests(RouterFixture):
+    def test_g01_serves_extract_and_is_logged_as_g01(self):
+        router = self.router()
+        with _FakeKeyTransports(router, {"G-01"}) as fake:
+            _text, used = router.generate_text("extract", '{"test": true}')
+        self.assertEqual(used, G01_LITE)
+        # The history logs the failed lanes first, then the success.
+        self.assertEqual(router.history[-1], ("extract", G01_LITE, True))
+        self.assertIn(("extract", G01_LITE, True), router.history)
+        self.assertTrue(all(not ok for _t, _m, ok in router.history[:-1]))
+        key_attempts = [a[1] for a in fake.attempts if a[0] == "google-key"]
+        self.assertEqual(key_attempts, [G01_LITE])
+
+    def test_g02_serves_extract_when_g01_is_down(self):
+        router = self.router()
+        with _FakeKeyTransports(router, {"G-02"}) as fake:
+            _text, used = router.generate_text("extract", '{"test": true}')
+        self.assertEqual(used, G02_LITE)
+        key_attempts = [a[1] for a in fake.attempts if a[0] == "google-key"]
+        self.assertEqual(key_attempts, [G01_LITE, G01_38, G02_LITE])
+
+    def test_g01_serves_match(self):
+        router = self.router()
+        with _FakeKeyTransports(router, {"G-01"}):
+            _text, used = router.generate_text("match", '{"test": true}')
+        self.assertEqual(used, G01_LITE)
+        self.assertEqual(router.history[-1], ("match", G01_LITE, True))
+        self.assertIn(("match", G01_LITE, True), router.history)
+
+    def test_grounding_never_reaches_a_key_lane(self):
+        router = self.router()
+        with _FakeKeyTransports(router, {"G-01", "G-02"}) as fake:
+            with self.assertRaises(ModelUnavailable):
+                router.generate_text("market", '{"test": true}')
+        self.assertEqual(
+            [a for a in fake.attempts if a[0] == "google-key"], [])
+
+    def test_key_transport_refuses_market_and_2_5_flash_directly(self):
+        router = self.router()
+        cfg = next(m for m in GOOGLE_KEY_MODELS if m["model"] == G01_LITE)
+        with self.assertRaises(ModelUnavailable):
+            router._google_key_generate(cfg, "market", "x", 100)
+        bad = dict(cfg, key_model=RESERVED)
+        with self.assertRaises(ModelUnavailable):
+            router._google_key_generate(bad, "extract", "x", 100)
+
+
+class TransportTests(RouterFixture):
+    def test_real_path_surrogate_in_query_correct_host_body_and_ledger(self):
+        router = self.router()
+        behaviour = {"custom.google-g1": 200}
+        with _FakeOtherTransports(router), \
+                _FakeKeyHTTP(behaviour) as fake:
+            _text, used = router.generate_text(
+                "extract", '{"test": true}', order=[G01_LITE])
+        self.assertEqual(used, G01_LITE)
+        # One surrogate call, for the G-01 connector, on the right host.
+        self.assertEqual(len(fake.surrogate_calls), 1)
+        url, connector, hosts = fake.surrogate_calls[0]
+        self.assertEqual(connector, "custom.google-g1")
+        self.assertEqual(tuple(hosts), ("generativelanguage.googleapis.com",))
+        parsed = urllib.parse.urlsplit(url)
+        self.assertEqual(parsed.netloc, "generativelanguage.googleapis.com")
+        self.assertIn("gemini-3.5-flash-lite", parsed.path)
+        # The surrogate rides in the query string of the actual request
+        # URL (the surrogate's input URL carries no key yet).
+        request_url = urllib.parse.urlsplit(fake.requests[0].full_url)
+        query = dict(urllib.parse.parse_qsl(request_url.query))
+        self.assertTrue(query.get("key", "").startswith("FAKE-SURROGATE-"))
+        # One POST, JSON body, no Authorization header.
+        self.assertEqual(len(fake.requests), 1)
+        request = fake.requests[0]
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("User-agent"),
+                         "Mozilla/5.0 Muse/1.0")
+        self.assertIsNone(request.get_header("Authorization"))
+        body = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(body["contents"],
+                         [{"parts": [{"text": '{"test": true}'}]}])
+        self.assertEqual(body["generationConfig"]["temperature"], 0)
+        self.assertEqual(body["generationConfig"]["candidateCount"], 1)
+        # The ledger records the call under the indexed model id.
+        status = router.status()
+        row = next(r for r in status if r.get("model") == G01_LITE)
+        self.assertEqual(row["rpd_used"], 1)
+        self.assertEqual(row["tokens_used"], 42)
+        self.assertEqual(row["key_index"], "G-01")
+        self.assertFalse(row["key_revoked"])
+
+
+class RevocationTests(RouterFixture):
+    def test_401_on_g01_revokes_the_index_and_falls_back_to_g02(self):
+        router = self.router()
+        behaviour = {"custom.google-g1": 401, "custom.google-g2": 200}
+        with _FakeOtherTransports(router), _FakeKeyHTTP(behaviour) as fake:
+            _text, used = router.generate_text("extract", '{"test": true}')
+        self.assertEqual(used, G02_LITE)
+        self.assertTrue(router._key_index_revoked("G-01"))
+        self.assertFalse(router._key_index_revoked("G-02"))
+        self.assertEqual([c for _u, c, _h in fake.surrogate_calls],
+                         ["custom.google-g1", "custom.google-g2"])
+        # The 401 is recorded persistently: a second call skips G-01
+        # entirely (no surrogate call, no HTTP attempt for it).
+        with _FakeOtherTransports(router), \
+                _FakeKeyHTTP(behaviour) as fake2:
+            _text, used = router.generate_text("extract", '{"test": true}')
+        self.assertEqual(used, G02_LITE)
+        self.assertEqual([c for _u, c, _h in fake2.surrogate_calls],
+                         ["custom.google-g2"])
+
+    def test_403_revokes_too(self):
+        router = self.router()
+        behaviour = {"custom.google-g1": 403, "custom.google-g2": 403}
+        with _FakeOtherTransports(router), _FakeKeyHTTP(behaviour):
+            with self.assertRaises(ModelUnavailable):
+                router.generate_text("extract", '{"test": true}')
+        self.assertTrue(router._key_index_revoked("G-01"))
+        self.assertTrue(router._key_index_revoked("G-02"))
+
+    def test_404_on_3_8_flash_blocks_15_minutes_without_revoking(self):
+        router = self.router(order=[G01_38])
+        behaviour = {"custom.google-g1": 404}
+        with _FakeOtherTransports(router), _FakeKeyHTTP(behaviour):
+            with self.assertRaises(ModelUnavailable):
+                router.generate_text("extract", '{"test": true}')
+        self.assertFalse(router._key_index_revoked("G-01"))
+        self.assertFalse(router._model_budget_left(G01_38))
+        self.assertGreater(router._model_blocked_until(G01_38),
+                           router.clock())
+
+    def test_429_blocks_briefly_without_revoking(self):
+        router = self.router(order=[G01_LITE])
+        behaviour = {"custom.google-g1": 429}
+        with _FakeOtherTransports(router), _FakeKeyHTTP(behaviour):
+            with self.assertRaises(ModelUnavailable):
+                router.generate_text("extract", '{"test": true}')
+        self.assertFalse(router._key_index_revoked("G-01"))
+        self.assertFalse(router._model_budget_left(G01_LITE))
+
+    def test_revocation_skips_the_whole_index_for_every_task(self):
+        router = self.router()
+        router._revoke_key_index("G-01", 401)
+        self.assertFalse(router._model_budget_left(G01_LITE, "extract"))
+        self.assertFalse(router._model_budget_left(G01_38, "match"))
+        self.assertTrue(router._model_budget_left(G02_LITE, "extract"))
+        self.assertTrue(router._model_budget_left(G02_38, "match"))
+
+
+class StatusTests(RouterFixture):
+    def test_status_rows_carry_key_index_and_per_key_usage(self):
+        router = self.router()
+        router._model_record(G01_LITE, 100)
+        router._model_record(G01_LITE, 100)
+        router._model_record(G02_38, 50)
+        status = router.status()
+        g01 = next(r for r in status if r.get("model") == G01_LITE)
+        self.assertEqual(g01["provider"], "google-key")
+        self.assertEqual(g01["key_index"], "G-01")
+        self.assertFalse(g01["key_revoked"])
+        self.assertEqual(g01["rpd_used"], 2)
+        self.assertEqual(g01["tokens_used"], 200)
+        g02 = next(r for r in status if r.get("model") == G02_38)
+        self.assertEqual(g02["key_index"], "G-02")
+        self.assertEqual(g02["rpd_used"], 1)
+        # Workspace Google rows are tagged "current".
+        lite = next(r for r in status
+                    if r.get("model") == "gemini-3.5-flash-lite"
+                    and r.get("provider") == "google")
+        self.assertEqual(lite["key_index"], "current")
+        # The per-index summary follows the model rows.
+        summary = next(r for r in status if "google_key_indexes" in r)
+        by_index = {e["key_index"]: e
+                    for e in summary["google_key_indexes"]}
+        self.assertEqual(sorted(by_index), ["G-01", "G-02"])
+        self.assertEqual(by_index["G-01"]["connector"], "custom.google-g1")
+        self.assertEqual(by_index["G-02"]["connector"], "custom.google-g2")
+        self.assertFalse(by_index["G-01"]["revoked"])
+        g01_models = {m["model"]: m for m in by_index["G-01"]["models"]}
+        self.assertEqual(g01_models[G01_LITE]["rpd_used"], 2)
+        self.assertEqual(g01_models[G01_38]["rpd_used"], 0)
+
+    def test_status_summary_shows_a_revocation(self):
+        router = self.router()
+        router._revoke_key_index("G-02", 401)
+        status = router.status()
+        g02 = next(r for r in status if r.get("model") == G02_LITE)
+        self.assertTrue(g02["key_revoked"])
+        summary = next(r for r in status if "google_key_indexes" in r)
+        by_index = {e["key_index"]: e
+                    for e in summary["google_key_indexes"]}
+        self.assertTrue(by_index["G-02"]["revoked"])
+        self.assertEqual(by_index["G-02"]["revoked_status_code"], 401)
+        self.assertFalse(by_index["G-01"]["revoked"])
+
+
+class ReservationTests(RouterFixture):
+    def test_grounding_reservation_still_holds_with_key_lanes(self):
+        from catalog.gemini import MARKET_GROUNDED_MODEL
+        self.assertEqual(MARKET_GROUNDED_MODEL, RESERVED)
+        self.assertNotIn(RESERVED, [m["model"] for m in GOOGLE_KEY_MODELS])
+        self.assertNotIn(RESERVED, DEFAULT_ORDER)
+        for order in TASK_ORDERS.values():
+            self.assertNotIn(RESERVED, order)
+
+
+if __name__ == "__main__":
+    unittest.main()
