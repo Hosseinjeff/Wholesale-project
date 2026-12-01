@@ -136,10 +136,15 @@ function molavi_domain_regular_price_sync_decide(array $input): array {
     // Sheet only (no catalogue price): the sheet price is the regular price.
     if ($catalogue <= 0) {
         if ($sheet === $offer && $offer > 0) {
-            $deadline = $offerAt > 0 ? (int)($offerAt + $fresh) : (int)($now + $fresh);
+            // Fail closed (slice 3b): an offer price with no import
+            // timestamp has no proven age, so it gets NO fresh deadline —
+            // the price is recorded, but it is not current until a dated
+            // source confirms it. Granting now+14d here would certify an
+            // undated price as fresh for two weeks.
+            $deadline = $offerAt > 0 ? (int)($offerAt + $fresh) : 0;
             return ['action' => 'sheet_only', 'price' => $sheet, 'source' => 'sheet',
                 'deadline' => $deadline, 'write_sheet' => false, 'sheet_price' => $sheet,
-                'reason' => 'sheet_only_offer'];
+                'reason' => $offerAt > 0 ? 'sheet_only_offer' : 'sheet_only_offer_undated'];
         }
         // Human-edited sheet price, no catalogue to compare: the human price wins.
         $observed = ($ledger && !empty($ledger['human_observed_at']))
