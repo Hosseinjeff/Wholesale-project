@@ -215,8 +215,13 @@ $beerIdentity=molavi_domain_market_identity($beer);
 check_market(molavi_domain_market_name_matches($beerIdentity,'آبجو بلک لیبل'),'fuzzy matching joins split Persian words');
 check_market(molavi_domain_market_name_matches($beerIdentity,'ماءالشعیر بلک لیبل'),'fuzzy matching treats ماءالشعیر as آبجو');
 check_market(!molavi_domain_market_name_matches($beerIdentity,'آبجو لیمویی'),'a different flavour does not fuzzy-match');
-check_market(!molavi_domain_market_from_page($GLOBALS['pages'][$synonymBeer],$synonymBeer,$beerIdentity),
-    'the strict verifier still refuses the synonym name');
+// Step 4: discovery now takes the guarded fuzzy fallback too — the
+// synonym name is accepted (logged as match_path=fuzzy) instead of
+// refused. The old "strict verifier refuses the synonym" expectation
+// is superseded by the Step 4 design (plan §6 Step 4).
+$synonymQuote=molavi_domain_market_from_page($GLOBALS['pages'][$synonymBeer],$synonymBeer,$beerIdentity);
+check_market($synonymQuote!==null&&($synonymQuote['match_path']??'')==='fuzzy',
+    'the discovery verifier accepts the synonym name via the logged fuzzy fallback');
 $placed=molavi_domain_market_price_api('POST',['offer_id'=>'mahfel-offer','action'=>'add_market_price_url','url'=>$rezvan],'wp:7');
 $rez=array_column($placed['candidates'],null,'url')[$rezvan];
 check_market($rez['verification_status']==='mismatch'&&$rez['verification_reason']==='pack_mismatch'&&($rez['observed_pack']??0)===24,

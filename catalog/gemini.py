@@ -475,7 +475,7 @@ def _title_identity(value):
     """Create a conservative comparison key after removing only labeled markers."""
     text = strip_measurement_tokens(str(value or ''))
     text = _english_numbers(text).replace('ي', 'ی').replace('ك', 'ک')
-    text = re.sub(r'[（(]\s*\d{1,4}\s*ف\s*[）)]', ' ', text)
+    text = re.sub(r'[（(]\s*(?:\d{1,4})?\s*ف\s*[）)]', ' ', text)
     text = re.sub(r'(?<!\w)(?:تعداد\s*[:：]?\s*)?\d{1,4}\s*'
                   r'(?:عددی|عدد|ع|تایی)(?=$|[^\w])', ' ', text)
     text = re.sub(r'[*★☆]+', ' ', text)

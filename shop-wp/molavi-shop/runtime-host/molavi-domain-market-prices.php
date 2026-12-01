@@ -310,6 +310,99 @@ function molavi_domain_market_name_matches(array $identity,string $pageName,stri
     return true;
 }
 
+// Step 4 — guarded fuzzy name matching, the logged fallback for discovery
+// (molavi_domain_market_from_page), Gemini validation and Rule 5. The strict
+// token check runs first; only when it fails does this run, and the caller
+// records which path matched ('strict' vs 'fuzzy') on the quote, so a bad
+// accept is traceable in candidates_json / quote_json.
+// SUBSTRING GUARD — a word-boundary rule, not a denylist (slice 4 §2 left
+// the choice open; the code supports this cleanly because terms are single
+// words): a term matches fuzzily only when it is a whole squashed word, or
+// sits inside a squashed word that segments ENTIRELY into identity terms
+// (تنماهی = تن + ماهی), or equals the run of adjacent squashed words
+// (آب + جو = آبجو). A term inside an unrelated longer word (جو inside جوان
+// — جوان does not segment into identity terms) never matches. Pack and size
+// checks stay strict everywhere this is used: a fuzzy name never overrides
+// a pack/size mismatch.
+function molavi_domain_market_fuzzy_words(string $text): array {
+    $words=[];
+    foreach (preg_split('/\s+/u',trim($text)) as $word) {
+        $squashed=molavi_domain_market_fuzzy_name((string)$word);
+        if ($squashed!=='') $words[]=$squashed;
+    }
+    return $words;
+}
+function molavi_domain_market_fuzzy_word_segments(string $word,array $terms): bool {
+    $len=function_exists('mb_strlen')?mb_strlen($word,'UTF-8'):strlen($word);
+    $reach=array_fill(0,$len+1,false);$reach[0]=true;
+    $sub=function_exists('mb_substr')
+        ?static fn(string $s,int $i,int $l):string=>mb_substr($s,$i,$l,'UTF-8')
+        :static fn(string $s,int $i,int $l):string=>substr($s,$i,$l);
+    $strlen=function_exists('mb_strlen')
+        ?static fn(string $s):int=>mb_strlen($s,'UTF-8')
+        :static fn(string $s):int=>strlen($s);
+    for ($i=0;$i<$len;$i++) {
+        if (!$reach[$i]) continue;
+        foreach ($terms as $term) {
+            $tlen=$strlen($term);
+            if ($tlen===0||$i+$tlen>$len) continue;
+            if ($sub($word,$i,$tlen)===$term) $reach[$i+$tlen]=true;
+        }
+    }
+    return $reach[$len];
+}
+// Name-match path for one listing title (+ brand): 'strict' when every
+// identity term is an exact token, 'fuzzy' when the guarded fuzzy match
+// above accepts it, null when neither does. Pack/size are NOT checked here
+// — callers keep them strict.
+function molavi_domain_market_name_match_path(array $identity,string $pageName,string $brand=''): ?string {
+    $terms=array_values(array_unique(array_filter(array_map(
+        static fn($term)=>molavi_domain_market_fuzzy_name((string)$term),$identity['terms']??[]),
+        static fn($term)=>$term!=='')));
+    if (!$terms) return null;
+    if (!array_diff($identity['terms']??[],molavi_domain_market_terms($pageName.' '.$brand))) return 'strict';
+    $words=molavi_domain_market_fuzzy_words($pageName.' '.$brand);
+    if (!$words) return null;
+    foreach ($terms as $term) {
+        $covered=false;
+        foreach ($words as $index=>$word) {
+            if ($word===$term) {$covered=true;break;}
+            if (str_contains($word,$term)&&molavi_domain_market_fuzzy_word_segments($word,$terms)) {$covered=true;break;}
+            // Split form: the term spans adjacent words (آب + جو = آبجو).
+            $run='';
+            for ($j=$index;$j<count($words);$j++) {
+                $run.=$words[$j];
+                if ($run===$term) {$covered=true;break 2;}
+                if (!str_starts_with($term,$run)) break;
+            }
+        }
+        if (!$covered) return null;
+    }
+    return 'fuzzy';
+}
+
+// Step 4 — stated per-unit prices on a listing page ("قیمت هر عدد:
+// 239,000 تومان"). Returns the DISTINCT stated amounts in تومان: [] when
+// the page states none, one element when it states one, several when it
+// states contradictory amounts (the caller fails closed on that). The scan
+// is page-global — a label from another listing on the same page can only
+// fail the relation checks below and skip this listing, never mis-price it.
+function molavi_domain_market_stated_unit_prices(string $html): array {
+    $text=html_entity_decode(strip_tags($html),ENT_QUOTES|ENT_HTML5,'UTF-8');
+    $text=str_replace("\u{200C}",' ',molavi_domain_digits($text));
+    $text=(string)preg_replace('/\s+/u',' ',$text);
+    $amounts=[];
+    foreach (['قیمت هر عدد','هر عدد','قیمت هر واحد','قیمت واحد','قیمت تکی','هر دونه','دونه ای','فی'] as $label) {
+        if (!preg_match_all('~(?<!\pL)'.preg_quote($label,'~').'\s*[:：]?\s*([\d,٬]+)(?:\s*(تومان|ریال))?~u',$text,$hits,PREG_SET_ORDER)) continue;
+        foreach ($hits as $hit) {
+            $value=(int)str_replace([',','٬'],'',$hit[1]);
+            if (($hit[2]??'')==='ریال') $value=(int)round($value/10);
+            if ($value>=1&&$value<=100000000) $amounts[$value]=true;
+        }
+    }
+    return array_keys($amounts);
+}
+
 // In-stock, supported-currency sale prices on one structured listing:
 // single Offers and AggregateOffer ranges (Torob lists several sellers on
 // one page). Values are toman. Regular/SRP prices are deliberately not
@@ -526,12 +619,21 @@ function molavi_domain_market_from_page(string $html,string $url,array $identity
             $name=trim(html_entity_decode(strip_tags($product['name']),ENT_QUOTES|ENT_HTML5,'UTF-8'));
             $brand=$product['brand']??'';$brand=is_array($brand)?($brand['name']??''):$brand;
             $pack=molavi_domain_title_count($name,true)??molavi_domain_title_count($name)??max(1,molavi_domain_pack_count('',$name));
+            // Step 4: two different counts in one title state no single
+            // basis — fail closed instead of taking the last match.
+            if (molavi_domain_title_counts_disagree($name)) continue;
+            // Step 4: strict name first, guarded fuzzy second; the path is
+            // stamped on the quote. Pack/size below stay strict.
+            $namePath=molavi_domain_market_name_match_path($identity,$name,is_string($brand)?$brand:'');
             if (molavi_domain_strlen($name)>220||($pack>1&&$pack!==($identity['pack_count']??1))
                 ||($pack===1&&preg_match('~(*UCP)\b(?:کارتن|باکس|عمده|جعبه)\b~u',$name))
-                ||array_diff($identity['terms'],molavi_domain_market_terms($name.' '.(is_string($brand)?$brand:'')))) continue;
+                ||$namePath===null) continue;
             foreach ($identity['sizes'] as $kind=>$size) {
                 if (molavi_domain_measure_key('',$name,$kind)!==molavi_domain_measure_key($size,'',$kind)) continue 2;
             }
+            // Step 4: stated per-unit prices on the page (only meaningful
+            // for a pack — a single unit needs no division).
+            $stated=$pack>1?molavi_domain_market_stated_unit_prices($html):[];
             $offers=array_is_list($product['offers'])?$product['offers']:[$product['offers']];
             foreach ($offers as $offer) {
                 if (!is_array($offer)||!in_array('Offer',(array)($offer['@type']??[]),true)) continue;
@@ -550,13 +652,36 @@ function molavi_domain_market_from_page(string $html,string $url,array $identity
                     $value=molavi_domain_market_toman($spec['price']??null,$currency);
                     if ($value>=$toman) $regular[$value]=true;
                 }
+                // Step 4 — carton-vs-unit basis. A stated per-unit price
+                // wins over dividing the pack price: when it times the pack
+                // to the offer price the basis is confirmed; when it IS the
+                // offer price, the offer price is per-unit and must not be
+                // divided (its SRP shares the offer's basis, so it scales
+                // the same way). A stated amount matching neither relation,
+                // or several different stated amounts, means the basis
+                // cannot be determined — skip the offer (fail-closed).
+                $priceBasis='pack_divided';$unit=(int)round($toman/$pack);$offerIsUnit=false;
+                if ($stated!==[]) {
+                    if (count($stated)>1) continue;
+                    $perUnit=$stated[0];
+                    if (abs($perUnit*$pack-$toman)<=max($pack,(int)round($toman*0.01))) {$unit=$perUnit;$priceBasis='stated_unit';}
+                    elseif (abs($perUnit-$toman)<=max(1,(int)round($toman*0.01))) {$unit=$perUnit;$priceBasis='stated_unit';$offerIsUnit=true;}
+                    else continue;
+                }
                 $photo=molavi_domain_market_page_image($html,$url,$product['image']??null);
                 $quote=['title'=>$name,'url'=>$url,'merchant'=>strtolower((string)parse_url($url,PHP_URL_HOST)),
-                    'unit_price'=>(int)round($toman/$pack),'current_price'=>$toman,'pack_count'=>$pack,
-                    'source_currency'=>$currency,'image_url'=>$photo];
+                    'unit_price'=>$unit,'current_price'=>$toman,'pack_count'=>$pack,
+                    'source_currency'=>$currency,'image_url'=>$photo,
+                    'match_path'=>$namePath,'price_basis'=>$priceBasis];
                 if (count($regular)===1) {
-                    $quote['regular_price']=(int)array_key_first($regular);
-                    $quote['regular_unit_price']=(int)round($quote['regular_price']/$pack);
+                    $regularPack=(int)array_key_first($regular);
+                    if ($offerIsUnit) {
+                        $quote['regular_unit_price']=$regularPack;
+                        $quote['regular_price']=$regularPack*$pack;
+                    } else {
+                        $quote['regular_price']=$regularPack;
+                        $quote['regular_unit_price']=(int)round($regularPack/$pack);
+                    }
                 }
                 $prices[($quote['regular_price']??'').':'.$pack.':'.$toman]=$quote;
             }
@@ -1113,28 +1238,30 @@ function molavi_domain_auto99_rule5_overridden_urls(string $productId): array {
 }
 
 /**
- * Identity-match for one stored quote: the same checks
- * molavi_domain_market_from_page() applies to a listing page — every
- * identity term (name + brand + variant) must appear in the quote title
- * (+ merchant), every identity size must agree on the quote title, and
- * the pack must agree. A quote with no title cannot be verified, so it
- * never matches (fail-closed).
+ * Identity-match path for one stored quote: the same checks
+ * molavi_domain_market_from_page() applies to a listing page — the name
+ * (strict first, guarded fuzzy second — see
+ * molavi_domain_market_name_match_path), every identity size, and the pack.
+ * Returns 'strict' / 'fuzzy' / null (no match). Pack and size stay strict:
+ * a fuzzy name never overrides them. A quote with no title cannot be
+ * verified, so it never matches (fail-closed).
  */
-function molavi_domain_auto99_rule5_quote_matches_identity(array $quote, array $identity): bool {
+function molavi_domain_auto99_rule5_quote_match_path(array $quote, array $identity): ?string {
     $title = trim((string)($quote['title'] ?? ''));
-    if ($title === '') return false;
-    $terms = molavi_domain_market_terms($title.' '.(string)($quote['merchant'] ?? ''));
-    foreach ($identity['terms'] ?? [] as $term) {
-        if (!in_array($term, $terms, true)) return false;
-    }
+    if ($title === '') return null;
+    $path = molavi_domain_market_name_match_path($identity, $title, (string)($quote['merchant'] ?? ''));
+    if ($path === null) return null;
     foreach ($identity['sizes'] ?? [] as $kind => $size) {
-        if (molavi_domain_measure_key('', $title, (string)$kind) !== molavi_domain_measure_key((string)$size, '', (string)$kind)) return false;
+        if (molavi_domain_measure_key('', $title, (string)$kind) !== molavi_domain_measure_key((string)$size, '', (string)$kind)) return null;
     }
     $pack = max(1, (int)($identity['pack_count'] ?? 1));
     $quotePack = max(1, (int)($quote['pack_count'] ?? 1));
-    if ($pack > 1 && $quotePack !== $pack) return false;
-    if ($quotePack === 1 && preg_match('~(*UCP)\b(?:کارتن|باکس|عمده|جعبه)\b~u', $title)) return false;
-    return true;
+    if ($pack > 1 && $quotePack !== $pack) return null;
+    if ($quotePack === 1 && preg_match('~(*UCP)\b(?:کارتن|باکس|عمده|جعبه)\b~u', $title)) return null;
+    return $path;
+}
+function molavi_domain_auto99_rule5_quote_matches_identity(array $quote, array $identity): bool {
+    return molavi_domain_auto99_rule5_quote_match_path($quote, $identity) !== null;
 }
 
 /**
@@ -1243,11 +1370,17 @@ function molavi_domain_auto99_rule5_classify(array $quotes, array $identity, flo
                 'matched_count'=>count($sane), 'quote_count'=>$count, 'spread'=>$spread];
         }
         $ranked = $byUnit($sane);
-        return ['outcome'=>'pick', 'reason_code'=>'agreement', 'quote'=>$ranked[intdiv(count($ranked), 2)],
+        // Step 4: record how the pick's name matched, so a fuzzy accept is
+        // traceable in the kept match / source row quote_json.
+        $pick = $ranked[intdiv(count($ranked), 2)];
+        $pick['match_path'] = molavi_domain_auto99_rule5_quote_match_path($pick, $identity);
+        return ['outcome'=>'pick', 'reason_code'=>'agreement', 'quote'=>$pick,
             'matched_count'=>count($sane), 'quote_count'=>$count, 'spread'=>$spread];
     }
     // Exactly one identity-matched, sane, non-overridden quote.
     $pick = $sane[0];
+    // Step 4: record how the pick's name matched (see above).
+    $pick['match_path'] = molavi_domain_auto99_rule5_quote_match_path($pick, $identity);
     if ($count === 1) {
         return ['outcome'=>'pick', 'reason_code'=>'single_quote', 'quote'=>$pick,
             'matched_count'=>1, 'quote_count'=>1, 'spread'=>0.0];

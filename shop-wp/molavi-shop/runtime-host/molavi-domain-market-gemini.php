@@ -167,14 +167,24 @@ function molavi_domain_market_gemini_resolve_url(string $url, ?callable $fetch =
     return null;
 }
 
-/** Title/terms/size checks, mirroring molavi_domain_market_from_page. */
-function molavi_domain_market_gemini_title_matches(string $title, string $merchant, array $identity): bool {
-    if ($title === '' || molavi_domain_strlen($title) > 220) return false;
-    if (array_diff($identity['terms'] ?? [], molavi_domain_market_terms($title.' '.$merchant))) return false;
+/**
+ * Title/terms/size checks, mirroring molavi_domain_market_from_page.
+ * Step 4: the name check is strict first, guarded fuzzy second (see
+ * molavi_domain_market_name_match_path); sizes stay strict, so a fuzzy
+ * name never overrides a size mismatch. Returns the match path
+ * ('strict' / 'fuzzy') or null when the title does not match.
+ */
+function molavi_domain_market_gemini_title_match_path(string $title, string $merchant, array $identity): ?string {
+    if ($title === '' || molavi_domain_strlen($title) > 220) return null;
+    $path = molavi_domain_market_name_match_path($identity, $title, $merchant);
+    if ($path === null) return null;
     foreach ($identity['sizes'] ?? [] as $kind => $size) {
-        if (molavi_domain_measure_key('', $title, $kind) !== molavi_domain_measure_key($size, '', $kind)) return false;
+        if (molavi_domain_measure_key('', $title, $kind) !== molavi_domain_measure_key($size, '', $kind)) return null;
     }
-    return true;
+    return $path;
+}
+function molavi_domain_market_gemini_title_matches(string $title, string $merchant, array $identity): bool {
+    return molavi_domain_market_gemini_title_match_path($title, $merchant, $identity) !== null;
 }
 
 /**
@@ -211,7 +221,10 @@ function molavi_domain_market_gemini_validate(array $record, array $identity, ar
     $title = trim((string)($record['title'] ?? ''));
     $merchant = trim((string)($record['merchant'] ?? ''));
     if ($merchant === '') $merchant = strtolower((string)parse_url($url, PHP_URL_HOST));
-    if (!molavi_domain_market_gemini_title_matches($title, $merchant, $identity)) return null;
+    // Step 4: the match path is stamped on the quote, so a fuzzy accept is
+    // traceable in the stored candidates.
+    $matchPath = molavi_domain_market_gemini_title_match_path($title, $merchant, $identity);
+    if ($matchPath === null) return null;
     $provider = (string)($record['provider'] ?? 'gemini');
     if (!in_array($provider, MOLAVI_MARKET_CANDIDATE_PROVIDERS, true)) $provider = 'gemini';
     return [
@@ -228,6 +241,7 @@ function molavi_domain_market_gemini_validate(array $record, array $identity, ar
         'unit_price' => (int)round($current / $pack),
         'source_currency' => $currency,
         'verified' => 'model',
+        'match_path' => $matchPath,
         'grounding' => $grounding,
         'image_url' => null,
     ];

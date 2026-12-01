@@ -58,14 +58,28 @@ function molavi_domain_clean_title(string $text): string {
     usort($matches,static fn($a,$b)=>$b['start']<=>$a['start']);
     foreach($matches as $match)$text=substr_replace($text,$match['display'],$match['start'],$match['length']);
     $text=molavi_domain_digits($text);
-    $text=preg_replace('~[（(]\s*\d{1,4}\s*ف\s*[）)]~u',' ',$text);
+    $text=preg_replace('~[（(]\s*(?:\d{1,4})?\s*ف\s*[）)]~u',' ',$text);
     $text=preg_replace('~(*UCP)(?<!\d)\d{1,4}\s*(?:عددی|عدد|ع)(?=$|[^\w])~u',' ',$text);
     $text=preg_replace('~(*UCP)(?:کارتن|باکس|بسته)\s*\d{1,4}(?=$|[^\w])~u',' ',$text);
     $text=preg_replace('~[^\pL\pN_\s.\-]~u',' ',$text);
     return trim(preg_replace('/\s+/u',' ',$text));
 }
+// Step 4: a title carrying two DIFFERENT pack counts (24 عددی + 12 تایی,
+// باکس 24 + 12 عددی, ...) states no single basis — the readers below fail
+// closed (null) instead of taking the last match. Agreeing repeats
+// (باکس 24 عددی) are one count, not a disagreement.
+function molavi_domain_title_counts_disagree(string $text): bool {
+    $text=molavi_domain_digits($text);$counts=[];
+    foreach (['~(*UCP)(?<!\d)(\d{1,3})\s*تایی(?=$|[^\w])~u',
+              '~(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|عدد|ع)(?=$|[^\w])~u',
+              '~(*UCP)(?:کارتن|باکس|بسته)\s*(\d{1,4})(?=$|[^\w])~u'] as $pattern)
+        if (preg_match_all($pattern,$text,$matches)) foreach ($matches[1] as $value) $counts[(int)$value]=true;
+    return count($counts)>1;
+}
 function molavi_domain_title_count(string $text,bool $set=false): ?int {
-    $text=molavi_domain_digits($text);$pattern=$set?'~(*UCP)(?<!\d)(\d{1,3})\s*تایی(?=$|[^\w])~u':'~(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|عدد|ع)(?=$|[^\w])~u';
+    $text=molavi_domain_digits($text);
+    if (molavi_domain_title_counts_disagree($text)) return null;
+    $pattern=$set?'~(*UCP)(?<!\d)(\d{1,3})\s*تایی(?=$|[^\w])~u':'~(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|عدد|ع)(?=$|[^\w])~u';
     if(preg_match_all($pattern,$text,$matches))return (int)end($matches[1]);
     if(!$set&&preg_match('~(*UCP)(?:کارتن|باکس|بسته)\s*(\d{1,4})(?=$|[^\w])~u',$text,$match))return (int)$match[1];
     return null;
@@ -86,6 +100,12 @@ function molavi_domain_reference_code(array $product): string {
     $sku=$product['sku']??null;if($sku===null||!is_scalar($sku)||is_bool($sku))molavi_domain_fail('woocommerce_sku_invalid',400);
     $sku=trim((string)$sku);return $sku!==''?$sku:'woo-'.$id;
 }
+// Step 4: (Nف) is the consumer price in thousands of تومان. An empty (ف)
+// marker carries no price at all — it parses as absent (''), never 0.
+function molavi_domain_reference_consumer_price(string $name): int|string {
+    if(preg_match_all('~[（(]\s*(\d{1,4})\s*ف\s*[）)]~u',molavi_domain_digits($name),$matches))return (int)end($matches[1])*1000;
+    return '';
+}
 function molavi_domain_reference_row(array $product,int $ordinal,string $timestamp): array {
     $code=molavi_domain_reference_code($product);$name=$product['name']??null;
     if(!is_string($name)||trim($name)==='')molavi_domain_fail('woocommerce_product_title_missing',400);
@@ -93,7 +113,7 @@ function molavi_domain_reference_row(array $product,int $ordinal,string $timesta
     if($key==='')molavi_domain_fail('woocommerce_product_title_missing',400);
     [$price,$currency]=molavi_domain_reference_price($product['prices']??null);
     $count=molavi_domain_title_count($name)?:0;$sets=molavi_domain_title_count($name,true)?:0;
-    $consumer='';if(preg_match_all('~[（(]\s*(\d{1,4})\s*ف\s*[）)]~u',molavi_domain_digits($name),$matches))$consumer=(int)end($matches[1])*1000;
+    $consumer=molavi_domain_reference_consumer_price($name);
     $categories=[];foreach(is_array($product['categories']??null)?$product['categories']:[] as $category)
         if(is_array($category)&&is_string($category['name']??null)&&trim($category['name'])!==''&&!in_array(trim($category['name']),$categories,true))$categories[]=trim($category['name']);
     $attributes=['brand'=>'','variant'=>''];

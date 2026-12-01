@@ -12,8 +12,13 @@ from catalog.market_sources import (
     _tavily_row,
     extract_snippet_price,
     extract_snippet_prices,
+    find_stated_unit_prices,
     match_rows,
     parse_emalls_html,
+    parse_pack_count,
+    parse_stated_unit_price,
+    parse_weight_grams,
+    title_matches,
 )
 
 IDENTITY = {'terms': ['تن', 'ماهی', 'مکنزی'],
@@ -156,6 +161,143 @@ class MatchRowsTest(unittest.TestCase):
         rows = parse_emalls_html(html)
         self.assertEqual(len(rows), 1)
         self.assertNotIn('regular_price', rows[0])
+
+
+# --- Step 4 (2026-12-01): carton-vs-unit basis + count disagreement -----
+IDENTITY24 = {'terms': ['تن', 'ماهی', 'مکنزی'],
+              'sizes': {'weight': '180 گرم'}, 'pack_count': 24}
+CARTON_TITLE = 'تن ماهی مکنزی 180 گرم باکس 24 عددی'
+STATED = 'قیمت هر عدد: 239,000 تومان'
+
+
+class ParsePackCountTest(unittest.TestCase):
+    def test_agreeing_repeats_read_one_count(self):
+        self.assertEqual(parse_pack_count('باکس 24 عددی'), 24)
+        self.assertEqual(parse_pack_count('بسته 24 عددی'), 24)
+
+    def test_no_pack_stated_reads_one(self):
+        self.assertEqual(parse_pack_count('تن ماهی مکنزی 180 گرم'), 1)
+
+    def test_two_different_counts_fail_closed(self):
+        self.assertIsNone(parse_pack_count('رب 800 گرم 24 عددی 12 تایی'))
+        self.assertIsNone(parse_pack_count('بسته 24 عددی 12 عددی'))
+
+    def test_a_consumer_price_marker_is_not_a_count(self):
+        self.assertEqual(parse_pack_count('قند 700گ (138ف) 12ع'), 1)
+        self.assertEqual(parse_pack_count('(138ف)'), 1)
+
+    def test_n_pack_still_reads(self):
+        self.assertEqual(parse_pack_count('tuna 12-pack'), 12)
+
+
+class StatedUnitPriceTest(unittest.TestCase):
+    def test_labelled_per_unit_amount(self):
+        self.assertEqual(parse_stated_unit_price(STATED), 239000)
+        self.assertEqual(parse_stated_unit_price('هر عدد 239000'), 239000)
+        self.assertEqual(
+            parse_stated_unit_price('قیمت واحد: 150,000 تومان'), 150000)
+
+    def test_unlabelled_amount_is_not_stated(self):
+        self.assertIsNone(parse_stated_unit_price('قیمت: 247,000 تومان'))
+
+    def test_two_different_stated_amounts_are_ambiguous(self):
+        self.assertIsNone(parse_stated_unit_price(
+            'قیمت هر عدد: 239,000 تومان، قیمت هر عدد: 200,000 تومان'))
+        self.assertEqual(find_stated_unit_prices(
+            'قیمت هر عدد: 239,000 تومان، قیمت هر عدد: 200,000 تومان'),
+            {239000, 200000})
+
+    def test_rial_amount_converts_to_toman(self):
+        self.assertEqual(
+            parse_stated_unit_price('قیمت هر عدد: 2,390,000 ریال'), 239000)
+
+    def test_fi_inside_another_word_does_not_match(self):
+        # "کیفی" contains فی but is not a per-unit statement.
+        self.assertIsNone(parse_stated_unit_price('کیفی 100000 تومان'))
+
+
+class TitleMatchesBasisTest(unittest.TestCase):
+    def test_disagreeing_counts_do_not_match(self):
+        self.assertFalse(title_matches(
+            'تن ماهی مکنزی 180 گرم 24 عددی 12 تایی', IDENTITY24))
+
+    def test_a_consumer_price_number_is_not_a_weight(self):
+        self.assertEqual(parse_weight_grams('قند 700 گرم (138ف) 12ع'), 700)
+
+
+class MatchRowsBasisTest(unittest.TestCase):
+    def _row(self, price, snippet='', regular=None, title=CARTON_TITLE):
+        row = {'title': title, 'url': 'https://shop.example/tuna',
+               'merchant': '', 'provider': 'tavily', 'price': price}
+        if snippet:
+            row['snippet'] = snippet
+        if regular is not None:
+            row['regular_price'] = regular
+        return row
+
+    def test_stated_unit_confirming_the_pack_price(self):
+        quotes = match_rows([self._row(5736000, STATED, 6960000)], IDENTITY24)
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(quotes[0]['price'], 5736000)
+        self.assertEqual(quotes[0]['pack_count'], 24)
+        self.assertEqual(quotes[0]['price_basis'], 'stated_unit')
+        self.assertEqual(quotes[0]['regular_price'], 6960000)
+
+    def test_a_per_unit_listing_price_is_not_divided(self):
+        # The listing price IS the stated per-unit price: the quote must
+        # carry the pack-basis reconstruction, not a price WordPress
+        # would divide by 24 (the 24x mis-pricing).
+        quotes = match_rows([self._row(239000, STATED, 290000)], IDENTITY24)
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(quotes[0]['price'], 5736000)
+        self.assertEqual(quotes[0]['pack_count'], 24)
+        self.assertEqual(quotes[0]['price_basis'], 'stated_unit')
+        # The regular comes from the same snippet, so it shares the
+        # per-unit basis and scales with the price.
+        self.assertEqual(quotes[0]['regular_price'], 6960000)
+
+    def test_a_contradictory_stated_price_fails_closed(self):
+        quotes = match_rows(
+            [self._row(5736000, 'قیمت هر عدد: 100,000 تومان')], IDENTITY24)
+        self.assertEqual(quotes, [])
+
+    def test_ambiguous_stated_prices_fail_closed(self):
+        quotes = match_rows([self._row(
+            5736000, 'قیمت هر عدد: 239,000 تومان، قیمت هر عدد: 200,000 تومان')],
+            IDENTITY24)
+        self.assertEqual(quotes, [])
+
+    def test_disagreeing_counts_fail_closed(self):
+        quotes = match_rows([self._row(
+            5736000, '', None, 'تن ماهی مکنزی 180 گرم 24 عددی 12 تایی')],
+            IDENTITY24)
+        self.assertEqual(quotes, [])
+
+    def test_no_stated_price_still_divides_downstream(self):
+        quotes = match_rows([self._row(5736000, '', 6960000)], IDENTITY24)
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(quotes[0]['price'], 5736000)
+        self.assertEqual(quotes[0]['price_basis'], 'pack_divided')
+        self.assertEqual(quotes[0]['regular_price'], 6960000)
+
+    def test_an_out_of_bounds_scaled_regular_is_dropped(self):
+        quotes = match_rows([self._row(239000, STATED, 5000000)], IDENTITY24)
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(quotes[0]['price'], 5736000)
+        self.assertNotIn('regular_price', quotes[0])
+
+
+class SnippetCarryTest(unittest.TestCase):
+    def test_snippet_rows_carry_the_raw_text(self):
+        self.assertEqual(_tavily_row(
+            {'title': 'تن ماهی مکنزی 180 گرم', 'url': 'https://a.example/1',
+             'content': OKCS})['snippet'], OKCS)
+        self.assertEqual(_serper_row(
+            {'title': 'تن ماهی مکنزی 180 گرم', 'link': 'https://a.example/1',
+             'snippet': OKCS, 'displayedLink': 'a.example'})['snippet'], OKCS)
+        self.assertEqual(_firecrawl_row(
+            {'title': 'تن ماهی مکنزی 180 گرم', 'url': 'https://a.example/1',
+             'description': OKCS})['snippet'], OKCS)
 
 
 if __name__ == '__main__':

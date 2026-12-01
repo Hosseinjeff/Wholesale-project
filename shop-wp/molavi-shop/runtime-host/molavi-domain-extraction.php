@@ -467,7 +467,7 @@ function molavi_domain_extract_without_inline_stock(string $title): string {
 function molavi_domain_extract_title_identity($value): string {
     $text = molavi_domain_extract_strip_measurement_tokens((string) ($value ?? ''));
     $text = str_replace(['ي', 'ك'], ['ی', 'ک'], molavi_domain_extract_english_numbers($text));
-    $text = (string) preg_replace('/[（(]\s*\d{1,4}\s*ف\s*[）)]/u', ' ', $text);
+    $text = (string) preg_replace('/[（(]\s*(?:\d{1,4})?\s*ف\s*[）)]/u', ' ', $text);
     $text = (string) preg_replace('/(*UCP)(?<!\w)(?:تعداد\s*[:：]?\s*)?\d{1,4}\s*(?:عددی|عدد|ع|تایی)(?=$|[^\w])/u', ' ', $text);
     $text = (string) preg_replace('/[*★☆]+/u', ' ', $text);
     $text = (string) preg_replace('/(*UCP)[^\w\s]/u', ' ', $text);

@@ -15,7 +15,11 @@ function molavi_domain_match_number($value): int|float {
 function molavi_domain_match_package(array $product): float {
     if($value=molavi_domain_match_number($product['package_count']??null))return $value;
     $text=(string)molavi_domain_py_value($product['packaging']??null,molavi_domain_py_value($product['name']??null));
-    return preg_match('/(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|تایی|عدد|ف|تکه|قوطی|بسته)/u',molavi_domain_digits($text),$m)?(float)$m[1]:0.0;
+    // Step 4: a (Nف) consumer-price marker is not a pack count — strip it
+    // (numbered and empty) before counting, and ف is no count unit, so
+    // (138ف) never reads as a pack of 138.
+    $text=(string)preg_replace('~[（(]\s*(?:\d{1,4})?\s*ف\s*[）)]~u',' ',molavi_domain_digits($text));
+    return preg_match('/(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|تایی|عدد|تکه|قوطی|بسته)/u',$text,$m)?(float)$m[1]:0.0;
 }
 function molavi_domain_offer_attributes(array $offer): array {
     $map=['name'=>'Product Name','brand'=>'Brand','category'=>'Category','variation_type'=>'Variation Type','package_count'=>'Package Count','packaging'=>'Packaging','volume'=>'Volume','weight'=>'Weight'];$out=[];

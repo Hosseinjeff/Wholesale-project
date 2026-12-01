@@ -130,5 +130,9 @@ function molavi_domain_review_package_count(array $product): float {
     $raw=molavi_domain_digits(molavi_domain_py_value($product['package_count']??null,0));$value=is_numeric($raw)&&is_finite((float)$raw)&&(float)$raw>0?(float)$raw:0;
     if($value)return $value;
     $packaging=(string)molavi_domain_py_value($product['packaging']??null,molavi_domain_py_value($product['name']??null));
-    if(preg_match('/(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|تایی|عدد|ف|تکه|قوطی|بسته)/u',molavi_domain_digits($packaging),$m))return (int)$m[1];return 0;
+    // Step 4: a (Nف) consumer-price marker is not a pack count — strip it
+    // (numbered and empty) before counting, and ف is no count unit, so
+    // (138ف) never reads as a pack of 138.
+    $packaging=(string)preg_replace('~[（(]\s*(?:\d{1,4})?\s*ف\s*[）)]~u',' ',molavi_domain_digits($packaging));
+    if(preg_match('/(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|تایی|عدد|تکه|قوطی|بسته)/u',$packaging,$m))return (int)$m[1];return 0;
 }

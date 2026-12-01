@@ -208,19 +208,75 @@ def parse_weight_grams(text):
 def parse_pack_count(text):
     """Parse a pack count from a title ("بسته 24 عددی", "24 عددی", "12-pack").
 
-    Returns the count, or 1 when the title states no pack (a single unit).
+    Returns the count, 1 when the title states no pack (a single unit), or
+    None when the title states two DIFFERENT counts (Step 4: no single
+    basis — callers fail closed instead of taking the first match).
+    Agreeing repeats ("باکس 24 عددی") are one count, not a disagreement.
     """
     normalized = normalize_fa(text)
-    match = re.search(r'(?:بسته|باکس|کارتن|شیرینگ|پک|pack)\s*(?:of\s*)?(\d+)', normalized)
-    if match:
-        return int(match.group(1))
-    match = re.search(r'(\d+)\s*(?:عددی|عدد|تایی)', normalized)
-    if match:
-        return int(match.group(1))
-    match = re.search(r'(\d+)\s*-\s*pack', normalized)
-    if match:
-        return int(match.group(1))
+    counts = set()
+    for pattern in (r'(?:بسته|باکس|کارتن|شیرینگ|پک|pack)\s*(?:of\s*)?(\d+)',
+                    r'(\d+)\s*(?:عددی|عدد|تایی)',
+                    # Step 4: "12-pack" reads as "12 pack" after normalize_fa
+                    # strips the hyphen, so the old (\d+)\s*-\s*pack pattern
+                    # could never match — match the normalised form.
+                    r'(\d+)\s*pack\b'):
+        counts.update(int(value) for value in re.findall(pattern, normalized))
+    if len(counts) > 1:
+        return None
+    if counts:
+        return counts.pop()
     return 1
+
+
+# Step 4 — explicit per-unit statements ("قیمت هر عدد: 239,000 تومان").
+# The same labels the WP page check uses
+# (molavi_domain_market_stated_unit_prices). Amounts in ریال are converted
+# to تومان.
+_STATED_UNIT_LABELS = (
+    'قیمت هر عدد', 'هر عدد', 'قیمت هر واحد', 'قیمت واحد', 'قیمت تکی',
+    'هر دونه', 'دونه ای', 'فی',
+)
+
+
+def find_stated_unit_prices(text):
+    """Distinct per-unit amounts a text states explicitly, in تومان.
+
+    Only an amount the text itself labels as per-unit counts. Returns a
+    set: empty when nothing is stated, several values when the text states
+    contradictory amounts (the caller fails closed on that). The text is
+    NOT run through normalize_fa: that strips commas, so "239,000" would
+    read as 239 — only digits, Arabic letters and half-spaces are unified.
+    """
+    if not isinstance(text, str):
+        return set()
+    normalized = text.translate(_FA_DIGITS).translate(_ARABIC_LETTERS)
+    normalized = normalized.replace('\u200c', ' ').replace('\u200d', ' ')
+    normalized = re.sub(r'\s+', ' ', normalized).strip()
+    amounts = set()
+    for label in _STATED_UNIT_LABELS:
+        for match in re.finditer(
+                r'(?<![\w])' + re.escape(label)
+                + r'\s*[:：]?\s*([\d,٬]+)(?:\s*(تومان|ریال))?',
+                normalized):
+            value = int(match.group(1).replace(',', '').replace('٬', ''))
+            if match.group(2) == 'ریال':
+                value = round(value / 10)
+            if 1 <= value <= 100_000_000:
+                amounts.add(value)
+    return amounts
+
+
+def parse_stated_unit_price(text):
+    """The single per-unit amount a text states, or None.
+
+    None covers both "nothing stated" and "contradictory amounts stated" —
+    callers that must tell those apart use find_stated_unit_prices.
+    """
+    amounts = find_stated_unit_prices(text)
+    if len(amounts) == 1:
+        return amounts.pop()
+    return None
 
 
 def parse_size_grams(size):
@@ -792,6 +848,9 @@ def _tavily_row(result, provider='tavily'):
         'currency': 'TMN',
         'provider': provider,
         'verified': 'snippet',  # Price comes from a search snippet, not a fetched page.
+        # Step 4: the raw snippet text, so match_rows can read a stated
+        # per-unit price ("قیمت هر عدد") from it. Never copied into quotes.
+        'snippet': content,
     }
     if regular is not None:
         row['regular_price'] = regular
@@ -894,6 +953,9 @@ def _serper_row(result):
         'currency': 'TMN',
         'provider': 'serper',
         'verified': 'snippet',  # Price comes from a search snippet, not a fetched page.
+        # Step 4: the raw snippet text, so match_rows can read a stated
+        # per-unit price ("قیمت هر عدد") from it. Never copied into quotes.
+        'snippet': snippet,
     }
     if regular is not None:
         row['regular_price'] = regular
@@ -964,6 +1026,9 @@ def _firecrawl_row(entry):
         'currency': 'TMN',
         'provider': 'firecrawl',
         'verified': 'snippet',  # Price comes from a search snippet, not a fetched page.
+        # Step 4: the raw snippet text, so match_rows can read a stated
+        # per-unit price ("قیمت هر عدد") from it. Never copied into quotes.
+        'snippet': description,
     }
     if regular is not None:
         row['regular_price'] = regular
@@ -1143,6 +1208,42 @@ def match_rows(rows, identity):
         if not isinstance(url, str) or not url.startswith('https://'):
             continue
         pack = parse_pack_count(row.get('title') or '')
+        if pack is None:
+            # Step 4: the title states two different counts — no basis.
+            continue
+        # Step 4 — carton-vs-unit basis. A stated per-unit price wins over
+        # dividing the pack price: when it times the pack to the listing
+        # price the basis is confirmed; when it IS the listing price, the
+        # listing price is per-unit, so the quote carries the pack-basis
+        # reconstruction (stated x pack — the legitimate same-product pack
+        # scaling) instead of a price WordPress would divide by the pack.
+        # A stated amount matching neither relation, or several different
+        # stated amounts, means the basis cannot be determined — drop the
+        # row (fail-closed). A regular price on the per-unit basis scales
+        # with it; one matching neither basis is dropped, not guessed.
+        stated = find_stated_unit_prices(
+            (row.get('title') or '') + ' ' + (row.get('snippet') or ''))
+        price_basis = 'pack_divided'
+        if stated:
+            if len(stated) > 1:
+                continue
+            per_unit = stated.pop()
+            if abs(per_unit * pack - price) <= max(pack, round(price * 0.01)):
+                price_basis = 'stated_unit'
+            elif abs(per_unit - price) <= max(1, round(price * 0.01)):
+                pack_price = valid_price_toman(per_unit * pack)
+                if pack_price is None:
+                    continue
+                price = pack_price
+                if regular is not None:
+                    # The regular comes from the same snippet as the sale
+                    # price, so it shares the sale price's basis: per-unit
+                    # here, scaled to the pack basis with it. An out-of-
+                    # bounds scaled regular is dropped, not guessed.
+                    regular = valid_price_toman(regular * pack)
+                price_basis = 'stated_unit'
+            else:
+                continue
         quote = {
             'title': row['title'],
             'url': url,
@@ -1151,6 +1252,7 @@ def match_rows(rows, identity):
             'pack_count': pack,
             'price': price,
             'currency': 'TMN',
+            'price_basis': price_basis,
         }
         if regular is not None:
             quote['regular_price'] = regular
