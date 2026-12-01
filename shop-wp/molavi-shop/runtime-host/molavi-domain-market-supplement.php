@@ -124,7 +124,11 @@ function molavi_domain_market_supplement_validate(array $quote, array $identity)
     ];
     $validated = molavi_domain_market_gemini_validate($record, $identity, $grounding);
     if ($validated === null) return null;
-    $validated['verified'] = in_array($quote['verified'] ?? '', ['source', 'snippet'], true)
+    // Step 5: a scraped page is a fetched page, not a snippet — keep the
+    // 'scraped' level so the store (and the measurement) can tell it
+    // apart from a snippet price. Anything else unknown still falls back
+    // to 'source'.
+    $validated['verified'] = in_array($quote['verified'] ?? '', ['source', 'snippet', 'scraped'], true)
         ? $quote['verified'] : 'source';
     return $validated;
 }

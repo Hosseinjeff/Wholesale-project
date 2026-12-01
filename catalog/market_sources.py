@@ -1,4 +1,5 @@
-"""Keyless market-price sources (Torob, Digikala, Tavily keyless, Emalls).
+"""Keyless market-price sources (Torob, Digikala, Tavily keyless, Emalls,
+Exa keyless MCP, Firecrawl scrape for JS-shell pages).
 
 Host side. The search/fetch call goes through the host — Google 403s the
 staging host's IP, and the same egress path is used for these fetches.
@@ -33,6 +34,14 @@ Live probe findings baked in (2026-11-30, this VM's egress):
   throttling seen at 3s spacing; exact-phrase search is brittle (silent
   zero-result pages), so a zero-block first pass retries once with a
   simplified query (brand + item words only).
+- Exa keyless MCP (step 5): POST https://mcp.exa.ai/mcp, web_search_exa —
+  no key. Results carry prices in the highlights text. Unpublished
+  per-IP cap (429'd on this egress in the Nov 30 sweep, cleared by Dec 1):
+  pace 1 per 15s, bonus source only.
+- Firecrawl scrape (step 5): firecrawl_scrape on the same MCP server
+  returns rendered markdown for JS-shell pages (hyper-bazar, bonakstar,
+  buskool all verified live 2026-12-01). Digikala's rendered page is too
+  noisy for the extractor — scrape is never used for Digikala.
 """
 import html as html_lib
 import json
@@ -64,6 +73,10 @@ class MarketSourceRateLimited(MarketSourceError):
 # limit is its per-IP burst throttle (490 after 2-3 quick requests); the
 # probe sustained 1 request per 30-60s. Digikala showed zero 429s at 2s;
 # Tavily keyless 429s after ~5 quick queries; Emalls showed no throttle at 3s.
+# Step 5: Exa keyless MCP shares the Tavily-keyless class (unpublished
+# per-IP cap — it 429'd on this egress in the Nov 30 sweep, then cleared;
+# pace like Tavily keyless). Firecrawl scrape is a page fetch, not a
+# search — paced like the Firecrawl search.
 MARKET_SOURCE_INTERVALS = {
     'torob': 45.0,
     'digikala': 2.0,
@@ -71,6 +84,8 @@ MARKET_SOURCE_INTERVALS = {
     'tavily_keyed': 5.0,
     'serper': 2.0,
     'firecrawl': 5.0,
+    'exa': 15.0,
+    'firecrawl_scrape': 5.0,
     'emalls': 3.0,
 }
 # Torob backoff after a 490/429: wait this long before the source may be
@@ -734,8 +749,13 @@ def extract_snippet_price(text):
 # that only states one price, or two prices with no label, yields no
 # regular price — the second amount could be a fee, a pack total, or
 # another seller's price, and guessing would manufacture a regular.
+# Step 5: buskool states the consumer (shelf) price explicitly in free
+# text ("مصرف کننده 290,000", "قیمت مصرف ...") — a consumer price IS a
+# regular price by definition, so those two labels join the list. The
+# same adjacency rule applies: the label must sit next to the amount.
 _SNIPPET_REGULAR_LABELS = ('بدون تخفیف', 'قیمت اصلی', 'قبل از تخفیف',
-                           'قیمت قبل', 'خط خورده')
+                           'قیمت قبل', 'خط خورده', 'مصرف کننده',
+                           'قیمت مصرف')
 
 
 def _snippet_amounts(text):
@@ -880,6 +900,9 @@ def fetch_tavily_keyless(query, *, session=None, sleep=time.sleep, clock=time.mo
         row = _tavily_row(result)
         if row is not None:
             rows.append(row)
+    rows.extend(_scrape_unpriced_results(
+        [(result.get('title') or '', result.get('url') or '') for result in results],
+        rows, 'tavily', session=session, sleep=sleep, clock=clock))
     return rows
 
 
@@ -925,6 +948,9 @@ def fetch_tavily_keyed(query, *, session=None, sleep=time.sleep, clock=time.mono
         row = _tavily_row(result, provider='tavily_keyed')
         if row is not None:
             rows.append(row)
+    rows.extend(_scrape_unpriced_results(
+        [(result.get('title') or '', result.get('url') or '') for result in results],
+        rows, 'tavily_keyed', session=session, sleep=sleep, clock=clock))
     return rows
 
 
@@ -989,6 +1015,9 @@ def fetch_serper(query, *, session=None, sleep=time.sleep, clock=time.monotonic)
         row = _serper_row(result)
         if row is not None:
             rows.append(row)
+    rows.extend(_scrape_unpriced_results(
+        [(result.get('title') or '', result.get('link') or '') for result in results],
+        rows, 'serper', session=session, sleep=sleep, clock=clock))
     return rows
 
 
@@ -997,9 +1026,9 @@ def fetch_serper(query, *, session=None, sleep=time.sleep, clock=time.monotonic)
 # Probed live 2026-11-30: plain-JSON replies, no session id needed.
 # web[] entries carry title/url/description; the description holds the price.
 # Unpublished per-IP daily cap — a bonus source, never a guaranteed quota.
-# (Exa keyless MCP is 429 rate-limited on this shared egress IP right now,
-# and Parallel's MCP returns a ~93KB SSE stream that breaks mid-read here —
-# both probed, neither wired; see the sweep log.)
+# (Parallel's MCP returns a ~93KB SSE stream that breaks mid-read here —
+# probed, not wired; see the sweep log. Exa keyless MCP was 429'd on this
+# egress in the Nov 30 sweep, cleared by Dec 1, and wired in step 5.)
 # ---------------------------------------------------------------------------
 
 FIRECRAWL_MCP_URL = 'https://mcp.firecrawl.dev/v2/mcp'
@@ -1063,7 +1092,417 @@ def fetch_firecrawl(query, *, session=None, sleep=time.sleep, clock=time.monoton
         row = _firecrawl_row(entry)
         if row is not None:
             rows.append(row)
+    rows.extend(_scrape_unpriced_results(
+        [(entry.get('title') or '', entry.get('url') or '') for entry in web],
+        rows, 'firecrawl', session=session, sleep=sleep, clock=clock))
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Exa keyless MCP (search via JSON-RPC, no signup, no key).
+# Step 5 (slice 4 §3.1). Re-verified live 2026-12-01: initialize 200 +
+# web_search_exa 200 on https://mcp.exa.ai/mcp — the tuna query returns
+# real listings with prices in the highlights (vakilco.com 290,000 /
+# 279,000; shop.okcs.com 299,000 / 260,130; snappshop.ir). Unpublished
+# per-IP daily cap — a bonus source, never a guaranteed quota (it 429'd
+# on this egress in the Nov 30 sweep, then cleared). Same _mcp_call
+# helper as Firecrawl.
+# ---------------------------------------------------------------------------
+
+EXA_MCP_URL = 'https://mcp.exa.ai/mcp'
+
+
+def _exa_parse_blocks(text):
+    """Split an Exa web_search_exa text payload into result dicts.
+
+    The payload is one text block per result: a 'Title: ...' line, a
+    'URL: ...' line, then a 'Highlights:' markdown section. Blocks are
+    separated by a '---' line (or just by the next 'Title: ' line).
+    """
+    blocks = []
+    if not isinstance(text, str) or not text.strip():
+        return blocks
+    for chunk in re.split(r'\n(?=Title: )', text):
+        chunk = chunk.strip()
+        if not chunk.startswith('Title:'):
+            continue
+        lines = chunk.splitlines()
+        title = lines[0][len('Title:'):].strip()
+        url = ''
+        highlights = ''
+        for index, line in enumerate(lines):
+            if line.startswith('URL:'):
+                url = line[len('URL:'):].strip()
+            elif line.startswith('Highlights:'):
+                highlights = '\n'.join(lines[index + 1:])
+                break
+        blocks.append({'title': title, 'url': url, 'highlights': highlights})
+    return blocks
+
+
+def _exa_row(block):
+    """Normalise one Exa result block, or None when it is unusable."""
+    if not isinstance(block, dict):
+        return None
+    title = block.get('title') or ''
+    url = block.get('url') or ''
+    highlights = block.get('highlights') or ''
+    if not isinstance(title, str) or not title.strip():
+        return None
+    if not isinstance(url, str) or not url.startswith('https://'):
+        return None
+    price, regular = extract_snippet_prices(highlights)
+    if price is None:
+        return None
+    row = {
+        'title': title.strip(),
+        'url': url,
+        'merchant': '',
+        'price': price,
+        'currency': 'TMN',
+        'provider': 'exa',
+        'verified': 'snippet',  # Price comes from a search highlight, not a fetched page.
+        # Step 4: the raw snippet text, so match_rows can read a stated
+        # per-unit price ("قیمت هر عدد") from it. Never copied into quotes.
+        'snippet': highlights,
+    }
+    if regular is not None:
+        row['regular_price'] = regular
+    return row
+
+
+def fetch_exa(query, *, session=None, sleep=time.sleep, clock=time.monotonic):
+    """One Exa keyless-MCP search: raw listing rows (unmatched)."""
+    if not isinstance(query, str) or not query.strip():
+        raise MarketSourceError('Exa needs a query')
+    _pacer_wait('exa', sleep=sleep, clock=clock)
+    result = _mcp_call(EXA_MCP_URL, 'web_search_exa',
+                       {'query': query.strip() + ' قیمت خرید', 'numResults': 5},
+                       session=session)
+    text = ''
+    for block in result.get('content') or []:
+        if (isinstance(block, dict) and block.get('type') == 'text'
+                and isinstance(block.get('text'), str)):
+            text = block['text']
+            break
+    if not text:
+        raise MarketSourceError('Exa returned no text content')
+    parsed = _exa_parse_blocks(text)
+    rows = []
+    for block in parsed:
+        row = _exa_row(block)
+        if row is not None:
+            rows.append(row)
+    rows.extend(_scrape_unpriced_results(
+        [(block['title'], block['url']) for block in parsed],
+        rows, 'exa', session=session, sleep=sleep, clock=clock))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Firecrawl scrape — the Tier-1 check for JS-shell / non-LD+JSON pages.
+# Step 5 (slice 4 §3.11). Verified live 2026-12-01: firecrawl_scrape on a
+# hyper-bazar product URL returns 200 with rendered markdown carrying the
+# prices; same on bonakstar (JS grid) and buskool (JS shell). Digikala
+# was probed the same way and FAILED the check: the rendered page is too
+# noisy for the extractor (it read 834,210 for a 3,336,840 pack) — scrape
+# is NOT wired for Digikala; the Digikala API path stays its source.
+# A scraped page is a fetched page, so a scrape row carries
+# verified='scraped' (stronger than 'snippet'); the search provider that
+# found the URL stays the row's provider, so the trace is complete.
+# ---------------------------------------------------------------------------
+
+# Shops whose pages are JS shells (a plain fetch yields no price) and
+# whose listings the search providers surface: scrape is their only
+# read path. Nothing else is scraped — a search result from any other
+# host keeps its snippet price (or no row at all).
+FIRECRAWL_SCRAPE_HOSTS = frozenset({'bonakstar.com', 'buskool.com'})
+# At most this many scrape calls per search-fetcher call — a scrape is a
+# rendered fetch, not a cheap lookup.
+FIRECRAWL_SCRAPE_MAX_PER_CALL = 2
+# A sale price must sit this close before a strikethrough regular to be
+# its pair (the price block is one visual unit on the page).
+_SCRAPE_PAIR_WINDOW = 500
+_STRIKE_RE = re.compile(r'~~(.*?)~~', re.DOTALL)
+_SCRAPE_NUMBER_RE = re.compile(r'[\d۰-۹٠-٩][\d۰-۹٠-٩,\.٬٫\s\u200c\u200d]*')
+_CONSUMER_LABEL_RE = re.compile(r'مصرف[ \u200c\u200d]?کننده|قیمت[ \u200c\u200d]?مصرف')
+
+
+def fetch_firecrawl_scrape(url, *, session=None, sleep=time.sleep,
+                           clock=time.monotonic):
+    """One Firecrawl scrape of a product page: rendered markdown text.
+
+    The MCP result's text content is a JSON document with a 'markdown'
+    key (verified live 2026-12-01 on hyper-bazar, bonakstar, buskool and
+    Digikala). Returns the markdown string. Raises MarketSourceError /
+    MarketSourceRateLimited on any failure — the caller records it and
+    the run carries on without the page.
+    """
+    if not isinstance(url, str) or not url.startswith('https://'):
+        raise MarketSourceError('Firecrawl scrape needs an https URL')
+    _pacer_wait('firecrawl_scrape', sleep=sleep, clock=clock)
+    result = _mcp_call(FIRECRAWL_MCP_URL, 'firecrawl_scrape',
+                       {'url': url, 'formats': ['markdown']},
+                       session=session)
+    text = ''
+    for block in result.get('content') or []:
+        if (isinstance(block, dict) and block.get('type') == 'text'
+                and isinstance(block.get('text'), str)):
+            text = block['text']
+            break
+    if not text:
+        raise MarketSourceError('Firecrawl scrape returned no text content')
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict) and isinstance(data.get('markdown'), str):
+            text = data['markdown']
+    except ValueError:
+        pass
+    if not text.strip():
+        raise MarketSourceError('Firecrawl scrape returned empty markdown')
+    return text
+
+
+def _scrape_number(raw):
+    """One bare number from scraped markdown, in تومان, or None.
+
+    Separators (',', '٬', '٫', '.', half-space) are thousands grouping in
+    Persian prices — "290.000" is 290,000, not 290. A value below 1,000
+    تومان is a fragment, not a grocery price.
+    """
+    if not isinstance(raw, str):
+        return None
+    digits = raw.translate(_FA_DIGITS)
+    digits = re.sub(r'[^\d]', '', digits)
+    if not digits:
+        return None
+    price = valid_price_toman(int(digits))
+    if price is None or price < _SNIPPET_MIN_PRICE_TOMAN:
+        return None
+    return price
+
+
+def _scraped_strikethrough_regular(text):
+    """(start, end, regular) of the first strikethrough before-discount price.
+
+    A `~~` segment counts only when it holds a regular label AND exactly
+    one number — the label + the strikethrough disambiguate it from any
+    other number on the page. The first such segment is the page's own
+    product (related products follow it in the markdown).
+    """
+    for match in _STRIKE_RE.finditer(text):
+        segment = match.group(1)
+        if not any(label in segment for label in _SNIPPET_REGULAR_LABELS):
+            continue
+        numbers = _SCRAPE_NUMBER_RE.findall(segment)
+        if len(numbers) != 1:
+            continue
+        regular = _scrape_number(numbers[0])
+        if regular is None:
+            continue
+        return match.start(), match.end(), regular
+    return None
+
+
+def _scraped_discount_pair(text, amounts):
+    """(sale, regular) from a stated discount: تخفیف D, then adjacent
+    amounts S, R with R - S == D. The arithmetic must match exactly — a
+    pair whose difference is not the stated discount is two unrelated
+    prices, not a sale/regular pair. The first pair after the first
+    تخفیف amount is the page's own product (related products follow).
+    """
+    discount = None
+    discount_pos = None
+    for start, _end, price in amounts:
+        before = text[max(0, start - 20):start]
+        at = before.rfind('تخفیف')
+        if at >= 0 and re.fullmatch(r'[\s:؛،\-–—]*', before[at + len('تخفیف'):]):
+            discount = price
+            discount_pos = start
+            break
+    if discount is None:
+        return None
+    for (sale_start, _sale_end, sale), (_reg_start, _reg_end, regular) in zip(amounts, amounts[1:]):
+        if sale_start < discount_pos:
+            continue
+        if sale_start - discount_pos > _SCRAPE_PAIR_WINDOW:
+            break
+        if regular - sale == discount and regular > sale:
+            return sale, regular
+    return None
+
+
+def _scraped_consumer_regular(text):
+    """A consumer-labelled amount ("مصرف کننده 290.000"), in تومان.
+
+    Buskool states the shelf price as a bare number after the label — no
+    unit attached — so this reads the number directly instead of going
+    through the unit-amount list. The label must sit next to the number
+    (only spaces/colons between).
+    """
+    for match in _CONSUMER_LABEL_RE.finditer(text):
+        after = text[match.end():match.end() + 30]
+        number = re.match(r'[\s:؛،]*([\d۰-۹٠-٩][\d۰-۹٠-٩,\.٬٫\s\u200c\u200d]*)', after)
+        if number:
+            price = _scrape_number(number.group(1))
+            if price is not None:
+                return price
+    return None
+
+
+def _scraped_sale_near_price(text, amounts):
+    """The sale price among unit-amounts, by the snippet preference:
+    an amount near the word قیمت, then an "از X" from-price, otherwise
+    the largest amount. (Same preference as extract_snippet_prices.)
+    """
+    if not amounts:
+        return None
+    anchored = [price for start, _, price in amounts
+                if 'قیمت' in text[max(0, start - 50):start]]
+    if anchored:
+        return anchored[0]
+    from_prices = [price for start, _, price in amounts
+                   if text[max(0, start - 6):start].rstrip().endswith('از')]
+    if from_prices:
+        return from_prices[0]
+    return max(price for _, _, price in amounts)
+
+
+def extract_scraped_prices(markdown):
+    """The (sale, regular) prices on one scraped product page, in تومان.
+
+    A scraped page is a whole product page, not a snippet — the snippet
+    extractor's "largest amount" fallback misfires on it (related
+    products, thresholds, charts: the Digikala probe read 834,210 for a
+    3,336,840 pack). So this extractor only returns a price a page
+    structure actually states, in rule order:
+    1. strikethrough: a `~~` segment holding a regular label and exactly
+       one number is the before-discount price; the sale is the nearest
+       unit-amount to it (either side — bonakstar prints the regular
+       first, then the sale).
+    2. discount pair: a stated تخفیف amount D, then adjacent amounts S, R
+       with R - S == D.
+    3. consumer label: an amount labelled "مصرف کننده" / "قیمت مصرف" is
+       the shelf price; the sale is the amount near قیمت.
+    Anything else yields (None, None) — no price is ever guessed from a
+    bare number on a full page.
+    """
+    if not isinstance(markdown, str) or not markdown.strip():
+        return None, None
+    text = markdown.replace('\u200c', '').replace('\u200d', '')
+    amounts = _snippet_amounts(text)
+    struck = _scraped_strikethrough_regular(text)
+    if struck is not None:
+        strike_start, strike_end, regular = struck
+        nearest = None
+        nearest_gap = None
+        for start, end, price in amounts:
+            gap = strike_start - end if end <= strike_start else start - strike_end
+            if gap < 0 or gap > _SCRAPE_PAIR_WINDOW:
+                continue
+            if nearest_gap is None or gap < nearest_gap:
+                nearest = price
+                nearest_gap = gap
+        if nearest is not None and nearest < regular:
+            return nearest, regular
+    pair = _scraped_discount_pair(text, amounts)
+    if pair is not None:
+        return pair
+    consumer = _scraped_consumer_regular(markdown)
+    if consumer is not None:
+        sale = _scraped_sale_near_price(text, amounts)
+        if sale is not None and sale < consumer:
+            return sale, consumer
+    return None, None
+
+
+def _scrape_price_window(markdown):
+    """The price-block window of a scraped page, for match_rows' stated-unit scan.
+
+    The full markdown is never stored; only the ~1.6 KB around the first
+    price marker travels as the row's 'snippet' (bonakstar's "هر عدد" line
+    sits right there and confirms the pack basis).
+    """
+    if not isinstance(markdown, str) or not markdown.strip():
+        return ''
+    text = markdown.replace('\u200c', '').replace('\u200d', '')
+    markers = []
+    struck = _STRIKE_RE.search(text)
+    if struck:
+        markers.append(struck.start())
+    discount = re.search(r'تخفیف', text)
+    if discount:
+        markers.append(discount.start())
+    consumer = _CONSUMER_LABEL_RE.search(markdown)
+    if consumer:
+        markers.append(consumer.start())
+    if not markers:
+        return text[:1600]
+    pos = min(markers)
+    return text[max(0, pos - 400):pos + 1200]
+
+
+def _scrape_row(url, title, provider, markdown):
+    """One row from a scraped product page, or None when it states no price."""
+    sale, regular = extract_scraped_prices(markdown)
+    if sale is None:
+        return None
+    row = {
+        'title': title.strip() if isinstance(title, str) else '',
+        'url': url,
+        'merchant': '',
+        'price': sale,
+        'currency': 'TMN',
+        'provider': provider,
+        # A scraped page is a fetched page, not a snippet.
+        'verified': 'scraped',
+        # Step 4: the price-block window, so match_rows can read a stated
+        # per-unit price ("قیمت هر عدد") from it. Never copied into quotes.
+        'snippet': _scrape_price_window(markdown),
+    }
+    if regular is not None:
+        row['regular_price'] = regular
+    return row
+
+
+def _scrape_unpriced_results(candidates, rows, provider, *, session=None,
+                             sleep=time.sleep, clock=time.monotonic):
+    """Scrape JS-shell pages whose search snippet carried no usable price.
+
+    `candidates` is a list of (title, url) pairs from one search call;
+    `rows` the rows already built from them. A candidate whose host is in
+    FIRECRAWL_SCRAPE_HOSTS and whose URL produced no row gets one
+    firecrawl_scrape call; a price read from the rendered markdown
+    becomes a row (provider = the search provider, verified='scraped').
+    At most 2 scrapes per call; any failure yields no row (fail-closed).
+    """
+    have = {row.get('url') for row in rows or []}
+    extra = []
+    scraped = 0
+    for title, url in candidates or []:
+        if scraped >= FIRECRAWL_SCRAPE_MAX_PER_CALL:
+            break
+        if not isinstance(url, str) or not url.startswith('https://'):
+            continue
+        if url in have:
+            continue
+        host = urllib.parse.urlparse(url).netloc.lower()
+        if host.startswith('www.'):
+            host = host[4:]
+        if host not in FIRECRAWL_SCRAPE_HOSTS:
+            continue
+        try:
+            markdown = fetch_firecrawl_scrape(url, session=session,
+                                              sleep=sleep, clock=clock)
+        except (MarketSourceError, MarketSourceRateLimited):
+            continue
+        row = _scrape_row(url, title, provider, markdown)
+        if row is None:
+            continue
+        extra.append(row)
+        have.add(url)
+        scraped += 1
+    return extra
 
 
 # ---------------------------------------------------------------------------
@@ -1179,6 +1618,7 @@ MARKET_SOURCE_FETCHERS = {
     'tavily_keyed': fetch_tavily_keyed,
     'serper': fetch_serper,
     'firecrawl': fetch_firecrawl,
+    'exa': fetch_exa,
     'emalls': fetch_emalls,
 }
 MARKET_SOURCES_BATCH_SIZE = 5
@@ -1280,6 +1720,8 @@ def _search_one_source(provider, identity, query, session, sleep, clock):
         return fetch_serper(query, session=session, sleep=sleep, clock=clock)
     if provider == 'firecrawl':
         return fetch_firecrawl(query, session=session, sleep=sleep, clock=clock)
+    if provider == 'exa':
+        return fetch_exa(query, session=session, sleep=sleep, clock=clock)
     if provider == 'emalls':
         return fetch_emalls(query, identity, session=session, sleep=sleep, clock=clock)
     raise MarketSourceError(f'Unknown market source: {provider}')

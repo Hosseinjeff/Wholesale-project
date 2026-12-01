@@ -43,7 +43,13 @@ const MOLAVI_MARKET_CANDIDATE_PROVIDERS = ['gemini', 'torob', 'digikala', 'tavil
     // quotes were silently dropped here even though the host returned
     // them. No new source: all three are already owner-approved and
     // connected; this only stops discarding their quotes.
-    'tavily_keyed', 'serper', 'firecrawl'];
+    'tavily_keyed', 'serper', 'firecrawl',
+    // Step 5: Exa keyless MCP joins the host fan-out (slice 4 §3.1,
+    // re-verified live 2026-12-01; no key, no signup, no billing).
+    // The six new shops (hyper-bazar, buskool, snappshop, monacomarket,
+    // komad, bonakstar) are discovery targets, not providers — their
+    // listings arrive under the search provider that found them.
+    'exa'];
 
 /** Pacific calendar day (the Gemini free-tier counters reset at midnight Pacific). */
 function molavi_domain_market_gemini_pacific_day(int $now): string {
