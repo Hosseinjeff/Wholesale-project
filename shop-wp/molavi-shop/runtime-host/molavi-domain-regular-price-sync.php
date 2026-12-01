@@ -100,7 +100,9 @@ const MOLAVI_REGULAR_PRICE_SYNC_REFERENCE_STATES = ['owner_approved', 'approved_
  * No reads, no writes — fully testable. Inputs are all plain values.
  *
  * Returns: action, price, source, deadline, write_sheet, sheet_price,
- * reason, and (for a human win) human_observed_at.
+ * reason, and (for a human win) human_observed_at. A ledger source of
+ * 'owner' is preserved while the manual price is still current: the
+ * human branches emit 'owner', never re-derive it to 'sheet'.
  *
  * Actions:
  *  no_price        — no price in either place; leave alone.
@@ -120,6 +122,12 @@ function molavi_domain_regular_price_sync_decide(array $input): array {
     $offer = (int)($input['offer_price'] ?? 0);
     $offerAt = (float)($input['offer_imported_at'] ?? 0);
     $ledger = $input['ledger'] ?? null;
+    // A manual (owner-typed) price already recorded in the ledger keeps
+    // its 'owner' provenance while it is still the current price: the
+    // human branches below must not re-derive it to 'sheet', or the card
+    // loses the manual provenance line on the next load.
+    $ledgerOwner = $ledger && (string)($ledger['regular_price_source'] ?? '') === 'owner'
+        && (int)($ledger['regular_price'] ?? 0) === $sheet;
     $catDeadline = $checkedAt > 0 ? (int)($checkedAt + MOLAVI_REFERENCE_REFRESH_SECONDS) : 0;
     $fresh = MOLAVI_REGULAR_PRICE_SYNC_FRESH_DAYS * 86400;
     // No price anywhere: leave alone, never invent one.
@@ -136,15 +144,20 @@ function molavi_domain_regular_price_sync_decide(array $input): array {
     // Sheet only (no catalogue price): the sheet price is the regular price.
     if ($catalogue <= 0) {
         if ($sheet === $offer && $offer > 0) {
-            $deadline = $offerAt > 0 ? (int)($offerAt + $fresh) : (int)($now + $fresh);
-            return ['action' => 'sheet_only', 'price' => $sheet, 'source' => 'sheet',
+            // Fail closed (slice 3b): an offer price with no import
+            // timestamp has no proven age, so it gets NO fresh deadline —
+            // the price is recorded, but it is not current until a dated
+            // source confirms it. Granting now+14d here would certify an
+            // undated price as fresh for two weeks.
+            $deadline = $offerAt > 0 ? (int)($offerAt + $fresh) : 0;
+            return ['action' => 'sheet_only', 'price' => $sheet, 'source' => $ledgerOwner ? 'owner' : 'sheet',
                 'deadline' => $deadline, 'write_sheet' => false, 'sheet_price' => $sheet,
-                'reason' => 'sheet_only_offer'];
+                'reason' => $offerAt > 0 ? 'sheet_only_offer' : 'sheet_only_offer_undated'];
         }
         // Human-edited sheet price, no catalogue to compare: the human price wins.
         $observed = ($ledger && !empty($ledger['human_observed_at']))
             ? (float)$ledger['human_observed_at'] : (float)$now;
-        return ['action' => 'sheet_only', 'price' => $sheet, 'source' => 'sheet',
+        return ['action' => 'sheet_only', 'price' => $sheet, 'source' => $ledgerOwner ? 'owner' : 'sheet',
             'deadline' => (int)($observed + $fresh), 'write_sheet' => false, 'sheet_price' => $sheet,
             'reason' => 'sheet_only_human', 'human_observed_at' => $observed];
     }
@@ -173,7 +186,7 @@ function molavi_domain_regular_price_sync_decide(array $input): array {
         // deadline is NOT auto-renewed: when it passes, the regular
         // price is expired until the owner re-confirms or the catalogue
         // updates.
-        return ['action' => 'human_retained', 'price' => $sheet, 'source' => 'sheet',
+        return ['action' => 'human_retained', 'price' => $sheet, 'source' => $ledgerOwner ? 'owner' : 'sheet',
             'deadline' => (int)($ledger['regular_price_deadline'] ?? 0),
             'write_sheet' => false, 'sheet_price' => $sheet, 'reason' => 'human_retained'];
     }
@@ -188,7 +201,7 @@ function molavi_domain_regular_price_sync_decide(array $input): array {
         $sysAt = ($ledger && (float)($ledger['sheet_written_at'] ?? 0) > 0)
             ? (float)$ledger['sheet_written_at'] : $offerAt;
         if ($catAt > 0 && $sysAt >= $catAt) {
-            return ['action' => 'human_wins', 'price' => $sheet, 'source' => 'sheet',
+            return ['action' => 'human_wins', 'price' => $sheet, 'source' => $ledgerOwner ? 'owner' : 'sheet',
                 'deadline' => (int)($now + $fresh), 'write_sheet' => false, 'sheet_price' => $sheet,
                 'reason' => 'human_newer', 'human_observed_at' => (float)$now];
         }

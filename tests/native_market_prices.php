@@ -434,6 +434,29 @@ check_market($manualLedger&&($manualLedger['regular_price_source']??'')==='owner
     &&(int)($manualLedger['regular_price_deadline']??0)>time()
     &&(int)($manualLedger['regular_price_deadline']??0)<=time()+14*86400,
     'the ledger records the manual price as owner-provided with a 14-day deadline');
+// A sync evaluation after a manual save must NOT re-derive the owner
+// provenance: the ledger says owner and the sheet still holds the manual
+// price, so the decider keeps 'owner' and the card keeps showing the
+// provenance line on later loads (2026-12-02: the live tick re-derived
+// it to 'sheet' ~3 s after the save, and manual_price() went null).
+$manualLedgerBefore=molavi_domain_regular_price_sync_row('manual-1');
+$manualDecisionInput=['product_id'=>'manual-1','now'=>time(),'sheet_price'=>125000,
+    'catalogue_price'=>0,'catalogue_updated_at'=>0.0,'snapshot_checked_at'=>0.0,
+    'offer_price'=>0,'offer_imported_at'=>0.0,'ledger'=>$manualLedgerBefore,
+    'reference_id'=>'','snapshot_id'=>''];
+$manualDecision=molavi_domain_regular_price_sync_decide($manualDecisionInput);
+check_market(($manualDecision['source']??'')==='owner',
+    'a sync evaluation keeps the owner provenance while the manual price is current');
+$manualLedgerRow=molavi_domain_regular_price_sync_ledger_row('manual-1',$manualDecision,
+    $manualDecisionInput,$manualLedgerBefore,time());
+if ($manualLedgerRow!==null) molavi_domain_regular_price_sync_save($manualLedgerRow);
+$manualLedgerAfter=molavi_domain_regular_price_sync_row('manual-1');
+check_market($manualLedgerAfter&&($manualLedgerAfter['regular_price_source']??'')==='owner'
+    &&(int)($manualLedgerAfter['regular_price']??0)===125000,
+    'the ledger still says owner after the sync evaluation');
+$manualPriceAfter=molavi_domain_market_manual_price('manual-1',time());
+check_market($manualPriceAfter!==null&&($manualPriceAfter['price']??null)===125000,
+    'the card still resolves the manual price after the sync evaluation');
 $manualEvent=molavi_domain_read('reference',static fn(SQLite3 $db)=>molavi_domain_row($db,
     "SELECT * FROM market_source_events WHERE product_id='manual-1' AND kind='manual' ORDER BY occurred_at DESC,rowid DESC LIMIT 1"));
 check_market($manualEvent&&($manualEvent['code']??'')==='owner_entered'
