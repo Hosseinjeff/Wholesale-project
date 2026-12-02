@@ -43,54 +43,6 @@ add_action('admin_menu', static function (): void {
         'manage_woocommerce', 'molavi-ai-confirmations', 'molavi_ai_confirmations_screen');
 });
 
-function molavi_ai_confirmation_form(array $case): void {
-    $caseId=(string)($case['case_id'] ?? '');
-    if (!preg_match('/^ai:[a-f0-9]{64}$/', $caseId)
-        || !is_string($case['offer_id'] ?? null) || !is_string($case['signature'] ?? null)) { return; }
-    $decision=is_array($case['decision'] ?? null) ? $case['decision'] : null;
-    $decisionFields=is_array($decision['fields'] ?? null) ? $decision['fields'] : [];
-    echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
-    wp_nonce_field('molavi_ai_confirmation:' . $caseId);
-    echo '<input type="hidden" name="action" value="molavi_ai_confirmation_choice">';
-    foreach (['case_id'=>$caseId,'offer_id'=>(string)$case['offer_id'],
-              'signature'=>(string)$case['signature'],
-              'expected_decision_id'=>(string)($case['previous_decision_id'] ?? '')] as $key=>$value) {
-        echo '<input type="hidden" name="' . esc_attr($key) . '" value="' . esc_attr($value) . '">';
-    }
-    $role=strtolower((string)($decisionFields['price_role'] ?? $case['price_type'] ?? ''));
-    $sourcePrice=$decisionFields['sale_price'] ?? (
-        in_array($role,['pack','package','carton'],true) && !empty($case['package_price'])
-            ? $case['package_price'] : ($case['sale_price'] ?? $case['detected_price'] ?? ''));
-    if ($sourcePrice==='' && !empty($case['detected_price'])) { $sourcePrice=$case['detected_price']; }
-    if (!array_key_exists('sale_price',$decisionFields) && in_array($role,['pack','package','carton'],true)
-        && !empty($case['package_price'])) { $sourcePrice=$case['package_price']; }
-    echo '<p><label>' . esc_html('نقش قیمت را صریح انتخاب کنید') . ' <select name="price_role" required>';
-    echo '<option value="">' . esc_html('انتخاب نقش قیمت') . '</option>';
-    echo '<option value="unit"' . ($role==='unit'?' selected':'') . '>' . esc_html('قیمت هر واحد') . '</option>';
-    echo '<option value="package"' . (in_array($role,['pack','package','carton'],true)?' selected':'') . '>' . esc_html('قیمت کل بسته / کارتن') . '</option>';
-    echo '</select></label> ' . '<label>' . esc_html('قیمت تأییدشده به تومان')
-        . ' <input name="sale_price" inputmode="numeric" type="number" min="1" step="1" required value="'
-        . esc_attr((string)$sourcePrice) . '"></label></p>';
-    echo '<p><label>' . esc_html('قیمت مصرف‌کننده اختیاری') . ' <input name="actual_price" inputmode="numeric" type="number" min="1" step="1" value="'
-        . esc_attr((string)($decisionFields['actual_price'] ?? $case['actual_price'] ?? '')) . '"></label> ';
-    echo '<label>' . esc_html('تعداد داخل بسته') . ' <input name="package_count" inputmode="numeric" type="number" min="1" step="1" value="'
-        . esc_attr((string)($decisionFields['package_count'] ?? $case['package_count'] ?? '')) . '"></label> ';
-    echo '<label>' . esc_html('حداقل خرید') . ' <input name="min_qty" inputmode="numeric" type="number" min="1" step="1" value="'
-        . esc_attr((string)($decisionFields['min_qty'] ?? $case['min_qty'] ?? '')) . '"></label></p>';
-    $stock=(string)($decisionFields['stock_status'] ?? $case['stock_status'] ?? 'Unknown');
-    echo '<p><label>' . esc_html('وضعیت موجودی تأمین‌کننده') . ' <select name="stock_status">';
-    foreach (['Available'=>'موجود','Out of Stock'=>'ناموجود','Unknown'=>'نامشخص'] as $value=>$label) {
-        echo '<option value="' . esc_attr($value) . '"' . ($stock===$value?' selected':'') . '>' . esc_html($label) . '</option>';
-    }
-    echo '</select></label></p>';
-    echo '<p><label>' . esc_html('یادداشت مالک') . ' <textarea name="note" required maxlength="1000">'
-        . esc_textarea((string)($decision['note'] ?? '')) . '</textarea></label></p>';
-    echo '<button class="button button-primary" name="choice" value="confirm">'
-        . esc_html($decision ? 'ثبت اصلاح و تأیید دوباره' : 'تأیید مشخصات استخراج‌شده') . '</button> ';
-    echo '<button class="button" name="choice" value="not_product" formnovalidate>' . esc_html('این مورد کالا نیست') . '</button>';
-    echo '</form>';
-}
-
 function molavi_ai_confirmations_screen(): void {
     if (!molavi_reference_owner()) { wp_die('دسترسی مجاز نیست.', '', ['response'=>403]); }
     nocache_headers();
