@@ -79,6 +79,40 @@ function molavi_domain_link_check_regular_deadline(array $record,array $offer,in
     return array_keys($prices['consumer']??[])===[$raw]?$deadline:0;
 }
 
+function molavi_domain_reference_catalog_regular(array $record,int $now): array {
+    // Step 3b (2026-12-01) — بلک ولف: a kept catalog match whose sheet
+    // Consumer Price was never written. The evidence function below only
+    // ever *deadlines* a sheet price against the catalog — it never takes
+    // an amount from the catalog — so an owner-approved match with an
+    // empty sheet price reads as MISSING even though the catalog row
+    // carries the regular price. This helper returns the active
+    // snapshot's consumer price for the record's Reference Match ID, with
+    // the same guards as molavi_domain_reference_regular_deadline (the
+    // approval must be an owner-approved state, the snapshot must be the
+    // active one and fresh) plus one more: the catalog price must clear
+    // the supplier price, or it is not a functioning regular price.
+    // Returns ['price'=>int,'expires_at'=>int], both 0 when it does not apply.
+    $id=(string)($record['Reference Match ID']??'');
+    if ($id===''||empty($record['Reference Snapshot ID'])||!in_array(($record['Reference Approval State']??''),['owner_approved','approved_compatible','approved_within_margin','approved_auto_adopted'],true)) return ['price'=>0,'expires_at'=>0];
+    static $source=null,$prices=[];
+    if ($source===null) {
+        $source=molavi_domain_reference_active()??[];
+        foreach ($source['rows']??[] as $row) {
+            if (count($row)<17) continue;
+            $entry=molavi_domain_matching_reference($row);
+            $regular = count($row) === 26 ? $row[23] : ($entry['consumer_price'] ?? 0);
+            $prices[$entry['reference_id']]=molavi_domain_positive_price($regular);
+        }
+    }
+    $price=$prices[$id]??0;
+    if ($price<=0) return ['price'=>0,'expires_at'=>0];
+    $sale=molavi_domain_positive_price($record['Sale Price']??null);
+    if ($sale>0&&$price<=$sale) return ['price'=>0,'expires_at'=>0];
+    $at=molavi_domain_timestamp($source['last_checked_at']??$source['extracted_at']??null);
+    $deadline=$at!==null&&$at<=$now?(int)$at+MOLAVI_REFERENCE_REFRESH_SECONDS:0;
+    return ['price'=>$price,'expires_at'=>$deadline];
+}
+
 function molavi_domain_regular_price_evidence(array $record,array $offer,?array $market,int $now): array {
     $raw=molavi_domain_positive_price($record['Consumer Price']??null)?:molavi_domain_positive_price($record['Actual Price']??null);
     // The market regular price is per single item (regular_unit_price), while the
@@ -87,7 +121,20 @@ function molavi_domain_regular_price_evidence(array $record,array $offer,?array 
     $pack=max(1,molavi_domain_positive_price($offer['Package Count']??null)?:molavi_domain_positive_price($record['Package Count']??null));
     $marketPrice=(int)($market['regular_price']??null);
     $price=$marketPrice>0?$marketPrice*$pack:$raw;
-    if ($price<=0) return ['amount'=>0,'state'=>'missing','expires_at'=>0];
+    if ($price<=0) {
+        // Step 3b: no market price and no sheet price — but an
+        // owner-approved kept catalog match may still carry the regular
+        // price (بلک ولف: match active + owner_approved, sheet Consumer
+        // Price empty, amount 0). The catalog price is the amount the
+        // owner approved; it is current only while the snapshot is fresh.
+        // When the snapshot row carries no price, or the approval is not
+        // an owner-approved state, this stays missing — nothing is
+        // invented, and no other evidence path changes.
+        $catalog=molavi_domain_reference_catalog_regular($record,$now);
+        if ($catalog['price']>0&&$catalog['expires_at']>$now)
+            return ['amount'=>$catalog['price'],'state'=>'current','expires_at'=>$catalog['expires_at']];
+        return ['amount'=>0,'state'=>'missing','expires_at'=>0];
+    }
     $deadline=0;
     if (!empty($market['regular_price'])) {
         $at=(int)($market['verified_at']??0);

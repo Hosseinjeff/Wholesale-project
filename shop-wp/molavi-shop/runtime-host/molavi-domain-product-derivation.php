@@ -71,6 +71,50 @@ function molavi_domain_offers_for_product(array $offers,string $name,string $cha
     $target=molavi_domain_product_identity(array_merge(['Product Name'=>$name,'Channel Username'=>$channel],$identity));
     return array_values(array_filter($offers,static fn($offer)=>molavi_domain_product_identity($offer)===$target));
 }
+// Dedupe on import (round 4 follow-up): the Oct 31 re-extract batch created
+// NEW Products rows for سویا ۲۰۰گرمی هرول / گیلانی ۲۵۰گرم / چای شهرزاد
+// instead of matching the existing rows — the re-extract spells the name
+// differently (Persian digits, trailing ':') and carries different pack
+// fields, so the exact product-identity match, the Latest-Offer-ID match
+// and the Product-ID match all miss, and a new row was created. Resolve
+// by normalised name BEFORE creating a row, mirroring the G-R4-1
+// case-link resolver (molavi_domain_ai_link_name in
+// molavi-domain-ai-review-model.php): exactly one product with that name
+// -> reuse it; two or more distinct product_ids -> ambiguous, fail
+// closed; no match -> create as today. The normaliser is the canonical
+// molavi_domain_normalize_name() when loaded, otherwise the same steps
+// inline, so both sides of the match stay in agreement even if the
+// canonical one is unavailable. $channel scopes the match to one
+// supplier channel when given: the same name from a different channel is
+// a different supply row (the product identity already includes the
+// channel), so a cross-channel name match must never merge rows.
+function molavi_domain_dedupe_link_name(string $value): string {
+    if(function_exists('molavi_domain_normalize_name'))return molavi_domain_normalize_name($value);
+    $value=strtr(molavi_domain_digits($value),['ي'=>'ی','ك'=>'ک']);
+    $value=(string)preg_replace('/[^\pL\pN_\s]/u',' ',$value);
+    $value=trim((string)preg_replace('/\s+/u',' ',$value));
+    return function_exists('mb_strtolower')?mb_strtolower($value,'UTF-8'):strtolower($value);
+}
+function molavi_domain_resolve_product_by_name(array $productRecords,string $name,string $channel=''): array {
+    $key=molavi_domain_dedupe_link_name($name);$channel=trim($channel);
+    if($key==='')return ['status'=>'none','product_id'=>null,'product_ids'=>[]];
+    $fold=static fn($text)=>function_exists('mb_convert_case')?mb_convert_case(trim((string)$text),MB_CASE_FOLD,'UTF-8'):strtolower(trim((string)$text));
+    $channelKey=$channel!==''?$fold($channel):'';$ids=[];
+    foreach($productRecords as $record){
+        $pid=trim((string)molavi_domain_py_value($record['Product ID']??null));
+        if($pid==='')continue;
+        if($channelKey!==''){
+            $rowChannel=trim((string)molavi_domain_py_value($record['Channel Username']??null));
+            if($rowChannel==='')$rowChannel=trim((string)molavi_domain_py_value($record['Channel']??null));
+            if($fold($rowChannel)!==$channelKey)continue;
+        }
+        if(molavi_domain_dedupe_link_name((string)molavi_domain_py_value($record['Product Name']??null))===$key)$ids[$pid]=true;
+    }
+    $ids=array_keys($ids);
+    if(count($ids)===1)return ['status'=>'unique','product_id'=>$ids[0],'product_ids'=>$ids];
+    if(count($ids)>1)return ['status'=>'ambiguous','product_id'=>null,'product_ids'=>$ids];
+    return ['status'=>'none','product_id'=>null,'product_ids'=>[]];
+}
 function molavi_domain_product_reference_review(array $product,array $offer,?string $activeId=null,?string $clock=null): array {
     $active=$activeId===null?molavi_domain_reference_active():null;$activeId=$activeId??(string)($active['snapshot_id']??'');
     $offerId=(string)molavi_domain_py_value($offer['Offer ID']??null);if($offerId==='')return $product;
@@ -130,5 +174,9 @@ function molavi_domain_review_package_count(array $product): float {
     $raw=molavi_domain_digits(molavi_domain_py_value($product['package_count']??null,0));$value=is_numeric($raw)&&is_finite((float)$raw)&&(float)$raw>0?(float)$raw:0;
     if($value)return $value;
     $packaging=(string)molavi_domain_py_value($product['packaging']??null,molavi_domain_py_value($product['name']??null));
-    if(preg_match('/(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|تایی|عدد|ف|تکه|قوطی|بسته)/u',molavi_domain_digits($packaging),$m))return (int)$m[1];return 0;
+    // Step 4: a (Nف) consumer-price marker is not a pack count — strip it
+    // (numbered and empty) before counting, and ف is no count unit, so
+    // (138ف) never reads as a pack of 138.
+    $packaging=(string)preg_replace('~[（(]\s*(?:\d{1,4})?\s*ف\s*[）)]~u',' ',molavi_domain_digits($packaging));
+    if(preg_match('/(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|تایی|عدد|تکه|قوطی|بسته)/u',$packaging,$m))return (int)$m[1];return 0;
 }

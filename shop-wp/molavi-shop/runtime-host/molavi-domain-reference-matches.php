@@ -77,8 +77,11 @@ const MOLAVI_REFERENCE_MATCH_BASES = ['auto_exact', 'auto_price_agreed', 'auto_e
 const MOLAVI_REFERENCE_MATCH_STATUSES = ['active', 'needs_review', 'retired'];
 // The 5% rule shared with molavi_domain_reference_product_changes() and
 // MOLAVI_REFERENCE_BACKFILL_MARGIN: a reference price move at or under
-// this margin is ledger-only. A larger clean move goes to the accepted
-// supplier post verifier on hosts where that workflow is available.
+// this margin is ledger-only; above it the match is auto-adopted (Q2,
+// owner decision 2026-11-27) unless the new entry is anomalous, in which
+// case it is owner-held. Products WITHOUT a kept match still go through
+// molavi_domain_reference_product_changes(), which owner-holds any >5%
+// move — that path is out of Q2 scope.
 const MOLAVI_REFERENCE_MATCH_MARGIN = 0.05;
 // Near-exact name bar for a code-change relink, the same bar as
 // MOLAVI_REFERENCE_BACKFILL_EXACT_NAME_SIMILARITY.
@@ -376,8 +379,9 @@ function molavi_domain_reference_match_maybe_record_exact(string $productId, arr
  *    writes are exactly what product_changes() writes for the same case.
  *    Event price_updated / within_margin. Recorded in the ledger, never
  *    silently overwritten, but no card alert and no digest line.
- *  - entry present, price moved > 5% and auto-adoption is enabled:
- *    stays active and adopts the new price — stored prices +
+ *  - entry present, price moved > 5% (Q2 auto-adopt, owner decision
+ *    2026-11-27 — the same rule as market prices, round-eight decision
+ *    3): stays active and ADOPTS the new price — stored prices +
  *    snapshot_id + checked_at/verified_at updated, sheet Reference
  *    Approval State 'approved_auto_adopted' with the change percent.
  *    Event price_changed / outside_margin_auto_adopted with old/new +
@@ -386,8 +390,7 @@ function molavi_domain_reference_match_maybe_record_exact(string $productId, arr
  *    approved state, so the next sync tick writes the new catalogue
  *    price to the sheet Consumer Price (and WooCommerce) — reconcile
  *    itself writes no Consumer Price cell. No separate write step.
- *  - entry present, price moved > 5% and auto-adoption is disabled,
- *    or the new entry is anomalous:
+ *  - entry present, price moved > 5% BUT the new entry is anomalous:
  *    the new price is missing (handled below as price_unavailable),
  *    the new sale price is at/above the new regular price, or the
  *    identity/signature drifted (handled above as identity_changed):
@@ -453,9 +456,6 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
     if ($newId === '') molavi_domain_fail('invalid_snapshot', 400);
     $nowIso = $clock ?? molavi_domain_now();
     $now = (int) (molavi_domain_timestamp($nowIso) ?? time());
-    $autoAdopt = !function_exists('molavi_domain_accepted_price_watch_request')
-        && defined('MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN')
-        && MOLAVI_REFERENCE_AUTO_ADOPT_OUTSIDE_MARGIN === true;
     $summary = $active['change_summary'] ?? [];
     $changeIds = [];
     foreach ((array) ($summary['reconcile_reference_ids'] ?? []) as $code) if ((string) $code !== '') $changeIds[(string) $code] = true;
@@ -492,7 +492,7 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
     $counts = ['checked' => 0, 'unchanged' => 0, 'retained' => 0, 'relinked' => 0, 'needs_review' => 0,
         'removed' => 0, 'auto_retired' => 0, 'removed_waiting' => 0, 'removed_returned' => 0,
         'identity_changed' => 0, 'price_unavailable' => 0, 'outside_margin' => 0,
-        'auto_adopted' => 0, 'waiting_for_accepted_post' => 0,
+        'auto_adopted' => 0,
         'skipped_needs_review' => 0, 'already_current' => 0, 'sheet_skipped' => 0];
     $outcomes = [];
     $rolePrice = static function (array $match, string $role): ?int {
@@ -709,7 +709,7 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
             if ($product === null) $counts['sheet_skipped']++;
             continue;
         }
-        // Distinguish an unusual price from a broken listing.
+        // Q2: a >5% move auto-adopts — UNLESS the new entry is anomalous.
         // The new sale price (the role price) must sit below the new
         // regular price on the same basis; the parser stores that model
         // in the v2 columns [21]-[24] (supply/regular pack/unit) and its
@@ -724,27 +724,13 @@ function molavi_domain_reference_match_reconcile(array $active, ?array $previous
         }
         $saleNotBelowRegular = (count($newRow) === 26 && (string) ($newRow[25] ?? '') === 'sale_not_below_regular')
             || ($newRegular !== null && $newRole >= $newRegular);
-        if(!$saleNotBelowRegular&&$product!==null&&function_exists('molavi_domain_accepted_price_watch_request')){
-            $cataloguePrice=molavi_domain_positive_price($newRow[5]??null);
-            if($cataloguePrice>0&&molavi_domain_accepted_price_watch_request($product['record'],$referenceId,$newId,$cataloguePrice,$now)){
-                $outcomes[]=array_merge($base,['outcome'=>'waiting_for_accepted_post','db_prices'=>$newPricesRow,'db_snapshot'=>$newId,
-                    'event'=>['kind'=>'price_updated','code'=>'accepted_post_check_pending','old_reference_id'=>$referenceId,
-                        'new_reference_id'=>$referenceId,'old_price'=>$oldRolePrice,'new_price'=>$newRole,'change_ratio'=>$signedRatio]]);
-                $counts['waiting_for_accepted_post']++;
-                continue;
-            }
-        }
-        if (!$autoAdopt || $saleNotBelowRegular) {
-            $code = $saleNotBelowRegular ? 'sale_not_below_regular' : 'outside_margin';
-            $reason = $saleNotBelowRegular
-                ? MOLAVI_REFERENCE_MATCH_SALE_NOT_BELOW_REGULAR_REASON
-                : 'قیمت مرجع بیش از ۵٪ تغییر کرده؛ اطلاعات پیام اصلی را بررسی و به‌روزرسانی کنید.';
+        if ($saleNotBelowRegular) {
             $outcomes[] = $needsReview('outside_margin',
                 $product === null ? null : ['Status' => 'needs_review', 'Reference Approval State' => 'outside_margin',
                     'Reference Price Change Percent' => round($absRatio * 100, 4, PHP_ROUND_HALF_EVEN),
                     'Reference Price Checked At' => $nowIso,
-                    'Reference Review Reason' => $reason],
-                ['kind' => 'price_changed', 'code' => $code, 'old_reference_id' => $referenceId,
+                    'Reference Review Reason' => MOLAVI_REFERENCE_MATCH_SALE_NOT_BELOW_REGULAR_REASON],
+                ['kind' => 'price_changed', 'code' => 'sale_not_below_regular', 'old_reference_id' => $referenceId,
                     'new_reference_id' => $referenceId, 'old_price' => $oldRolePrice, 'new_price' => $newRole, 'change_ratio' => $signedRatio]);
             $counts['needs_review']++; $counts['outside_margin']++;
             if ($product === null) $counts['sheet_skipped']++;
@@ -889,4 +875,457 @@ function molavi_domain_reference_match_retire_api(array $body, string $actor): a
         return ['ok' => true, 'action' => 'retire_reference_match', 'product_id' => $productId,
             'source' => $source, 'reference_id' => (string) ($row['reference_id'] ?? ''), 'status' => 'retired'];
     });
+}
+
+/**
+ * Auto99 Rule 4 — catalog candidate auto-apply.
+ *
+ * Design: auto99-design-2026-11-30.md, Rule 4. A product with a catalog
+ * candidate (surfaced for owner pick, or found by the scan below)
+ * auto-applies its kept match when ALL hold: (a) exactly one candidate
+ * at/above the floor; (b) name similarity >= 0.80 (0.98 when there is no
+ * sheet Consumer Price) with no attribute conflict; (c) the catalog
+ * price within 5% of the sheet Consumer Price; (d) the regular price is
+ * an explicitly-marked v2 regular-pack price (column [23]) — NOT a lone
+ * supply price (Q8) and NOT the title figure (column [5]).
+ *
+ * Inherited fail-closed gates (from the backfill, BC2): a stale (قدیم)
+ * row never auto-matches; an inexact identity match never auto-matches;
+ * a retired kept match is candidate-only (Q7).
+ *
+ * Seam: the staging-only reference-backfill.php is NOT in this branch,
+ * so the tick does its own scan with the same skip rules and applies a
+ * match exactly as the backfill's apply path does (decision row +
+ * projection + kept match with basis 'backfill' + approval restatement
+ * with receipt verification). The decision note names Rule 4 and the
+ * explicit-regular evidence. The writer's basis enum has no auto99
+ * value; 'backfill' is used and the rule is recorded in the note.
+ *
+ * The tick does NOT touch tick wiring (the coordinator wires it) and
+ * does NOT admit or publish products: a kept match alone publishes
+ * nothing; the regular-price sync / publication flow moves it onward.
+ */
+
+/** Shared auto99 override helpers (guarded: the merge consolidates them). */
+if (!function_exists('molavi_domain_auto99_overrides_ensure')) {
+    function molavi_domain_auto99_overrides_ensure(SQLite3 $db): void {
+        molavi_domain_sql($db, 'CREATE TABLE IF NOT EXISTS auto99_overrides '
+            . '(product_id TEXT NOT NULL, rule TEXT NOT NULL, rejected_value TEXT NOT NULL, '
+            . 'actor TEXT NOT NULL, decided_at INTEGER NOT NULL, '
+            . 'PRIMARY KEY (product_id, rule, rejected_value))');
+    }
+}
+if (!function_exists('molavi_domain_auto99_overridden')) {
+    function molavi_domain_auto99_overridden(SQLite3 $db, string $productId, string $rule, string $value): bool {
+        molavi_domain_auto99_overrides_ensure($db);
+        return molavi_domain_row($db, 'SELECT 1 AS one FROM auto99_overrides '
+            . 'WHERE product_id=? AND rule=? AND rejected_value=? LIMIT 1',
+            [$productId, $rule, $value]) !== null;
+    }
+}
+if (!function_exists('molavi_domain_auto99_record_override')) {
+    function molavi_domain_auto99_record_override(SQLite3 $db, string $productId, string $rule, string $value, string $actor, int $now): void {
+        molavi_domain_auto99_overrides_ensure($db);
+        molavi_domain_sql($db, 'INSERT OR REPLACE INTO auto99_overrides '
+            . '(product_id, rule, rejected_value, actor, decided_at) VALUES (?,?,?,?,?)',
+            [$productId, $rule, $value, $actor, $now]);
+    }
+}
+
+/** Persian reason for a surfaced candidate (card + digest lines). */
+function molavi_domain_auto99_rule4_reason_fa(string $reason): string {
+    return [
+        'owner_rejected_reference' => 'مالک این مرجع را رد کرده است',
+        'retired_match_candidate_only' => 'تطابق قبلی بازنشسته شده؛ فقط با انتخاب مالک',
+        'stale_packaging' => 'ردیف مرجع قدیمی (قدیم) است؛ نیازمند تأیید مالک',
+        'identity_match_variant_undetermined' => 'مرجع گونه‌ای را می‌گوید که پیام تأمین‌کننده نگفته است',
+        'attribute_conflict' => 'ویژگی‌ها با مرجع نمی‌خوانند',
+        'multiple_candidates' => 'چند نامزد مرجع رقابت می‌کنند',
+        'name_similarity_below_bar' => 'شباهت نام کمتر از حد است',
+        'reference_price_unavailable' => 'مرجع قیمت مصرف‌کننده ندارد',
+        'price_outside_margin' => 'قیمت مرجع بیش از ۵٪ با قیمت مصرف‌کننده فرق دارد',
+        'sale_not_below_regular' => 'قیمت فروش مرجع برابر یا بیشتر از قیمت عادی است',
+        'lone_supply_price' => 'مرجع فقط قیمت تأمین دارد؛ قیمت عادی صریح ندارد',
+    ][$reason] ?? $reason;
+}
+
+/**
+ * Pure bar evaluation for ONE candidate. First failing reason wins.
+ * $snapshotRow is the 21/26-column snapshot row for the reference_id
+ * (null when the reference is not in the snapshot). $sheetPrice is the
+ * sheet Consumer Price (null when the product has none). $atFloorCount
+ * is how many candidates sit at/above the floor. Returns
+ * ['apply'=>bool,'reason'=>string,'tier'=>?string,'conflict_key'=>string,
+ *  'price_ratio'=>?float,'catalog_price'=>?int,'explicit_regular'=>?int,
+ *  'name_similarity'=>float]. 'tier' is set only when apply is true.
+ */
+function molavi_domain_auto99_rule4_evaluate(array $candidate, ?array $snapshotRow, ?int $sheetPrice, int $atFloorCount, bool $overridden, bool $retiredKept): array {
+    $nameSimilarity = (float) ($candidate['name_similarity'] ?? 0);
+    $floor = $sheetPrice !== null ? MOLAVI_AUTO99_RULE4_MIN_SIMILARITY : MOLAVI_AUTO99_RULE4_EXACT_NAME_SIMILARITY;
+    $catalogPrice = (int) molavi_domain_match_number($candidate['consumer_price'] ?? null);
+    $explicitRegular = $snapshotRow === null ? null : molavi_domain_reference_candidate_explicit_regular($snapshotRow);
+    $conflictKey = molavi_domain_reference_candidate_attribute_conflict($candidate);
+    $stale = !empty($candidate['stale_packaging']);
+    if (!$stale) $stale = str_contains((string) ($candidate['name'] ?? ''), 'قدیم');
+    $identityMatch = !empty($candidate['identity_match']);
+    $identityExact = $candidate['identity']['identity_exact'] ?? null;
+    $brokenSale = $snapshotRow !== null && count($snapshotRow) === 26
+        && (string) ($snapshotRow[25] ?? '') === 'sale_not_below_regular';
+    $base = ['apply' => false, 'reason' => '', 'tier' => null, 'conflict_key' => $conflictKey,
+        'price_ratio' => null, 'catalog_price' => $catalogPrice > 0 ? $catalogPrice : null,
+        'explicit_regular' => $explicitRegular, 'name_similarity' => $nameSimilarity];
+    if ($overridden) return array_merge($base, ['reason' => 'owner_rejected_reference']);
+    if ($retiredKept) return array_merge($base, ['reason' => 'retired_match_candidate_only']);
+    if ($atFloorCount > 1) return array_merge($base, ['reason' => 'multiple_candidates']);
+    if ($stale) return array_merge($base, ['reason' => 'stale_packaging']);
+    if ($identityMatch && $identityExact === false) return array_merge($base, ['reason' => 'identity_match_variant_undetermined']);
+    if ($conflictKey !== '') return array_merge($base, ['reason' => 'attribute_conflict']);
+    if ($nameSimilarity < $floor) return array_merge($base, ['reason' => 'name_similarity_below_bar']);
+    if ($catalogPrice <= 0) return array_merge($base, ['reason' => 'reference_price_unavailable']);
+    if ($sheetPrice !== null) {
+        $ratio = round(abs($catalogPrice - $sheetPrice) / $sheetPrice, 4, PHP_ROUND_HALF_EVEN);
+        $base['price_ratio'] = $ratio;
+        if (!molavi_domain_reference_price_agrees($catalogPrice, $sheetPrice))
+            return array_merge($base, ['reason' => 'price_outside_margin']);
+    }
+    if ($brokenSale) return array_merge($base, ['reason' => 'sale_not_below_regular']);
+    if ($explicitRegular === null) return array_merge($base, ['reason' => 'lone_supply_price']);
+    $tier = ($identityMatch && $identityExact === true && $sheetPrice !== null) ? 'full_identity'
+        : ($sheetPrice === null ? 'exact_name' : ($nameSimilarity >= 0.92 ? 'high' : 'lower_similarity'));
+    return array_merge($base, ['apply' => true, 'reason' => 'auto99_rule4_bar_met', 'tier' => $tier]);
+}
+
+/**
+ * Write one Rule-4 adoption: decision row, projection, kept match,
+ * approval restatement — exactly as the backfill's apply path does.
+ * Runs inside the publication lock; the caller catches failures.
+ * $outcome carries product_id, product_name, offer_id, case_id,
+ * signature, snapshot_id, reference_id, reference_name, tier, score,
+ * name_similarity, sheet_price, catalog_price, price_ratio,
+ * explicit_regular. $actor must be an owner actor ('wp:1', as the
+ * backfill uses). Returns ['decision_id'=>string].
+ */
+function molavi_domain_auto99_rule4_apply_one(array $outcome, string $actor, string $nowIso): array {
+    return molavi_domain_lock('publication', static function () use ($outcome, $actor, $nowIso): array {
+        $productId = (string) $outcome['product_id'];
+        $tables = molavi_domain_sheets(['Products', 'Offers'], true);
+        $headers = array_map('strval', $tables['Products'][0] ?? []);
+        $records = molavi_domain_records($tables['Products']);
+        $index = molavi_domain_find_product($records, $productId);
+        if ($index === null) molavi_domain_fail('product_changed', 409);
+        $record = $records[$index];
+        if ((string) molavi_domain_py_value($record['Reference Match ID'] ?? null) !== ''
+            && (string) molavi_domain_py_value($record['Reference Approval State'] ?? null) !== 'needs_review')
+            molavi_domain_fail('already_matched', 409);
+        $keptNow = function_exists('molavi_domain_reference_match_get')
+            ? molavi_domain_reference_match_get($productId, 'catalog') : null;
+        if ($keptNow !== null && ($keptNow['status'] ?? '') === 'retired') molavi_domain_fail('match_retired', 409);
+        $offers = molavi_domain_records($tables['Offers']);
+        $offer = null;
+        foreach ($offers as $row)
+            if ((string) molavi_domain_py_value($row['Offer ID'] ?? null) === (string) ($outcome['offer_id'] ?? '')) {
+                $offer = $row;
+                break;
+            }
+        if (!$offer) molavi_domain_fail('offer_missing', 409);
+        if (molavi_domain_reference_latest((string) $outcome['case_id'])) molavi_domain_fail('review_conflict', 409);
+        $name = (string) molavi_domain_py_value($outcome['reference_name'] ?? null, $outcome['reference_id']);
+        $short = function_exists('mb_substr') ? mb_substr($name, 0, 80, 'UTF-8') : substr($name, 0, 80);
+        $tier = (string) ($outcome['tier'] ?? 'high');
+        $similarity = (float) ($outcome['name_similarity'] ?? 0);
+        $catalog = (int) ($outcome['catalog_price'] ?? 0);
+        $regular = (int) ($outcome['explicit_regular'] ?? 0);
+        $ratio = isset($outcome['price_ratio']) && $outcome['price_ratio'] !== null ? (float) $outcome['price_ratio'] : null;
+        $sheet = isset($outcome['sheet_price']) && $outcome['sheet_price'] !== null ? (int) $outcome['sheet_price'] : null;
+        if ($tier === 'exact_name') {
+            $note = sprintf('Auto99 rule 4 (exact name, no sheet price): single catalog candidate %s (%s), name similarity %.4f, all provided attributes match, no sheet consumer price to cross-check; catalog consumer price %d recorded as the regular price; explicit v2 regular-pack price %d.',
+                $short, $outcome['reference_id'], $similarity, $catalog, $regular);
+        } elseif ($tier === 'lower_similarity') {
+            $note = sprintf('Auto99 rule 4 (lower name similarity): single catalog candidate %s (%s), name similarity %.4f, all provided attributes match, catalog consumer price %d within %.2f%% of sheet consumer price %d; explicit v2 regular-pack price %d.',
+                $short, $outcome['reference_id'], $similarity, $catalog, ($ratio ?? 0.0) * 100, $sheet ?? 0, $regular);
+        } elseif ($tier === 'full_identity') {
+            $note = sprintf('Auto99 rule 4 (full identity): single catalog candidate %s (%s), brand, product tokens, variant, size and pack all agree (name similarity %.4f), catalog consumer price %d within %.2f%% of sheet consumer price %d; explicit v2 regular-pack price %d.',
+                $short, $outcome['reference_id'], $similarity, $catalog, ($ratio ?? 0.0) * 100, $sheet ?? 0, $regular);
+        } else {
+            $note = sprintf('Auto99 rule 4: single catalog candidate %s (%s), name similarity %.4f, all provided attributes match, catalog consumer price %d within %.2f%% of sheet consumer price %d; explicit v2 regular-pack price %d.',
+                $short, $outcome['reference_id'], $similarity, $catalog, ($ratio ?? 0.0) * 100, $sheet ?? 0, $regular);
+        }
+        $decision = molavi_domain_reference_decide([
+            'case_id' => (string) $outcome['case_id'], 'offer_id' => (string) $outcome['offer_id'],
+            'snapshot_id' => (string) $outcome['snapshot_id'], 'signature' => (string) $outcome['signature'],
+            'choice' => 'match', 'reference_id' => (string) $outcome['reference_id'],
+            'price_role' => 'unit', 'actor_id' => $actor, 'note' => $note,
+        ], null, $nowIso);
+        $matching = molavi_domain_offers_for_product($offers,
+            (string) molavi_domain_py_value($record['Product Name'] ?? null),
+            (string) molavi_domain_py_value($record['Channel Username'] ?? null),
+            molavi_domain_offer_identity_fields($record));
+        if (!$matching) molavi_domain_fail('offer_missing', 409);
+        molavi_domain_refresh_conflict_product(['product_id' => $productId,
+            'product_name' => (string) molavi_domain_py_value($record['Product Name'] ?? null),
+            'channel' => (string) molavi_domain_py_value($record['Channel Username'] ?? null)],
+            $record, $headers, $matching, $nowIso);
+        // Kept match, same publication lock as the decision + the
+        // projection above. A recording failure must not undo the
+        // auto-match: the next run rebuilds it from the decision row,
+        // so log and continue (same as the backfill).
+        if (function_exists('molavi_domain_reference_match_record')) try {
+            $snapshot = molavi_domain_reference_active();
+            $match = $snapshot ? molavi_domain_reference_match_from_snapshot([
+                'product_id' => $productId, 'source' => 'catalog', 'offer_id' => (string) $outcome['offer_id'],
+                'signature' => (string) $outcome['signature'], 'reference_id' => (string) $outcome['reference_id'],
+                'price_role' => 'unit', 'snapshot_id' => (string) $outcome['snapshot_id'],
+                'decision_id' => (string) $decision['decision_id'], 'match_basis' => 'backfill',
+                'score' => $outcome['score'] ?? null, 'name_similarity' => $outcome['name_similarity'] ?? null,
+                'sheet_consumer_price' => $sheet,
+                'title' => (string) molavi_domain_py_value($record['Product Name'] ?? null),
+            ], $snapshot) : null;
+            if ($match !== null) molavi_domain_reference_match_record($match, $actor);
+        } catch (Throwable $e) {
+            error_log('[molavi-native] auto99_rule4_match_record_failed product=' . $productId);
+        }
+        $fresh = molavi_domain_records(molavi_domain_sheets(['Products'], true, true)['Products']);
+        $freshIndex = molavi_domain_find_product($fresh, $productId);
+        if ($freshIndex === null) molavi_domain_fail('reference_product_receipt_mismatch', 503);
+        $freshRecord = $fresh[$freshIndex];
+        if ((string) molavi_domain_py_value($freshRecord['Reference Decision ID'] ?? null) !== (string) $decision['decision_id']
+            || (string) molavi_domain_py_value($freshRecord['Reference Match ID'] ?? null) !== (string) $outcome['reference_id'])
+            molavi_domain_fail('reference_product_receipt_mismatch', 503);
+        $fields = $tier === 'exact_name'
+            ? ['Reference Approval State' => 'approved_compatible',
+                'Reference Price Change Percent' => '',
+                'Reference Price Checked At' => $nowIso, 'Reference Review Reason' => '']
+            : ['Reference Approval State' => 'approved_within_margin',
+                'Reference Price Change Percent' => $ratio !== null ? round($ratio * 100, 4, PHP_ROUND_HALF_EVEN) : '',
+                'Reference Price Checked At' => $nowIso, 'Reference Review Reason' => ''];
+        $cells = [];
+        foreach ($fields as $field => $value) {
+            $column = array_search($field, $headers, true);
+            if ($column === false) molavi_domain_fail('sheet_header_missing', 409, ['field' => $field]);
+            $cells[] = ['range' => molavi_domain_sheet_column($column + 1) . ($freshIndex + 2), 'values' => [[$value]]];
+        }
+        molavi_domain_sheet_cells('Products', $cells);
+        $verified = molavi_domain_records(molavi_domain_sheets(['Products'], true, true)['Products']);
+        $check = $verified[$freshIndex] ?? [];
+        foreach ($fields as $field => $value) {
+            $actual = $check[$field] ?? '';
+            $matches = is_int($value) || is_float($value)
+                ? (is_numeric($actual) && (float) $actual === (float) $value)
+                : ((string) $actual === (string) $value);
+            if (!$matches) molavi_domain_fail('reference_product_receipt_mismatch', 503);
+        }
+        return ['decision_id' => (string) $decision['decision_id']];
+    }, 'pipeline');
+}
+
+/**
+ * Auto99 Rule 4 tick: scan products without a kept catalog match,
+ * evaluate the confidence bar, adopt the ones that pass (up to $cap)
+ * and surface the rest with the exact fail-closed reason.
+ *
+ * Dry-run computes WITHOUT writing: the snapshot gate is checked with
+ * read-only event reads (no reference_use() call, so no stale event
+ * can be written) and no decision/match/sheet write runs. Write mode
+ * uses molavi_domain_reference_use() exactly as the backfill API does.
+ * Returns ['scanned'=>int,'adopted'=>[...],'surfaced'=>[...],
+ * 'deferred'=>[...],'skipped'=>[reason=>count],'failures'=>[...],
+ * 'report_lines'=>[...],'publish_job'=>?string].
+ */
+function molavi_domain_auto99_rule4_tick(int $now, bool $dryRun = false, int $cap = 5): array {
+    $nowIso = (new DateTimeImmutable('@' . $now))->format('Y-m-d\TH:i:s.uP');
+    $result = ['scanned' => 0, 'adopted' => [], 'surfaced' => [], 'deferred' => [],
+        'skipped' => [], 'failures' => [], 'report_lines' => [], 'publish_job' => null];
+    $skip = static function (string $reason) use (&$result): void {
+        $result['skipped'][$reason] = ($result['skipped'][$reason] ?? 0) + 1;
+    };
+    // Snapshot gate: fresh + allowed, or nothing runs.
+    if ($dryRun) {
+        $snapshot = molavi_domain_reference_active();
+        $snapshotId = (string) ($snapshot['snapshot_id'] ?? '');
+        $age = null;
+        if ($snapshot !== null) {
+            $at = molavi_domain_timestamp($snapshot['last_checked_at'] ?? $snapshot['extracted_at'] ?? null);
+            if ($at !== null) $age = $now - $at;
+        }
+        $blocked = false;
+        if ($snapshot !== null && $snapshotId !== '') {
+            $blocked = molavi_domain_read('reference', static fn(SQLite3 $db): bool => count(array_filter(
+                molavi_domain_reference_live_events($db, $snapshotId),
+                static fn($row) => ($row['choice'] ?? '') !== 'use_last_snapshot')) > 0);
+        }
+        if ($snapshot === null || $snapshotId === '' || $blocked || $age === null || $age < 0 || $age >= MOLAVI_REFERENCE_REFRESH_SECONDS) {
+            $skip('snapshot_unavailable');
+            return $result;
+        }
+    } else {
+        $eligibility = molavi_domain_reference_use((float) $now);
+        $snapshot = molavi_domain_reference_active();
+        $snapshotId = (string) ($snapshot['snapshot_id'] ?? '');
+        if (empty($eligibility['allow_automatic']) || $snapshot === null
+            || $snapshotId === '' || $snapshotId !== (string) ($eligibility['snapshot_id'] ?? '')) {
+            $skip('snapshot_unavailable');
+            return $result;
+        }
+    }
+    $rows = $snapshot['rows'] ?? [];
+    $byReferenceId = [];
+    foreach ($rows as $row) {
+        if (!is_array($row) || !in_array(count($row), [21, 26], true)) continue;
+        $code = (string) molavi_domain_py_value($row[16] ?? null, $row[2] ?? null);
+        if ($code !== '' && !isset($byReferenceId[$code])) $byReferenceId[$code] = $row;
+    }
+    $overrides = molavi_domain_read('pipeline', static function (SQLite3 $db): array {
+        if ((int) $db->querySingle("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='auto99_overrides'") === 0) return [];
+        $map = [];
+        foreach (molavi_domain_rows($db, "SELECT product_id, rejected_value FROM auto99_overrides WHERE rule='catalog_candidate'") as $row)
+            $map[(string) ($row['product_id'] ?? '')][(string) ($row['rejected_value'] ?? '')] = true;
+        return $map;
+    });
+    $tables = molavi_domain_sheets(['Products', 'Offers'], true);
+    $products = molavi_domain_records($tables['Products'] ?? []);
+    $offers = molavi_domain_records($tables['Offers'] ?? []);
+    $byOffer = [];
+    foreach ($offers as $offer) {
+        $id = (string) molavi_domain_py_value($offer['Offer ID'] ?? null);
+        if ($id !== '') $byOffer[$id] = $offer;
+    }
+    foreach ($products as $index => $record) {
+        $productId = (string) molavi_domain_py_value($record['Product ID'] ?? null);
+        if ($productId === '') continue;
+        $productName = (string) molavi_domain_py_value($record['Product Name'] ?? null);
+        $base = ['product_id' => $productId, 'product_name' => $productName, 'row' => $index + 2, 'snapshot_id' => $snapshotId];
+        $kept = function_exists('molavi_domain_reference_match_get')
+            ? molavi_domain_reference_match_get($productId, 'catalog') : null;
+        $retiredKept = $kept !== null && ($kept['status'] ?? '') === 'retired';
+        if ($kept !== null && !$retiredKept && in_array($kept['status'] ?? '', ['active', 'needs_review'], true)) {
+            $skip($kept['status'] === 'active' ? 'already_matched' : 'match_needs_review');
+            continue;
+        }
+        $matchId = (string) molavi_domain_py_value($record['Reference Match ID'] ?? null);
+        $approval = (string) molavi_domain_py_value($record['Reference Approval State'] ?? null);
+        $staleRetiredSheet = $retiredKept && $matchId !== '' && $matchId === (string) ($kept['reference_id'] ?? '');
+        if ($matchId !== '' && $approval !== 'needs_review' && !$staleRetiredSheet) {
+            $skip('already_matched');
+            continue;
+        }
+        if ((string) molavi_domain_py_value($record['Reference Decision ID'] ?? null) !== '') {
+            $skip('reference_decision_exists');
+            continue;
+        }
+        $status = strtolower(trim((string) molavi_domain_py_value($record['Status'] ?? null)));
+        if (!in_array($status, ['imported', 'approved', 'needs_review'], true)) {
+            $skip('status_not_eligible');
+            continue;
+        }
+        $offerId = (string) molavi_domain_py_value($record['Latest Offer ID'] ?? null);
+        $offer = $offerId !== '' ? ($byOffer[$offerId] ?? null) : null;
+        if (!$offer) {
+            $skip('offer_missing');
+            continue;
+        }
+        $case = molavi_domain_reference_case_id($offerId, $snapshotId);
+        if (molavi_domain_reference_latest($case)) {
+            $skip('reference_decision_exists');
+            continue;
+        }
+        $result['scanned']++;
+        $attrs = molavi_domain_offer_attributes($offer);
+        $signature = molavi_domain_reference_signature($attrs);
+        $attrs['supplier_price'] = molavi_domain_py_value($offer['Price'] ?? null, molavi_domain_py_value($offer['Sale Price'] ?? null));
+        $sheetPrice = molavi_domain_positive_price($record['Consumer Price'] ?? null) ?: null;
+        $floor = $sheetPrice !== null ? MOLAVI_AUTO99_RULE4_MIN_SIMILARITY : MOLAVI_AUTO99_RULE4_EXACT_NAME_SIMILARITY;
+        $candidates = molavi_domain_reference_candidates($attrs, $rows, 20);
+        $atFloor = array_values(array_filter($candidates,
+            static fn($candidate) => ((float) ($candidate['name_similarity'] ?? 0)) >= $floor));
+        if (!$atFloor) {
+            // The matcher returned something, but nothing clears the
+            // floor: surface the top candidate with the bar's verdict
+            // (usually name_similarity_below_bar) instead of hiding it
+            // as no_candidate. Only a wholly empty shortlist is a skip.
+            if (!$candidates) {
+                $skip('no_candidate');
+                continue;
+            }
+            $top = $candidates[0];
+            $referenceId = (string) ($top['reference_id'] ?? '');
+            $overridden = isset($overrides[$productId][$referenceId]);
+            $verdict = molavi_domain_auto99_rule4_evaluate($top, $byReferenceId[$referenceId] ?? null,
+                $sheetPrice, 0, $overridden, $retiredKept);
+            $result['surfaced'][] = array_merge($base, ['offer_id' => $offerId, 'case_id' => $case,
+                'signature' => $signature, 'reference_id' => $referenceId,
+                'reference_name' => (string) ($top['name'] ?? ''),
+                'score' => $top['score'] ?? null, 'name_similarity' => $top['name_similarity'] ?? null,
+                'sheet_price' => $sheetPrice, 'catalog_price' => $verdict['catalog_price'],
+                'explicit_regular' => $verdict['explicit_regular'], 'price_ratio' => $verdict['price_ratio'],
+                'tier' => null, 'reason' => $verdict['reason'], 'candidate_count' => 0]);
+            $result['report_lines'][] = 'قانون ۴ — تطابق مرجع نیازمند بررسی مالک: ' . $productName
+                . ' ← ' . $referenceId . ' · ' . molavi_domain_auto99_rule4_reason_fa($verdict['reason']);
+            continue;
+        }
+        $top = $atFloor[0];
+        $referenceId = (string) ($top['reference_id'] ?? '');
+        $overridden = isset($overrides[$productId][$referenceId]);
+        $verdict = molavi_domain_auto99_rule4_evaluate($top, $byReferenceId[$referenceId] ?? null,
+            $sheetPrice, count($atFloor), $overridden, $retiredKept);
+        $entry = array_merge($base, ['offer_id' => $offerId, 'case_id' => $case, 'signature' => $signature,
+            'reference_id' => $referenceId, 'reference_name' => (string) ($top['name'] ?? ''),
+            'score' => $top['score'] ?? null, 'name_similarity' => $top['name_similarity'] ?? null,
+            'sheet_price' => $sheetPrice, 'catalog_price' => $verdict['catalog_price'],
+            'explicit_regular' => $verdict['explicit_regular'], 'price_ratio' => $verdict['price_ratio'],
+            'tier' => $verdict['tier'], 'reason' => $verdict['reason']]);
+        if (!$verdict['apply']) {
+            $entry['candidate_count'] = count($atFloor);
+            if (isset($verdict['conflict_key']) && $verdict['conflict_key'] !== '') $entry['conflict_key'] = $verdict['conflict_key'];
+            $result['surfaced'][] = $entry;
+            $result['report_lines'][] = 'قانون ۴ — تطابق مرجع نیازمند بررسی مالک: ' . $productName
+                . ' ← ' . $referenceId . ' · ' . molavi_domain_auto99_rule4_reason_fa($verdict['reason']);
+            continue;
+        }
+        if (count($result['adopted']) + count($result['deferred']) >= $cap) {
+            $result['deferred'][] = $entry;
+            $skip('cap_reached');
+            continue;
+        }
+        if ($dryRun) {
+            $result['adopted'][] = array_merge($entry, ['dry_run' => true]);
+        } else {
+            try {
+                $written = molavi_domain_auto99_rule4_apply_one($entry, 'wp:1', $nowIso);
+                $result['adopted'][] = array_merge($entry, ['decision_id' => $written['decision_id']]);
+            } catch (MolaviWorkflowError $e) {
+                $result['failures'][] = array_merge($entry, ['error' => $e->getMessage()]);
+                $skip('apply_failed');
+                continue;
+            } catch (Throwable $e) {
+                error_log('[molavi-native] auto99_rule4_apply_failed product=' . $productId);
+                $result['failures'][] = array_merge($entry, ['error' => 'auto99_rule4_apply_failed']);
+                $skip('apply_failed');
+                continue;
+            }
+        }
+        $result['report_lines'][] = 'قانون ۴ — تطابق مرجع به‌صورت خودکار پذیرفته شد: ' . $productName
+            . ' ← ' . (string) ($top['name'] ?? $referenceId) . ' (' . $referenceId . ') · شباهت نام '
+            . number_format((float) ($top['name_similarity'] ?? 0), 4)
+            . ' · قیمت مرجع ' . (int) ($verdict['catalog_price'] ?? 0)
+            . ($sheetPrice !== null ? ' در برابر قیمت مصرف‌کننده ' . $sheetPrice : ' بدون قیمت مصرف‌کننده')
+            . ' · قیمت عادی صریح ' . (int) ($verdict['explicit_regular'] ?? 0);
+    }
+    if (!$dryRun && $result['adopted']) {
+        try {
+            $fresh = molavi_domain_sheets(['Products', 'Offers', 'Shop'], true);
+            if (function_exists('molavi_domain_observe_projection') && function_exists('molavi_domain_projection_digest'))
+                $result['publish_job'] = molavi_domain_observe_projection(molavi_domain_projection_digest($fresh));
+            if (function_exists('molavi_domain_status_capture')) {
+                try {
+                    molavi_domain_status_capture($fresh, 'auto99_rule4:' . $snapshotId);
+                } catch (Throwable $e) {
+                    error_log('[molavi-native] auto99_rule4_snapshot_failed');
+                }
+            }
+        } catch (Throwable $e) {
+            error_log('[molavi-native] auto99_rule4_observe_failed');
+            $result['publish_job'] = null;
+        }
+    }
+    return $result;
 }

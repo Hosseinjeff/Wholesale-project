@@ -180,6 +180,16 @@ function molavi_runtime_tick():void {
             &&molavi_domain_route_enabled('GET','/pipeline/supplier-link-checks')){
             try{molavi_domain_auto_verify_tick($now);}catch(Throwable $e){error_log('[molavi-native] supplier_auto_verify_pending');}
         }
+        // Auto99 — the 99.99% automation tick (Rules 1–5 + orphan re-key):
+        // same native-route gate as the auto-verify tick (GET
+        // /pipeline/supplier-link-checks) — no new native route is needed.
+        // Runs right after auto-verify so a verification written by the
+        // auto-verify tick is in place when the auto99 gates check it.
+        // Cap 5 adoptions per rule per tick.
+        if(function_exists('molavi_domain_auto99_tick')&&get_option('molavi_state_active',false)
+            &&molavi_domain_route_enabled('GET','/pipeline/supplier-link-checks')){
+            try{molavi_domain_auto99_tick($now);}catch(Throwable $e){error_log('[molavi-native] auto99_pending');}
+        }
         if(function_exists('molavi_domain_autopilot_tick')&&get_option('molavi_state_active',false)){
             try{molavi_domain_autopilot_tick($now);}catch(Throwable $e){error_log('[molavi-native] autopilot_pending');}
         }

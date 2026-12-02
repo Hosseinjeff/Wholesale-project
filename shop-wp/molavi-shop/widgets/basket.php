@@ -123,18 +123,3 @@ class Basket extends Widget_Base
         echo '</aside>';
     }
 }
-
-function molavi_basket_lock_svg(): string
-{
-    return '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>';
-}
-
-function molavi_basket_shield_svg(): string
-{
-    return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4.2-2.8 7.2-7 9-4.2-1.8-7-4.8-7-9V6l7-3z"></path></svg>';
-}
-
-function molavi_basket_truck_svg(): string
-{
-    return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h11v8H3zM14 10h4l3 3v2h-7z"></path><circle cx="7" cy="17.5" r="1.4"></circle><circle cx="17" cy="17.5" r="1.4"></circle></svg>';
-}
