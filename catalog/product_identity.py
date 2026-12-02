@@ -11,7 +11,105 @@ from catalog.measurements import measurement_signature
 
 
 def _text(value: Any) -> str:
-    return re.sub(r"\s+", " ", normalize(str(value or ""))).strip()
+    # Identity text normalises ي→ی / ك→ک (catalog-extraction iteration 1):
+    # حميد and حمید must hash to the same Product ID. The legacy key below
+    # deliberately keeps the old behaviour so already-published products
+    # retain their source IDs and SKUs.
+    return re.sub(r"\s+", " ", normalize(str(value or ""))).strip().replace("ي", "ی").replace("ك", "ک")
+
+
+_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def canonical_name_key(value: Any) -> str:
+    """One canonical key for a product name, shared by every dedupe path.
+
+    Persian/Arabic digits -> English, Arabic ي/ك -> Persian ی/ک, punctuation
+    -> space, digit/letter boundaries split (``400گرمی`` == ``400 گرمی``),
+    whitespace collapsed, case folded. This key is for *matching* only: it
+    never feeds the dimension-aware product ID, so existing IDs and SKUs
+    built by :func:`product_identity_key` are unchanged.
+    """
+    text = str(value or "").translate(_DIGITS).replace("ي", "ی").replace("ك", "ک")
+    text = re.sub(r"[^\w\s]", " ", text)
+    text = re.sub(r"(?<=[0-9])(?=[^\d\s])", " ", text)
+    text = re.sub(r"(?<=[^\d\s])(?=[0-9])", " ", text)
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+class AmbiguousProductIdentity(ValueError):
+    """One normalised product name maps to several distinct product IDs."""
+
+
+def find_product_ids_by_name(records: Any, name: Any, channel: str = "") -> list[str]:
+    """Distinct product IDs already known under this normalised name+channel."""
+    key = canonical_name_key(name)
+    if not key:
+        return []
+    channel_key = str(channel or "").strip()
+    found: set[str] = set()
+    for record in records or []:
+        if not isinstance(record, dict):
+            continue
+        record_channel = str(
+            record.get("Channel Username") or record.get("channel_username")
+            or record.get("channel") or "").strip()
+        if record_channel != channel_key:
+            continue
+        record_name = record.get("Product Name") or record.get("name") or ""
+        if canonical_name_key(record_name) != key:
+            continue
+        product_id = str(record.get("Product ID") or record.get("product_id") or "").strip()
+        if product_id:
+            found.add(product_id)
+    return sorted(found)
+
+
+def resolve_product_id(records: Any, name: Any, channel: str = "") -> str:
+    """Reuse the one known product ID for a normalised name, or "" if unknown.
+
+    Raises :class:`AmbiguousProductIdentity` when the name maps to several
+    distinct IDs: the caller must fail closed, never mint a new ID.
+    """
+    ids = find_product_ids_by_name(records, name, channel)
+    if not ids:
+        return ""
+    if len(ids) > 1:
+        raise AmbiguousProductIdentity(
+            f"ambiguous product name {canonical_name_key(name)!r} "
+            f"for channel {channel!r}: product IDs {', '.join(ids)}")
+    return ids[0]
+
+
+def sanitize_price(value: Any, field: str = "sale_price") -> int | None:
+    """A missing price is ``None``; a present price is a positive ``int``.
+
+    Zero, empty and ``None`` all mean "no price" and return ``None`` — a zero
+    is never a price. Negative, boolean, fractional or non-numeric values
+    are invalid input and raise instead of being stored.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a number")
+    if isinstance(value, str):
+        text = value.strip().translate(_DIGITS).replace(",", "").replace("٬", "")
+        if not text:
+            return None
+        if not re.fullmatch(r"\d+", text):
+            raise ValueError(f"{field} is not a valid price: {value!r}")
+        value = int(text)
+    elif isinstance(value, float):
+        if value != int(value):
+            raise ValueError(f"{field} is not a whole price: {value!r}")
+        value = int(value)
+    elif not isinstance(value, int):
+        raise ValueError(f"{field} must be a number")
+    if value == 0:
+        return None
+    if value < 0:
+        raise ValueError(f"{field} must not be negative")
+    return value
 
 
 def _name_key(value: Any) -> str:
@@ -119,16 +217,3 @@ def identity_fields(record: dict[str, Any]) -> dict[str, Any]:
         "Packaging": record.get("Packaging") or record.get("packaging") or "",
     }
 
-
-def identity_key_from_parts(name: str, channel: str, variation_type: str = "",
-                             volume: str = "", weight: str = "", package_count: Any = "",
-                             packaging: str = "") -> str:
-    return product_identity_key({
-        "Product Name": name,
-        "Channel Username": channel,
-        "Variation Type": variation_type,
-        "Volume": volume,
-        "Weight": weight,
-        "Package Count": package_count,
-        "Packaging": packaging,
-    })
