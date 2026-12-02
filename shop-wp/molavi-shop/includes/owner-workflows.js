@@ -28,9 +28,19 @@
         return item;
     }
 
-    function sourceImageThumbnail(fileId, fallback = null) {
-        if (typeof fileId!=='string'||!/^[-\w]{8,300}$/.test(fileId)) return fallback;
-        const url=new URL('/media/file/'+encodeURIComponent(fileId),config.apiUrl).href;
+    // WP-media thumbnail (2026-12-01): a stored media URL wins over the
+    // per-bot Telegram file id, which Telegram refuses for photos the
+    // staging bot never received; /media/file stays the fallback. Pure
+    // (no DOM) so it is unit-testable in node.
+    function molaviThumbnailUrl(fileId, mediaUrl, apiUrl) {
+        if (typeof mediaUrl==='string'&&/^https?:\/\//.test(mediaUrl)) return mediaUrl;
+        if (typeof fileId!=='string'||!/^[-\w]{8,300}$/.test(fileId)) return null;
+        return new URL('/media/file/'+encodeURIComponent(fileId),apiUrl).href;
+    }
+
+    function sourceImageThumbnail(fileId, fallback = null, mediaUrl = null) {
+        const url=molaviThumbnailUrl(fileId,mediaUrl,config.apiUrl);
+        if (!url) return fallback;
         const thumbnail=node('button',null,'molavi-source-thumbnail');
         thumbnail.type='button';
         thumbnail.setAttribute('aria-label','بزرگ‌نمایی تصویر پیام تأمین‌کننده');
@@ -330,6 +340,9 @@
             source_current_verification_required: 'زمان پیام برای اثبات تازگی قیمت کافی نیست؛ منبع فعلی را بررسی و گزینهٔ تأیید منبع را علامت بزنید.',
             package_count_required: 'برای قیمت بسته، تعداد داخل بسته را مشخص کنید.',
             invalid_market_price_link: 'پیوند مستقیم و امن صفحهٔ کالا را وارد کنید.',
+            invalid_manual_regular_price: 'قیمت عادی باید عددی بین ۱۰۰ تا ۱۰۰٬۰۰۰٬۰۰۰ تومان باشد.',
+            manual_price_no_product: 'این کالا برای ثبت قیمت عادی پیدا نشد؛ فهرست را تازه کنید.',
+            manual_price_sheet_unverified: 'نوشتن قیمت روی شیت تأیید نشد؛ دوباره تلاش کنید.',
             market_price_source_not_verified: 'قیمت این کالا و تعداد در بسته از این منبع تأیید نشد.',
             market_image_unavailable: 'ذخیرهٔ این تصویر ممکن نبود. تصویر آگهی را بررسی کنید.',
             product_message_target_changed: 'پیوند کالا تغییر کرده است. فهرست پیام‌های کالا را تازه کنید.',
@@ -413,6 +426,7 @@
 
     const actionNames = {
         request_market_prices:'یافتن قیمت بازار',add_market_price_url:'بررسی پیوند فروشگاه',
+        set_manual_regular_price:'ثبت قیمت عادی دستی',
         select_market_price_source:'انتخاب منبع قیمت عادی',use_market_product_image:'تغییر تصویر اصلی کالا',suggest_reference:'درخواست پیشنهاد مرجع',
         assign_ai_reference:'انتخاب مرجع',proceed_without_reference:'ادامه بدون مرجع',
         start_offer_reextraction:'بازاستخراج پیام',start_reextraction:'بازاستخراج گروهی',
@@ -4230,6 +4244,21 @@
     // flag is informational only — an explicit owner pick still wins
     // (owner-override rule); the line only says why the quote is not
     // trusted, so the owner picks with eyes open. '' when unflagged.
+    function marketQuoteVerificationLine(quote) {
+        const status = quote?.verification_status || 'verified';
+        if (status === 'verified') return '';
+        const reasons = {no_product_data:'صفحه دادهٔ کالا ندارد',name_mismatch:'نام کالا در صفحه مطابقت ندارد',pack_mismatch:'بستهٔ صفحه با بستهٔ کالا فرق دارد',size_mismatch:'اندازهٔ صفحه با کالا فرق دارد',page_unreachable:'صفحه باز نشد',invalid_format:'پیوند معتبر نیست',no_price:'صفحه قیمت ندارد'};
+        if (status === 'multi_seller') {
+            const min = Number(quote.observed_price_min), max = Number(quote.observed_price_max);
+            const range = Number.isFinite(min)&&Number.isFinite(max)&&min>0&&max>0?` از ${amount(min)} تا ${amount(max)}`:'';
+            return `چند فروشنده${range} — قیمت در انتظار تأیید شماست.`;
+        }
+        let text = `پیوند تأیید نشده: ${reasons[quote.verification_reason] || 'نیاز به بررسی دارد'}`;
+        if (Number(quote.observed_pack)>1) text += ` · بستهٔ صفحه ${new Intl.NumberFormat('fa-IR').format(Number(quote.observed_pack))} عددی`;
+        if (Number(quote.observed_price)>0) text += ` · قیمت مشاهده‌شده ${amount(quote.observed_price)}`;
+        return text + ' — قیمت در انتظار تأیید شماست.';
+    }
+
     function marketQuoteSanityLine(quote) {
         const flag = quote?.sanity_flag;
         const spread = Number(quote?.implied_spread);
@@ -4306,9 +4335,10 @@
         function quoteRow(quote, result, selector) {
             const row = node('section',null,'molavi-market-quote');
             const link = node('a',quote.merchant,'molavi-market-source');
-            const url = new URL(quote.url);
-            if (url.protocol !== 'https:') return row;
-            link.href = url.href;link.target = '_blank';link.rel = 'noopener noreferrer';
+            let url = null;
+            try { url = new URL(quote.url); } catch (error) { url = null; }
+            if (url) { link.href = url.href;link.target = '_blank';link.rel = 'noopener noreferrer'; }
+            else link.textContent = quote.url || quote.merchant;
             link.title = quote.title;
             const selected = quote.url === result.selected_url;
             const regular = Number(quote.regular_unit_price);
@@ -4325,10 +4355,13 @@
             const choice=node('label',null,'molavi-market-choice');
             choice.append(selector,node('strong',quote.title));listing.append(choice,link);
             heading.append(listing);row.append(heading);
-            const observed = node('div',null,'molavi-market-observed');
-            observed.append(node('span',regular>0?'قیمت عادی هر واحد':'قیمت فروش مشاهده‌شده برای هر واحد'),
-                node('strong',amount(regular>0?regular:quote.unit_price)));
-            row.append(observed);
+            const observedPrice = regular>0?regular:Number(quote.unit_price)>0?quote.unit_price:Number(quote.observed_unit_price)>0?quote.observed_unit_price:0;
+            if (observedPrice>0) {
+                const observed = node('div',null,'molavi-market-observed');
+                observed.append(node('span',regular>0?'قیمت عادی هر واحد':(quote.verification_status&&quote.verification_status!=='verified')?'قیمت مشاهده‌شده برای هر واحد':'قیمت فروش مشاهده‌شده برای هر واحد'),
+                    node('strong',amount(observedPrice)));
+                row.append(observed);
+            }
             const notes = [];
             if (regular>0 && Number(quote.unit_price)!==regular) notes.push(`فروش هر واحد ${amount(quote.unit_price)}`);
             if (pack>1&&Number(quote.regular_price)>0) {
@@ -4340,6 +4373,8 @@
             if (notes.length) row.append(node('small',notes.join(' · ')));
             const sanityLine = marketQuoteSanityLine(quote);
             if (sanityLine) row.append(node('small', sanityLine, 'molavi-market-sanity-flag'));
+            const verificationLine = marketQuoteVerificationLine(quote);
+            if (verificationLine) row.append(node('small', verificationLine, 'molavi-market-verification-flag'));
             const source = node('div',null,'molavi-market-source-line');
             row.append(source);
             if (selected) source.append(node('span','مرجع انتخاب‌شده'));
@@ -4364,7 +4399,7 @@
             const group=node('fieldset');
             group.append(node('legend','منبع قیمت عادی'));
             const submit=node('button','انتخاب پیوند','button button-primary');submit.type='submit';
-            const selected=quotes.some(row=>row.url===result.selected_url)?result.selected_url:recommended.url;
+            const selected=quotes.some(row=>row.url===result.selected_url)?result.selected_url:recommended?.url;
             for (const quote of quotes) {
                 const input=document.createElement('input');
                 input.type='radio';input.name='market_quote';input.value=quote.url;input.checked=quote.url===selected;
@@ -4384,6 +4419,40 @@
                 if (url&&url!==result.selected_url) load({action:'select_market_price_source',offer_id:offerId,url});
             });
             return form;
+        }
+        function manualForm(result) {
+            // Manual regular price (2026-12-02): the path forward for a
+            // product stuck for "no regular price" — the owner types the
+            // price himself. The provenance line keeps a typed price
+            // visibly distinct from a market/catalog price.
+            const details = node('details');
+            details.append(node('summary','ثبت قیمت عادی دستی'));
+            const manual=result.manual_price||null;
+            if (manual&&manual.price>0) {
+                const line=['قیمت عادی دستی: '+amount(manual.price)];
+                if (manual.deadline) line.push('معتبر تا '+formatSourceTimestamp(Math.floor(manual.deadline)));
+                line.push('ثبت‌شده توسط مالک');
+                details.append(node('p',line.join(' · ')));
+            }
+            const form = node('form',null,'molavi-market-manual-form');
+            const input = document.createElement('input');
+            input.type='number';input.required=true;input.dir='ltr';input.min='100';input.max='100000000';input.step='1';
+            input.placeholder='قیمت عادی (تومان)';
+            input.value=manual&&manual.price>0?String(manual.price):'';
+            input.setAttribute('aria-label','قیمت عادی دستی به تومان');
+            const save = node('button','ثبت قیمت عادی','button button-primary');save.type='submit';
+            form.append(input,save);
+            form.addEventListener('submit',event=>{
+                event.preventDefault();
+                const price=Math.trunc(Number(input.value));
+                if (!(price>=100&&price<=100000000)) {
+                    body.prepend(notice(errorText('invalid_manual_regular_price'),'error'));
+                    return;
+                }
+                load({action:'set_manual_regular_price',offer_id:offerId,price});
+            });
+            details.append(form);
+            return details;
         }
         function linkForm() {
             const details = node('details');
@@ -4448,7 +4517,7 @@
                 });
                 body.append(search);
             }
-            if (!['not_needed','ambiguous_identity'].includes(result.state)) body.append(linkForm());
+            if (!['not_needed','ambiguous_identity'].includes(result.state)) body.append(manualForm(result),linkForm());
             if (remaining>0&&['queued','searching'].includes(result.state)) {
                 remaining--;
                 timer=setTimeout(()=>{if(section.open&&section.isConnected)load();},12000);
@@ -4460,7 +4529,8 @@
             const buttons=payload?[...body.querySelectorAll('button:not(:disabled)')]:[];
             buttons.forEach(button=>button.disabled=true);
             const progress=node('p',payload?.action==='add_market_price_url'?'در حال بررسی صفحهٔ فروشگاه…'
-                :payload?.action==='use_market_product_image'?'در حال ذخیرهٔ تصویر…':'در حال دریافت قیمت‌های بررسی‌شده…');
+                :payload?.action==='use_market_product_image'?'در حال ذخیرهٔ تصویر…'
+                :payload?.action==='set_manual_regular_price'?'در حال ثبت قیمت عادی…':'در حال دریافت قیمت‌های بررسی‌شده…');
             progress.setAttribute('role','status');
             if (payload||!body.childNodes.length) body.prepend(progress);
             try {render(await request(payload?'POST':'GET',payload,(payload?endpoint:readUrl).href,'reference_items',{ttl:remaining===6?10000:0}));}

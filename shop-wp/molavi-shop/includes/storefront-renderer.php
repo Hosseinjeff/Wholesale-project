@@ -216,66 +216,6 @@ function molavi_storefront_card_product_name(\WC_Product $product, string $suppl
     return $name !== '' ? $name : ($originalName !== '' ? $originalName : 'کالا');
 }
 
-/** Return the five best currently eligible product discounts for the selected buyer type. */
-function molavi_storefront_featured_products(array $products, string $buyerType): array
-{
-    $featured = [];
-    foreach ($products as $product) {
-        if (!$product instanceof \WC_Product) {
-            continue;
-        }
-        $curve = molavi_curve($product);
-        $profile = molavi_product_profile($product);
-        $discount = (float) molavi_profile_curve($curve, $profile, $buyerType)['max'];
-        if ($discount <= 0) {
-            continue;
-        }
-        $featured[] = ['product' => $product, 'discount' => $discount];
-    }
-    usort($featured, static function (array $left, array $right): int {
-        $rate = $right['discount'] <=> $left['discount'];
-        if ($rate !== 0) {
-            return $rate;
-        }
-        return strcasecmp($left['product']->get_name(), $right['product']->get_name());
-    });
-    return array_slice($featured, 0, 5);
-}
-
-function molavi_render_featured_storefront_product(\WC_Product $product, float $maxDiscount, array $quote): void
-{
-    $id = $product->get_id();
-    $supplier = trim((string) $product->get_meta('_molavi_supplier'));
-    $name = molavi_storefront_card_product_name($product, $supplier);
-    $curve = molavi_curve($product);
-    $shelf = (int) $curve['shelf'];
-    $unit = (int) ($quote['units'][(string) $id] ?? molavi_price_for_product($product)['price']);
-    $qty = molavi_cart_qty($id);
-    $image = $product->get_image('woocommerce_thumbnail', [
-        'alt' => $name,
-        'loading' => 'eager',
-    ]);
-    $url = $product->get_permalink();
-    ?>
-    <article class="molavi-featured-product" data-molavi-featured-product="<?php echo esc_attr((string) $id); ?>">
-        <a class="molavi-featured-image" href="<?php echo esc_url($url); ?>" tabindex="-1" aria-hidden="true"><?php echo wp_kses_post($image); ?></a>
-        <div class="molavi-featured-copy">
-            <span class="molavi-featured-discount">تا <?php echo esc_html(molavi_percent($maxDiscount)); ?> تخفیف</span>
-            <h3><a href="<?php echo esc_url($url); ?>"><?php echo esc_html($name); ?></a></h3>
-            <p>بیشترین تخفیف قابل دریافت در فهرست است؛ نرخ نهایی با نوع خرید و مبلغ سبد محاسبه می‌شود.</p>
-            <div class="molavi-featured-prices">
-                <?php if ($shelf > $unit): ?><s><?php echo esc_html(molavi_toman($shelf)); ?></s><?php endif; ?>
-                <strong><?php echo esc_html(molavi_toman($unit)); ?></strong>
-                <span>قیمت فعلی</span>
-            </div>
-        </div>
-        <button type="button" class="molavi-featured-action" data-molavi-recommendation-product="<?php echo esc_attr((string) $id); ?>">
-            <?php echo esc_html($qty > 0 ? 'افزایش یک گام' : 'افزودن به سبد'); ?>
-        </button>
-    </article>
-    <?php
-}
-
 function molavi_render_storefront_card(\WC_Product $product, array $quote): void
 {
     $id = $product->get_id();

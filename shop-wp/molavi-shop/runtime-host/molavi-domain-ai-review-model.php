@@ -50,6 +50,34 @@ function molavi_domain_ai_case(array $offer,?array $latest=null,?float $clock=nu
     $case['actual_price']=molavi_domain_py_value($offer['Actual Price']??null,molavi_domain_py_value($offer['Consumer Price']??null));
     $case['stock_status']=molavi_domain_stock_status($offer['Stock Status']??null);$case['previous_decision_id']=$latest['decision_id']??null;return $case;
 }
+// Case-link by exact product name (round 4): a re-extract offer whose
+// Product ID field is empty leaves the case without product_id, so the
+// workbench cannot merge it onto its product card — the owner sees the
+// hold but no case to act on. Resolve it here by exact name, but ONLY
+// when the normalised name matches exactly one product in the Products
+// sheet. Ambiguous or unmatched names keep the old shape (no link).
+// Also carries the matched product's confirmed Sale Price, mirroring
+// what molavi_domain_ai_case does when the offer carries a Product ID.
+// Name normaliser: the canonical reference normaliser when loaded,
+// otherwise the same steps inline (digits + ي/ك + punctuation +
+// whitespace + case). Both sides of the match use it, so the two stay
+// in agreement even if the canonical one is unavailable.
+function molavi_domain_ai_link_name(string $value): string {
+    if(function_exists('molavi_domain_normalize_name'))return molavi_domain_normalize_name($value);
+    $value=strtr(molavi_domain_digits($value),['ي'=>'ی','ك'=>'ک']);
+    $value=(string)preg_replace('/[^\pL\pN_\s]/u',' ',$value);
+    $value=trim((string)preg_replace('/\s+/u',' ',$value));
+    return function_exists('mb_strtolower')?mb_strtolower($value,'UTF-8'):strtolower($value);
+}
+function molavi_domain_ai_resolve_case_product(array $case,array $productByName,array $confirmedPrices): array {
+    if(!empty($case['product_id']))return $case;
+    $name=molavi_domain_ai_link_name((string)($case['product_name']??''));
+    if($name===''||!isset($productByName[$name]))return $case;
+    $pid=$productByName[$name];$case['product_id']=$pid;
+    $confirmed=molavi_domain_positive_price($confirmedPrices[$pid]??null);
+    if($confirmed>0)$case['confirmed_sale_price']=$confirmed;
+    return $case;
+}
 function molavi_domain_telegram_source_url($value): string {
     $url=trim((string)molavi_domain_py_value($value));$parsed=parse_url($url);if(!is_array($parsed))return '';
     $host=strtolower($parsed['host']??'');$path=rtrim(preg_replace('~^/s(?=/)~','',$parsed['path']??''),'/');
@@ -106,11 +134,16 @@ function molavi_domain_ai_review_cases(array $tables,?array $snapshot=null,bool 
     // workbench path does; the case-diff and single-case paths pass
     // Offers only, so the map stays empty there and the old case shape
     // stands). Built once, not per case.
-    $confirmedPrices=[];
+    $confirmedPrices=[];$productByName=[];$namePids=[];
     foreach(molavi_domain_records($tables['Products']??[]) as $productRow){
         $pid=trim((string)molavi_domain_py_value($productRow['Product ID']??null));
         if($pid!==''&&!isset($confirmedPrices[$pid]))$confirmedPrices[$pid]=$productRow['Sale Price']??null;
+        // Exact-name index for case-linking (round 4): normalised product
+        // name => product_id, kept only when it names exactly one product.
+        $pname=molavi_domain_ai_link_name((string)molavi_domain_py_value($productRow['Product Name']??null));
+        if($pname!==''&&$pid!=='')$namePids[$pname][$pid]=true;
     }
+    foreach($namePids as $pname=>$pids)if(count($pids)===1)$productByName[$pname]=array_key_first($pids);
     foreach($snapshot['rows']??[] as $row)if(is_array($row)&&count($row)>16)$referenceNames[(string)molavi_domain_py_value($row[16],molavi_domain_py_value($row[2]))]=(string)molavi_domain_py_value($row[0]);
     $data=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>['decisions'=>molavi_domain_rows($db,'SELECT d.* FROM ai_confirmation_decisions d WHERE rowid=(SELECT p.rowid FROM ai_confirmation_decisions p WHERE p.case_id=d.case_id ORDER BY p.created_at DESC,p.rowid DESC LIMIT 1)'),
         'source_results'=>molavi_domain_rows($db,'SELECT * FROM ai_source_reextractions')]);$latest=[];$sourceResults=[];$referenceDecisions=[];
@@ -125,6 +158,7 @@ function molavi_domain_ai_review_cases(array $tables,?array $snapshot=null,bool 
         $key=molavi_domain_ai_source_key($offer);$superseded=isset($markers[$marker])&&!str_starts_with($batch,'reextract:');$source=$sourceResults[$key]??[];$sourceBatch=($source['outcome']??null)==='products'?($source['batch_id']??null):null;
         if($sourceBatch)$superseded=$superseded||$batch!==$sourceBatch;elseif(str_starts_with($batch,'reextract:'))$superseded=$superseded||$batch!==($latestBatch[$key]??null);elseif(isset($latestBatch[$key]))$superseded=true;
         $case=$superseded?null:molavi_domain_ai_case($offer,$decision,$clock,$confirmedPrices);
+        if($case)$case=molavi_domain_ai_resolve_case_product($case,$productByName,$confirmedPrices);
         if($case){$case['reference_match_name']=$referenceNames[(string)molavi_domain_py_value($case['reference_match_id'])]??'';$case['reference_candidates']=[];
             if($snapshotId!==''){$case['reference_snapshot_id']=$snapshotId;$attrs=molavi_domain_offer_attributes($offer);$refDecision=$referenceDecisions[molavi_domain_reference_case_id($id,$snapshotId)]??null;
                 if($refDecision&&$refDecision['snapshot_id']===$snapshotId&&$refDecision['signature']===molavi_domain_reference_signature($attrs)){$refId=(string)molavi_domain_py_value($refDecision['reference_id']);
@@ -141,6 +175,7 @@ function molavi_domain_ai_review_cases(array $tables,?array $snapshot=null,bool 
         $marker=molavi_domain_json([(string)molavi_domain_py_value($source['Message ID']??null),(string)molavi_domain_py_value($source['Channel Username']??null)]);
         if(isset($markers[$marker])&&!str_starts_with((string)molavi_domain_py_value($source['Batch ID']??null),'reextract:'))continue;
         $case=molavi_domain_ai_case($source,molavi_domain_ai_reviewable($source)?($latest['ai:'.hash('sha256',(string)molavi_domain_py_value($source['Offer ID']??null))]??null):null,$clock,$confirmedPrices);
+        if($case)$case=molavi_domain_ai_resolve_case_product($case,$productByName,$confirmedPrices);
         if($case)$recent[]=$case+['decision'=>$decision];}
     $ids=array_values(array_unique(array_merge(array_column(array_slice($cases,0,$limit),'case_id'),array_column(array_slice($recent,0,$limit),'case_id'))));$histories=[];
     if($ids){$rows=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>molavi_domain_rows($db,'SELECT * FROM ai_confirmation_decisions WHERE case_id IN ('.implode(',',array_fill(0,count($ids),'?')).') ORDER BY created_at DESC LIMIT 2000',$ids));
