@@ -334,7 +334,7 @@ function molavi_domain_ingest_prompt_answer(string $text): bool {
     $cleaned = function_exists('mb_strtolower') ? mb_strtolower($cleaned, 'UTF-8') : strtolower($cleaned);
     if (in_array($cleaned, $accept, true) || in_array($cleaned, $skip, true)) return true;
     $without = trim((string) preg_replace('/(تومان|تومن|ریال|\bت\b|toman|irr|irt)/iu', ' ', $cleaned));
-    if (!preg_match('~^[\d\s,./٫\x{066B}]+$~u', $without)) return false;
+    if (!preg_match('~^[\d\s,./\x{066B}\x{066C}]+$~u', $without)) return false;
     $price = (int) preg_replace('/\D/', '', str_replace(['/', ',', '٫', "\u{066B}", '.'], '', molavi_domain_digits($without)));
     return $price > 0;
 }

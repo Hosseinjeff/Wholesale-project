@@ -49,6 +49,10 @@ Return every block with its own prices,
 measurement and count, even when the title appears once. Keep the title and use variant,
 volume, weight and package_count to distinguish the offers.
 
+Brand is the manufacturer name on the product, for example روژین، تحفه or تیمز.
+It is usually a word in the product title. Copy it to brand when the message
+states it. Leave brand null when the message names no brand. Never guess a brand.
+
 Price rules:
 - `قیمت فروش ما` states a supplier amount. Copy it to sale_price if it gives no basis.
   `قیمت واحد`, `دونه ای`, `هر عدد` and `کیلویی` explicitly identify a unit price.
@@ -222,17 +226,6 @@ function molavi_domain_extract_strip_measurement_tokens(string $text): string {
             $spans[] = [$match['start'], $match['length']];
     usort($spans, static fn($a, $b) => $b[0] <=> $a[0]);
     foreach ($spans as [$start, $length]) $text = substr_replace($text, ' ', $start, $length);
-    return $text;
-}
-
-/** measurements.py normalize_measurement_tokens — canonicalise recognised spans in place. */
-function molavi_domain_extract_normalize_measurement_tokens(string $text): string {
-    $spans = [];
-    foreach (['volume', 'weight'] as $kind)
-        foreach (molavi_domain_measurement_matches($text, $kind) as $match)
-            $spans[] = [$match['start'], $match['length'], $match['display']];
-    usort($spans, static fn($a, $b) => $b[0] <=> $a[0]);
-    foreach ($spans as [$start, $length, $display]) $text = substr_replace($text, $display, $start, $length);
     return $text;
 }
 
@@ -467,7 +460,7 @@ function molavi_domain_extract_without_inline_stock(string $title): string {
 function molavi_domain_extract_title_identity($value): string {
     $text = molavi_domain_extract_strip_measurement_tokens((string) ($value ?? ''));
     $text = str_replace(['ي', 'ك'], ['ی', 'ک'], molavi_domain_extract_english_numbers($text));
-    $text = (string) preg_replace('/[（(]\s*\d{1,4}\s*ف\s*[）)]/u', ' ', $text);
+    $text = (string) preg_replace('/[（(]\s*(?:\d{1,4})?\s*ف\s*[）)]/u', ' ', $text);
     $text = (string) preg_replace('/(*UCP)(?<!\w)(?:تعداد\s*[:：]?\s*)?\d{1,4}\s*(?:عددی|عدد|ع|تایی)(?=$|[^\w])/u', ' ', $text);
     $text = (string) preg_replace('/[*★☆]+/u', ' ', $text);
     $text = (string) preg_replace('/(*UCP)[^\w\s]/u', ' ', $text);
@@ -1128,10 +1121,22 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
     $unlabelledConsumerAmounts = [];
     foreach ([[$consumer, $consumerIsLabeled], [$consumerPackage, $consumerPackageIsLabeled]] as [$amount, $labeled])
         if ($amount > 0 && !$labeled) $unlabelledConsumerAmounts[$amount] = true;
+    $rescuedUnlabelledAmount = 0;
     if (!($saleRaw || $unit || $package) && count($unlabelledConsumerAmounts) === 1
         && !molavi_domain_extract_labeled_amounts($consumerContext, 'consumer')
-        && !molavi_domain_extract_labeled_amounts($consumerContext, 'consumer_package'))
+        && !molavi_domain_extract_labeled_amounts($consumerContext, 'consumer_package')) {
         $saleRaw = (int) array_keys($unlabelledConsumerAmounts)[0];
+        // The rescued amount surfaces as the sale-basis review below, so it
+        // is not also flagged as an unverified consumer amount.
+        $rescuedUnlabelledAmount = $saleRaw;
+    }
+    // Iteration 2 (a): an unlabeled consumer amount is evidence, not nothing.
+    // Zeroing it here must not drop it silently — that manufactured part of
+    // the 41 missing-regular-price cases. Keep it as an UNVERIFIED amount
+    // for the owner / re-extraction and force review below. It is never
+    // adopted as a price: consumer / actual_price stay null.
+    $unverifiedConsumer = (!$consumerIsLabeled && $consumer > 0 && $consumer !== $rescuedUnlabelledAmount) ? $consumer : 0;
+    $unverifiedConsumerPackage = (!$consumerPackageIsLabeled && $consumerPackage > 0 && $consumerPackage !== $rescuedUnlabelledAmount) ? $consumerPackage : 0;
     if (!$consumerIsLabeled) $consumer = 0;
     if (!$consumerPackageIsLabeled) $consumerPackage = 0;
     $aboveRetail = !$sourceUnitPrice && $count > 1 && $consumer && $sourceSalePrice > $consumer && $sourceSalePrice !== $sourcePackagePrice;
@@ -1167,6 +1172,11 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
         $reasons[] = 'product title contains conflicting package-count markers';
     }
     if ($measurementReviewReasons) $review = true;
+    if ($unverifiedConsumer > 0 || $unverifiedConsumerPackage > 0) {
+        $review = true;
+        if ($unverifiedConsumer > 0) $reasons[] = 'unlabeled consumer amount ' . $unverifiedConsumer . '; regular price unverified';
+        if ($unverifiedConsumerPackage > 0) $reasons[] = 'unlabeled consumer package amount ' . $unverifiedConsumerPackage . '; regular price unverified';
+    }
     if ($conflictingRoleAmount) {
         $sale = 0;
         $package = 0;
@@ -1252,6 +1262,8 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
         'package_price' => $sourcePackagePrice ?: null,
         'double_pack_price' => $sourcePackagePrice ?: null,
         'double_pack_consumer_price' => $consumerPackage ?: null,
+        'unverified_consumer_price' => $unverifiedConsumer ?: null,
+        'unverified_consumer_package_price' => $unverifiedConsumerPackage ?: null,
         'price_type' => $priceType,
         'currency' => $currency,
         'packaging' => $packaging,
@@ -1418,6 +1430,22 @@ function molavi_domain_extract_product_id_for_offer(array $product, string $chan
                 && trim((string) ($record['Channel Username'] ?? '')) === trim($channel)) $matches[] = $record;
         if (count($matches) === 1) return $sourceId;
     }
+    // Dedupe on import (round 4 follow-up): a re-extract spells the name
+    // differently (Persian digits, trailing ':') and carries different
+    // pack fields, so the identity and exact-name matches above miss and
+    // the derived id below would mint a NEW product id — the orphan
+    // pointer that later creates a duplicate product row. Resolve by
+    // normalised name first: unique -> the existing row's id; ambiguous
+    // -> '' (leave the offer unlinked, log, never guess); no match ->
+    // derive as today (the new product row will carry this id).
+    if (function_exists('molavi_domain_resolve_product_by_name')) {
+        $resolved = molavi_domain_resolve_product_by_name($productRecords, $name, $channel);
+        if ($resolved['status'] === 'unique') return (string) $resolved['product_id'];
+        if ($resolved['status'] === 'ambiguous') {
+            error_log('[molavi-native] dedupe_ambiguous_product name=' . $name . ' channel=' . $channel . ' product_ids=' . implode(',', $resolved['product_ids']));
+            return '';
+        }
+    }
     $parts = molavi_domain_product_identity(array_merge($identity, molavi_domain_offer_identity_fields($identity)));
     return 'p_' . substr(molavi_domain_hash($parts), 0, 24);
 }
@@ -1464,14 +1492,18 @@ function molavi_domain_extract_message_timestamp($value): string {
     return $epoch !== null ? (string) (int) $epoch : $raw;
 }
 
-/** _offer_fields: build one append-only Offers row from a verified product + its message. */
-function molavi_domain_extract_offer_fields(array $product, array $message, string $offerId, string $importedAt, string $reviewReason, string $productId = ''): array {
+/** _offer_fields: build one append-only Offers row from a verified product + its message.
+ * $productId: null (omitted) derives the id from the product identity as
+ * before; '' keeps the Product ID empty — the caller resolved the link to
+ * "no link" (ambiguous name: dedupe on import leaves it empty rather
+ * than guessing); a non-empty id is used as-is. */
+function molavi_domain_extract_offer_fields(array $product, array $message, string $offerId, string $importedAt, string $reviewReason, ?string $productId = null): array {
     $channel = (string) ($message['channel_username'] ?? $message['channel'] ?? '');
     // Python `x if x is not None else ''` keeps 0; PHP `??`/`?:` would not — use explicit null checks.
     $present = static fn(array $row, string $key) => array_key_exists($key, $row) && $row[$key] !== null ? $row[$key] : '';
     return [
         'Offer ID' => $offerId,
-        'Product ID' => $productId !== '' ? $productId : molavi_domain_extract_product_id_for_offer($product, $channel, []),
+        'Product ID' => $productId === null ? molavi_domain_extract_product_id_for_offer($product, $channel, []) : $productId,
         'Product Name' => $product['name'] ?? '',
         'Channel Username' => !empty($message['channel_username']) ? $channel : '',
         'Channel' => $message['channel'] ?? '',
