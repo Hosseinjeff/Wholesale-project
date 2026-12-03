@@ -412,6 +412,13 @@ const fixtures={
   offer.link_check.offer_id='a-different-offer';
   await mount('&product_id=1');
   assert.equal(await card.getByRole('button',{name:'بررسی قیمت تازه',exact:true}).count(),0);
+
+  offer.link_check.offer_id=product.latest_offer_id;
+  product.source_integrity_issues=['offer_not_found'];
+  await mount('&product_id=1');
+  await card.getByRole('tab',{name:'پیام تأمین‌کننده؛ نیازمند اقدام'}).waitFor();
+  assert.equal(await card.getByRole('tab',{name:/^قیمت تأمین‌کننده/}).count(),0,
+   'a live price does not replace the missing accepted offer');
   assert.deepEqual(errors,[]);
   assert.deepEqual(writes,[]);
   console.log('PASS recovered supplier price on regular-price and deferred cards');
