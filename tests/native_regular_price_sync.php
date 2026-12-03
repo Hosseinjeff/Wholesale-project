@@ -21,6 +21,17 @@
 //   (h) both agree -> in_sync, nothing written.
 //   (i) known human price, catalogue unchanged -> human retained.
 //   (j) known human price, catalogue price CHANGED -> catalogue wins.
+//   (r) sheet-only human price, ledger source 'owner' -> 'owner' kept
+//       while the manual price is current (not re-derived to 'sheet').
+//   (s) sheet-only offer price, ledger source 'owner' -> 'owner' kept
+//       (the owner typed exactly the offer price).
+//   (t) known human price retained, ledger source 'owner' -> 'owner' kept.
+//   (u) ledger source 'owner' but the sheet price changed -> the manual
+//       price is superseded; the new human price wins as 'sheet'.
+//   (v) known human price with ledger source 'owner', catalogue price
+//       changed -> catalogue wins, source 'catalogue'.
+//   (w) sheet-only offer price with NO import timestamp -> fail closed
+//       (slice 3b): deadline 0, reason sheet_only_offer_undated.
 //   Tick (in-memory sheet + SQLite ledger):
 //   (k) dry-run writes NOTHING but reports every decision.
 //   (l) per-tick cap (7 need a write, cap 2 -> 2 written, 4 over cap).
@@ -200,6 +211,62 @@ $d = decide(['sheet_price' => 110000, 'catalogue_price' => 105000, 'catalogue_up
 cmp_check($d['action'], 'catalogue_wins', '(j) fresh catalogue price beats a known human price');
 cmp_check($d['price'], 105000, '(j) new catalogue price 105000');
 cmp_check($d['reason'], 'catalogue_price_changed', '(j) reason catalogue_price_changed');
+// (r) sheet-only human price, ledger source 'owner' -> the owner
+// provenance is kept while the manual price is still current.
+$d = decide(['sheet_price' => 110000, 'catalogue_price' => 0, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
+    'ledger' => ['sheet_price' => 110000, 'sheet_price_source' => 'human', 'sheet_written_at' => $oldAt,
+        'catalogue_price' => 0, 'regular_price' => 110000, 'regular_price_source' => 'owner',
+        'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
+cmp_check($d['action'], 'sheet_only', '(r) sheet-only owner price stays sheet_only');
+cmp_check($d['source'], 'owner', '(r) ledger source owner is kept, not re-derived to sheet');
+cmp_check($d['reason'], 'sheet_only_human', '(r) reason sheet_only_human');
+// (s) sheet-only offer price, ledger source 'owner' -> 'owner' is kept
+// (the owner typed exactly the offer price).
+$d = decide(['sheet_price' => 100000, 'catalogue_price' => 0, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
+    'ledger' => ['sheet_price' => 100000, 'sheet_price_source' => 'human', 'sheet_written_at' => $oldAt,
+        'catalogue_price' => 0, 'regular_price' => 100000, 'regular_price_source' => 'owner',
+        'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
+cmp_check($d['action'], 'sheet_only', '(s) sheet-only owner price at the offer value stays sheet_only');
+cmp_check($d['source'], 'owner', '(s) ledger source owner is kept for the offer-equal manual price');
+cmp_check($d['reason'], 'sheet_only_offer', '(s) reason sheet_only_offer');
+// (t) known human price retained, ledger source 'owner' -> 'owner' kept.
+$d = decide(['sheet_price' => 110000, 'catalogue_price' => 100000, 'catalogue_updated_at' => $oldAt,
+    'snapshot_checked_at' => $freshAt, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
+    'ledger' => ['sheet_price' => 110000, 'sheet_price_source' => 'human', 'sheet_written_at' => $oldAt,
+        'catalogue_price' => 100000, 'regular_price' => 110000, 'regular_price_source' => 'owner',
+        'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
+cmp_check($d['action'], 'human_retained', '(t) known owner price retained while catalogue unchanged');
+cmp_check($d['source'], 'owner', '(t) ledger source owner is kept on human_retained');
+cmp_check($d['price'], 110000, '(t) human price 110000');
+// (u) ledger source 'owner' but the sheet price changed -> the manual
+// price is superseded; the new human price wins as 'sheet', not 'owner'.
+$d = decide(['sheet_price' => 125000, 'catalogue_price' => 100000, 'catalogue_updated_at' => $oldAt,
+    'snapshot_checked_at' => $freshAt, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
+    'ledger' => ['sheet_price' => 110000, 'sheet_price_source' => 'human', 'sheet_written_at' => $freshAt,
+        'catalogue_price' => 100000, 'regular_price' => 110000, 'regular_price_source' => 'owner',
+        'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
+cmp_check($d['action'], 'human_wins', '(u) changed sheet price wins as a new human price');
+cmp_check($d['source'], 'sheet', '(u) superseded owner provenance is NOT carried to the new price');
+cmp_check($d['price'], 125000, '(u) new human price 125000');
+// (v) known human price with ledger source 'owner', catalogue price
+// CHANGED -> catalogue wins, source 'catalogue' (owner does not beat a
+// fresh catalogue price).
+$d = decide(['sheet_price' => 110000, 'catalogue_price' => 105000, 'catalogue_updated_at' => $freshAt,
+    'snapshot_checked_at' => $freshAt, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
+    'ledger' => ['sheet_price' => 110000, 'sheet_price_source' => 'human', 'sheet_written_at' => $oldAt,
+        'catalogue_price' => 100000, 'regular_price' => 110000, 'regular_price_source' => 'owner',
+        'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
+cmp_check($d['action'], 'catalogue_wins', '(v) fresh catalogue price beats a known owner price');
+cmp_check($d['source'], 'catalogue', '(v) catalogue source replaces owner when the catalogue changes');
+cmp_check($d['price'], 105000, '(v) new catalogue price 105000');
+// (w) sheet-only offer price with NO import timestamp -> fail closed
+// (slice 3b, live guard): no fresh deadline, undated reason. The
+// price is recorded but not current until a dated source confirms it.
+$d = decide(['sheet_price' => 100000, 'catalogue_price' => 0, 'offer_price' => 100000, 'offer_imported_at' => 0.0]);
+cmp_check($d['action'], 'sheet_only', '(w) undated offer price stays sheet_only');
+cmp_check($d['reason'], 'sheet_only_offer_undated', '(w) reason sheet_only_offer_undated');
+cmp_check($d['deadline'], 0, '(w) undated offer price gets NO fresh deadline');
+cmp_check($d['source'], 'sheet', '(w) undated offer price source is sheet');
 
 // --- FIXED mode: tick fixtures (in-memory sheet + SQLite ledger) ---
 function product_record(string $id, string $sale, string $consumer, string $refId, string $offerId, string $approval = 'owner_approved'): array {

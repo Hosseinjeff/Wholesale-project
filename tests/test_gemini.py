@@ -154,7 +154,8 @@ class GeminiExtractionTests(unittest.TestCase):
             'name': 'محصول', 'package_price': 50000, 'price_type': 'package',
             'package_count': 6, 'confidence': 0.95,
         }]), 'price 50000', '@supplier')[0]
-        self.assertEqual(product['sale_price'], 0)
+        self.assertIsNone(product['sale_price'])
+        self.assertTrue(product['price_missing'])
         self.assertEqual(product['price_type'], 'needs_review')
         self.assertEqual(product['detected_price'], 50000)
         self.assertEqual(product['source_price_amount'], 50000)
@@ -169,7 +170,8 @@ class GeminiExtractionTests(unittest.TestCase):
             'name': title, 'unit_price': 50000, 'package_count': 6,
             'currency': 'IRT', 'confidence': 0.99,
         }], ensure_ascii=False), title, '@supplier')[0]
-        self.assertEqual(product['sale_price'], 0)
+        self.assertIsNone(product['sale_price'])
+        self.assertTrue(product['price_missing'])
         self.assertEqual(product['detected_price'], 50000)
         self.assertEqual(product['price_type'], 'needs_review')
         self.assertTrue(product['needs_review'])
@@ -515,7 +517,8 @@ class GeminiExtractionTests(unittest.TestCase):
                 self.assertEqual(result['consumer_price'], consumer)
                 self.assertEqual(result['package_count'], count)
                 self.assertEqual(result['variation_type'], '')
-                self.assertEqual(result['sale_price'], 0)
+                self.assertIsNone(result['sale_price'])
+                self.assertTrue(result['price_missing'])
                 self.assertTrue(result['needs_review'])
 
     def test_spelled_out_measurement_in_source_title_corrects_model(self):
@@ -536,7 +539,8 @@ class GeminiExtractionTests(unittest.TestCase):
         }], ensure_ascii=False), title + '\n۵۰٬۰۰۰ تومان', '@supplier')[0]
         self.assertEqual(product['detected_price'], 50000)
         self.assertIsNone(product['consumer_price'])
-        self.assertEqual(product['sale_price'], 0)
+        self.assertIsNone(product['sale_price'])
+        self.assertTrue(product['price_missing'])
         self.assertEqual(product['price_type'], 'needs_review')
         self.assertTrue(product['needs_review'])
 
@@ -603,8 +607,9 @@ class GeminiExtractionTests(unittest.TestCase):
         self.assertEqual(product['variation_type'], 'هلو')
         self.assertEqual(product['volume'], '220 میل')
         self.assertEqual(product['packaging'], 'تتراپک')
-        self.assertEqual(product['sale_price'], 0)
-        self.assertEqual(product['detected_price'], 0)
+        self.assertIsNone(product['sale_price'])
+        self.assertTrue(product['price_missing'])
+        self.assertIsNone(product['detected_price'])
         self.assertTrue(product['needs_review'])
         self.assertIn('supplier unit price is missing', product['review_reason'])
 
@@ -723,7 +728,8 @@ class GeminiExtractionTests(unittest.TestCase):
             'currency': 'IRT', 'confidence': 0.99,
         }], ensure_ascii=False), content, '@supplier')[0]
         self.assertEqual(product['price_type'], 'needs_review')
-        self.assertEqual(product['sale_price'], 0)
+        self.assertIsNone(product['sale_price'])
+        self.assertTrue(product['price_missing'])
         self.assertTrue(product['needs_review'])
 
     def test_explicit_source_measurement_corrects_model_value_without_review(self):
@@ -921,7 +927,8 @@ class GeminiExtractionTests(unittest.TestCase):
         product = parse_message_products(json.dumps([{'name': title, 'confidence': 0.99}]),
             title + '\nقیمت مصرف کننده هر عدد: ۱۵٬۰۰۰ تومان', '@supplier')[0]
         self.assertEqual(product['consumer_price'], 15000)
-        self.assertEqual(product['sale_price'], 0)
+        self.assertIsNone(product['sale_price'])
+        self.assertTrue(product['price_missing'])
         self.assertTrue(product['needs_review'])
 
     def test_source_recovers_omitted_middle_size_and_prices_without_second_request(self):
@@ -964,7 +971,8 @@ class GeminiExtractionTests(unittest.TestCase):
         item = {'name': title, 'unit_price': 15000, 'confidence': 0.99}
         product = parse_message_products(json.dumps([item]),
             title + '\nقیمت واحد: ۱۵٬۰۰۰ تا ۲۰٬۰۰۰ تومان', '@supplier')[0]
-        self.assertEqual(product['sale_price'], 0)
+        self.assertIsNone(product['sale_price'])
+        self.assertTrue(product['price_missing'])
         self.assertTrue(product['needs_review'])
 
     def test_bad_output_is_rejected_without_partial_products(self):
