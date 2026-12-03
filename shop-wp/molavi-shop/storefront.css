@@ -2508,6 +2508,41 @@ body.molavi-site-page .woocommerce .woocommerce-notices-wrapper { margin-bottom:
 }
 .molavi-card-step-warning[hidden] { display: none !important; }
 .molavi-card-step-warning > span { overflow: hidden; text-overflow: ellipsis; }
+.molavi-card-step-help { flex: 0 0 17px; position: relative; z-index: 2; }
+.molavi-card-step-help summary {
+    align-items: center;
+    border: 1px solid #cbd8cf;
+    border-radius: 50%;
+    color: #587167;
+    cursor: help;
+    display: inline-flex;
+    font-size: .62rem;
+    height: 17px;
+    justify-content: center;
+    list-style: none;
+    width: 17px;
+}
+.molavi-card-step-help summary::-webkit-details-marker { display: none; }
+.molavi-card-step-popover {
+    background: #fff;
+    border: 1px solid var(--molavi-line);
+    border-radius: 9px;
+    box-shadow: 0 8px 24px rgba(36,50,57,.16);
+    color: var(--molavi-ink);
+    display: none;
+    font-size: .72rem;
+    font-weight: 400;
+    line-height: 1.7;
+    padding: 9px 11px;
+    position: absolute;
+    left: auto;
+    right: 0;
+    top: calc(100% + 5px);
+    white-space: normal;
+    width: min(250px, calc(54vw - 8px));
+    z-index: 30;
+}
+.molavi-card-step-help[open] .molavi-card-step-popover { display: block; }
 
 /* List view uses one aligned bottom row for the order step and cart action. */
 .molavi-product-grid.is-list-view { grid-auto-rows: auto; grid-template-columns: minmax(0, 1fr); }
