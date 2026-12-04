@@ -10,10 +10,14 @@
  * retries first.
  *
  * Fix 1 — priority -1 starvation: (a) once 15/25 of the day is spent, the
- *   remaining 10 searches are reserved for first-time searches (priority
- *   -1, never checked); (b) a -1 row overdue >= 5 days orders as priority
+ *   remaining 10 searches are reserved for first-time searches (never
+ *   checked); (b) a -1 row overdue >= 5 days orders as priority
  *   0. An owner-forced row (priority >= 1) still beats the reserve, and
  *   an empty reserve falls through to normal ordering (no waste).
+ *   Daily price-check 2026-12-03: the reserve used to cover priority -1
+ *   rows only, but seeded rows carry priority 0 (schema DEFAULT 0), so
+ *   the 42 queued rows were never reserve-eligible — it now covers ANY
+ *   never-checked row (checked_at IS NULL).
  * Fix 2 — expired regular prices seed a search: molavi_domain_market_records
  *   with $now also returns products whose regular price is present but its
  *   evidence state is 'expired' (same seed path as missing-price). A
@@ -24,7 +28,11 @@
  *   current product (pack narrows a tie) and is re-keyed to it; ambiguous
  *   or unmatched orphans stay orphaned (fail-closed, G-R4-1 style).
  * Fix 4 — stale quotes refresh first: at equal (effective) priority the
- *   runner orders ready re-checks before queued before no_match retries.
+ *   runner orders ready re-checks before no_match retries.
+ *   Daily price-check 2026-12-03: never-searched rows (queued) now run
+ *   BEFORE ready re-checks — the old ready-first order spent the 25/day
+ *   Basalam budget on re-checks while 42 first-time searches waited
+ *   (audit §6). Order is now queued, then ready, then no_match.
  *
  * Negative control: on the pre-fix base e10a7cd the Rule 6 functions do
  * not exist, so the FIRST check below FAILS — and the runner checks fail

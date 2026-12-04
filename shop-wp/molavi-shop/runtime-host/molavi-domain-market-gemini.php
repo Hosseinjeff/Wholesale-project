@@ -223,7 +223,23 @@ function molavi_domain_market_gemini_validate(array $record, array $identity, ar
     // "unverified": molavi_domain_market_source_price() returns null and
     // choose_source() stores failure='regular_price_unverified' instead
     // of silently adopting a spread-0 price.
-    if (!$regular) $regular = null;
+    //
+    // Daily price-check (2026-12-03) — the ONE exception, owner-decided:
+    // a Digikala/Torob listing page counts as current evidence (split
+    // method: search finds the link, the host re-reads the listing
+    // seconds later). When the host stamps a quote verified='page' with
+    // regular_price_basis='page_listing' and the regular equals the
+    // confirmed listing price, that IS the regular price for that page —
+    // the page states exactly one price and it is the shelf price. The
+    // acceptance is narrow on purpose: only digikala/torob, only the
+    // host's page-read stamp, only regular == current. A model quote, a
+    // snippet quote, or any other basis still requires a stated regular.
+    $pageListing = ($record['regular_price_basis'] ?? null) === 'page_listing'
+        && in_array((string)($record['provider'] ?? ''), ['digikala', 'torob'], true)
+        && ($record['verified'] ?? '') === 'page'
+        && $regular !== 0 && $regular === $current;
+    if (!$regular && !$pageListing) $regular = null;
+    if ($pageListing) $regular = $current;
     $title = trim((string)($record['title'] ?? ''));
     $merchant = trim((string)($record['merchant'] ?? ''));
     if ($merchant === '') $merchant = strtolower((string)parse_url($url, PHP_URL_HOST));
@@ -246,6 +262,10 @@ function molavi_domain_market_gemini_validate(array $record, array $identity, ar
         'regular_unit_price' => $regular !== null ? (int)round($regular / $pack) : null,
         'unit_price' => (int)round($current / $pack),
         'source_currency' => $currency,
+        // The page-read basis travels with the quote so the stored
+        // candidate shows HOW its regular was earned ('page_listing' vs
+        // a stated SRP/rrp); null for every other quote.
+        'regular_price_basis' => ($record['regular_price_basis'] ?? null) ?: null,
         'verified' => 'model',
         'match_path' => $matchPath,
         'grounding' => $grounding,
@@ -368,6 +388,16 @@ function molavi_domain_market_gemini_store(SQLite3 $db, string $key, array $iden
  * (defaults to molavi_domain_market_gemini_call); $check injects the Tier 1
  * page check. Never changes molavi_domain_market_run or the 25/day
  * Basalam budget.
+ *
+ * DISABLED IN THE TICK (2026-12-03, daily price-check): the tick no longer
+ * calls this function — Google refused the grounded call 5 times in a row
+ * (429) and the day-marker below (update_option before the host loop)
+ * burned the whole day on the first failed call. The function stays
+ * callable for the harness (tests/native_market_gemini.php) and manual
+ * use, and the validator/store in this file stay as the shared path the
+ * supplement run stores through. Do NOT re-enable it in the tick without
+ * fixing the marker (write it only after a successful host call) and
+ * confirming Google answers again.
  */
 function molavi_domain_market_gemini_run(int $now, ?callable $call = null, ?callable $check = null): void {
     $day = molavi_domain_market_gemini_pacific_day($now);

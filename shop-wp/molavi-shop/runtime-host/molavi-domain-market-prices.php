@@ -303,6 +303,50 @@ function molavi_domain_market_seed(array $identities,int $now): void {
     });
 }
 
+/**
+ * Daily price-check (2026-12-03): which products the seed deliberately
+ * never searches, and why — so nothing is silently dropped (audit §6).
+ * Re-scans the Products sheet with the same predicates as
+ * molavi_domain_market_records() and lists every product row that cannot
+ * enter the lookup queue: no Latest Offer ID (never seeded), no usable
+ * identity (empty name, or no search terms), or an assortment (no single
+ * item to match — an assortment gives no evidence for one flavour/SKU).
+ * Products WITH a current regular price are not listed: they are covered,
+ * they simply need no search. Returns ['day'=>..., 'counts'=>[reason=>n],
+ * 'excluded'=>[{product_id, name, reason}, ...]] capped at 500 rows.
+ * Garbled identities (extraction artefacts such as '000 65 اورگانیک…'
+ * that no shop listing will ever match) cannot be detected by a rule
+ * without false positives — they surface instead in the supplement
+ * daily report as rows that found nothing on every pass
+ * (molavi_market_daily_report.zero_quote_keys).
+ */
+function molavi_domain_market_seed_exclusions(array $tables,int $now): array {
+    $excluded=[];$counts=['no_latest_offer'=>0,'no_identity'=>0,'assortment'=>0];
+    foreach (molavi_domain_records($tables['Products']??[]) as $row) {
+        $name=trim((string)($row['Product Name']??''));
+        $reason=null;
+        if (trim((string)($row['Latest Offer ID']??''))==='') $reason='no_latest_offer';
+        elseif (($identity=molavi_domain_market_identity($row))===null) $reason='no_identity';
+        elseif (!empty($identity['assortment'])) $reason='assortment';
+        if ($reason===null) continue;
+        $counts[$reason]++;
+        if (count($excluded)<500) $excluded[]=[
+            'product_id'=>(string)($row['Product ID']??''),
+            'name'=>$name,'reason'=>$reason];
+    }
+    return ['day'=>gmdate('Y-m-d',$now),'counts'=>$counts,'excluded'=>$excluded];
+}
+
+/** Write the daily exclusion list (see above) to its option, best effort. */
+function molavi_domain_market_seed_exclusions_write(array $tables,int $now): void {
+    try {
+        update_option('molavi_market_seed_exclusions',
+            molavi_domain_market_seed_exclusions($tables,$now),false);
+    } catch (Throwable $e) {
+        error_log('[molavi-native] market_seed_exclusions_pending');
+    }
+}
+
 function molavi_domain_market_url($value): ?string {
     if (!is_string($value)||strlen($value)>1600||!filter_var($value,FILTER_VALIDATE_URL)) return null;
     $parts=parse_url($value);$host=strtolower($parts['host']??'');
@@ -827,28 +871,37 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
         if (molavi_domain_row($db,"SELECT 1 FROM market_price_lookups WHERE state='searching' AND attempted_at>? LIMIT 1",[$now-60])) return null;
         $budgetOpen=$used<MOLAVI_MARKET_DAILY_LOOKUPS;
         $row=null;
-        // Rule 6 fix 1(a) — first-search reserve: once the day has spent
-        // all but the reserved tail of its budget, the rest of the day
-        // belongs to first-time searches (priority -1 rows never checked).
-        // An owner-forced row (priority >= 1, e.g. the tab's "check sooner"
-        // button) still wins over the reserve. If no -1 row is due, the
-        // reserve is unused and the normal pick below runs instead.
+        // Daily price-check (2026-12-03) — first-search reserve, retargeted:
+        // the old reserve only reached priority -1 rows, but seeded rows
+        // carry priority 0 (schema DEFAULT 0), so the 42 queued rows that
+        // had never been searched were never reserve-eligible and the
+        // ready-first pick order below spent the 25/day budget on
+        // re-checks before them (audit §6). The reserve now covers ANY
+        // never-checked row (checked_at IS NULL). An owner-forced row
+        // (priority >= 1) still wins over the reserve. If no never-checked
+        // row is due, the reserve is unused and the normal pick runs.
         if ($used>=MOLAVI_MARKET_DAILY_LOOKUPS-MOLAVI_AUTO99_MARKET_FIRST_SEARCH_RESERVE) {
             $forced=molavi_domain_row($db,"SELECT 1 FROM market_price_lookups WHERE active=1 AND next_at<=? AND priority>=1 LIMIT 1",[$now]);
             if (!$forced) $row=molavi_domain_row($db,"SELECT * FROM market_price_lookups WHERE active=1 AND next_at<=?
-                AND priority=-1 AND checked_at IS NULL AND (?=1 OR selected_url IS NOT NULL)
+                AND checked_at IS NULL AND (?=1 OR selected_url IS NOT NULL)
                 ORDER BY next_at,lookup_key LIMIT 1",[$now,$budgetOpen]);
         }
         if (!$row) $row=molavi_domain_row($db,'SELECT * FROM market_price_lookups WHERE active=1 AND next_at<=? AND (?=1 OR selected_url IS NOT NULL)
             ORDER BY CASE WHEN priority=-1 AND next_at<=? THEN 0 ELSE priority END DESC,
-            CASE state WHEN \'ready\' THEN 0 WHEN \'queued\' THEN 1 WHEN \'no_match\' THEN 2 ELSE 3 END,
+            CASE state WHEN \'queued\' THEN 0 WHEN \'ready\' THEN 1 WHEN \'no_match\' THEN 2 ELSE 3 END,
             next_at,lookup_key LIMIT 1',[$now,$budgetOpen,$now-MOLAVI_AUTO99_MARKET_FIRST_SEARCH_OVERDUE_SECONDS]);
         // The CASE above is Rule 6 fix 1(b) — promotion: a -1 row overdue
-        // by >= 5 days orders as priority 0. The state rank is Rule 6
-        // fix 4: fresh-quote refreshes (ready re-checks) run BEFORE
-        // no_match retries at the same priority, so quotes do not go
-        // stale while the budget is spent re-searching products that
-        // found nothing last time.
+        // by >= 5 days orders as priority 0. The state rank is the daily
+        // price-check fix (2026-12-03): never-searched rows (queued) run
+        // BEFORE re-checks (ready), so the Basalam budget can no longer be
+        // spent on re-checks while first-time searches wait — the Dec 3
+        // audit's 42-row starvation. Ready re-checks still run next
+        // (oldest next_at first, keeping quotes inside their 24 h
+        // currency), then no_match retries past their 7-day backoff.
+        // Rotation this yields at 25 Basalam attempts/day over ~146 active
+        // rows: a full Basalam attempt cycle takes ~6 days; the supplement
+        // fan-out attempts every unpriced row every Pacific day, so no
+        // product waits longer than a day for a search attempt.
         if (!$row) return null;
         if (!$row['selected_url']) molavi_domain_sql($db,'INSERT INTO market_price_budget VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=used+1',[$day]);
         molavi_domain_sql($db,"UPDATE market_price_lookups SET state='searching',attempted_at=?,next_at=?,priority=0 WHERE lookup_key=?",
@@ -1005,19 +1058,29 @@ function molavi_domain_auto99_market_resolve_orphans(array $tables, int $now): a
 
 function molavi_domain_market_tick(int $now): void {
     molavi_domain_market_flush_events();
-    if (molavi_domain_market_refresh_source($now)) {
-        molavi_domain_market_flush_events();
-        return;
-    }
+    // Daily price-check (2026-12-03): the picked-source re-check no longer
+    // early-returns the tick. It used to crowd out every search tick while
+    // ~21 picked sources were each due once a day (audit §1) — one bounded
+    // re-check runs, then the search steps below still run on this tick.
+    molavi_domain_market_refresh_source($now);
+    molavi_domain_market_flush_events();
     if ((int)get_option('molavi_market_seed_at',0)<=$now) {
         molavi_domain_market_seed(molavi_domain_market_records(molavi_domain_sheets(['Products','Offers'],true),$now),$now);
+        molavi_domain_market_seed_exclusions_write(molavi_domain_sheets(['Products','Offers'],true),$now);
         update_option('molavi_market_seed_at',$now+MOLAVI_REFERENCE_REFRESH_SECONDS,false);
     }
     molavi_domain_market_run($now);
-    // Gemini-grounded search fills the remainder Basalam/Tavily missed:
-    // no-quote identities only, at most once per Pacific day, own budget.
-    // It never changes molavi_domain_market_run or the 25/day Basalam budget.
-    molavi_domain_market_gemini_run($now);
+    // Gemini-grounded search is DISABLED in the tick (2026-12-03): Google
+    // refused it 5 times in a row (429) and the day-marker in
+    // molavi_domain_market_gemini_run() burned the whole day on the first
+    // failed call (audit §3). The validator/store in
+    // molavi-domain-market-gemini.php stay — the supplement path stores
+    // through them — and molavi_domain_market_gemini_run() itself stays
+    // callable for the harness (tests/native_market_gemini.php) and manual
+    // use, but the tick never calls it and never writes
+    // molavi_market_gemini_last_day. The host route
+    // POST /pipeline/market-search stays in place for the same reason; it
+    // is simply uncalled by the tick.
     // Keyless supplements fan out across Torob, Digikala, Tavily keyless
     // and Emalls for whatever is still no-quote: same store, same checks,
     // own pacing (Torob 1 request per 45s — a full pass spans ticks).

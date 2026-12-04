@@ -3,13 +3,18 @@ price where the source states one, and never invents one.
 
 Run from the repo root: python3 -m unittest tests.test_market_sources_regular_price -v
 """
+import os
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from catalog.market_sources import (
+    MarketSourceRateLimited,
     _digikala_product_rows,
     _firecrawl_row,
     _serper_row,
     _tavily_row,
+    enrich_quotes_regular_price,
     extract_snippet_price,
     extract_snippet_prices,
     find_stated_unit_prices,
@@ -298,6 +303,138 @@ class SnippetCarryTest(unittest.TestCase):
         self.assertEqual(_firecrawl_row(
             {'title': 'تن ماهی مکنزی 180 گرم', 'url': 'https://a.example/1',
              'description': OKCS})['snippet'], OKCS)
+
+
+class PageReadEnrichmentTest(unittest.TestCase):
+    """Daily price-check (2026-12-03): a Digikala/Torob listing re-read
+    seconds later earns the quote its regular price. Nothing is invented:
+    a moved price, a changed title, or a failed read leaves the quote
+    without a regular price."""
+
+    TOROB_URL = 'https://torob.com/p/11111111-2222-3333-4444-555555555555/x/'
+    DIGIKALA_URL = 'https://www.digikala.com/product/dkp-12345678/'
+
+    def _torob_quote(self, price=247000):
+        return {'title': 'تن ماهی مکنزی 180 گرم', 'url': self.TOROB_URL,
+                'merchant': '', 'provider': 'torob', 'pack_count': 1,
+                'price': price, 'currency': 'TMN'}
+
+    def _digikala_quote(self, price=300000):
+        return {'title': 'تن ماهی مکنزی 180 گرم', 'url': self.DIGIKALA_URL,
+                'merchant': 'digikala', 'provider': 'digikala', 'pack_count': 1,
+                'price': price, 'currency': 'TMN'}
+
+    def test_torob_confirmed_listing_earns_page_listing_regular(self):
+        details = {'price': 247000, 'name': 'تن ماهی مکنزی 180 گرم',
+                   'discount_old_price': None}
+        with patch('catalog.market_sources.fetch_torob_details',
+                   return_value=details):
+            enriched, error = enrich_quotes_regular_price(
+                [self._torob_quote()], IDENTITY, 'تن ماهی مکنزی')
+        self.assertEqual(error, None)
+        self.assertEqual(enriched, 1)
+
+    def test_torob_confirmed_listing_sets_regular_and_page_verified(self):
+        quote = self._torob_quote()
+        details = {'price': 247000, 'name': 'تن ماهی مکنزی 180 گرم',
+                   'discount_old_price': None}
+        with patch('catalog.market_sources.fetch_torob_details',
+                   return_value=details):
+            enrich_quotes_regular_price([quote], IDENTITY, 'تن ماهی مکنزی')
+        self.assertEqual(quote['regular_price'], 247000)
+        self.assertEqual(quote['regular_price_basis'], 'page_listing')
+        self.assertEqual(quote['verified'], 'page')
+
+    def test_torob_moved_price_earns_nothing(self):
+        quote = self._torob_quote()
+        details = {'price': 250000, 'name': 'تن ماهی مکنزی 180 گرم',
+                   'discount_old_price': None}
+        with patch('catalog.market_sources.fetch_torob_details',
+                   return_value=details):
+            enriched, _ = enrich_quotes_regular_price(
+                [quote], IDENTITY, 'تن ماهی مکنزی')
+        self.assertEqual(enriched, 0)
+        self.assertNotIn('regular_price', quote)
+
+    def test_torob_stated_discount_beats_page_listing(self):
+        quote = self._torob_quote()
+        details = {'price': 247000, 'name': 'تن ماهی مکنزی 180 گرم',
+                   'discount_old_price': 299000}
+        with patch('catalog.market_sources.fetch_torob_details',
+                   return_value=details):
+            enrich_quotes_regular_price([quote], IDENTITY, 'تن ماهی مکنزی')
+        self.assertEqual(quote['regular_price'], 299000)
+        self.assertEqual(quote['regular_price_basis'], 'stated_discount')
+
+    def test_digikala_reread_with_rrp_states_the_regular(self):
+        quote = self._digikala_quote()
+        row = {'title': 'تن ماهی مکنزی 180 گرم', 'url': self.DIGIKALA_URL,
+               'merchant': 'digikala', 'price': 300000, 'currency': 'TMN',
+               'provider': 'digikala', 'regular_price': 350000}
+        with patch('catalog.market_sources.fetch_digikala',
+                   return_value=[row]):
+            enriched, _ = enrich_quotes_regular_price(
+                [quote], IDENTITY, 'تن ماهی مکنزی')
+        self.assertEqual(enriched, 1)
+        self.assertEqual(quote['regular_price'], 350000)
+        self.assertEqual(quote['regular_price_basis'], 'stated_rrp')
+
+    def test_digikala_undiscounted_reread_earns_page_listing(self):
+        quote = self._digikala_quote()
+        row = {'title': 'تن ماهی مکنزی 180 گرم', 'url': self.DIGIKALA_URL,
+               'merchant': 'digikala', 'price': 300000, 'currency': 'TMN',
+               'provider': 'digikala'}
+        with patch('catalog.market_sources.fetch_digikala',
+                   return_value=[row]):
+            enriched, _ = enrich_quotes_regular_price(
+                [quote], IDENTITY, 'تن ماهی مکنزی')
+        self.assertEqual(enriched, 1)
+        self.assertEqual(quote['regular_price'], 300000)
+        self.assertEqual(quote['regular_price_basis'], 'page_listing')
+        self.assertEqual(quote['verified'], 'page')
+
+
+class KeyedDailyCapTest(unittest.TestCase):
+    """Daily price-check (2026-12-03): keyed Serper/Tavily searches stop
+    at the daily credit budget instead of spending on duplicate batches."""
+
+    def setUp(self):
+        import catalog.market_sources as ms
+        self.ms = ms
+        # Isolate from the live pacing file: today's real verification
+        # runs already recorded keyed spend there, which would leak into
+        # the cap counts through _pacer_load.
+        self.temp = tempfile.TemporaryDirectory()
+        ms._KEYED_SPEND.clear()
+        self._file_patch = patch.object(
+            ms, '_pacer_file_path',
+            return_value=os.path.join(self.temp.name, 'pacing.json'))
+        self._file_patch.start()
+        self._day_patch = patch.object(
+            ms, '_keyed_pacific_day', return_value='2099-01-01')
+        self._day_patch.start()
+
+    def tearDown(self):
+        self._day_patch.stop()
+        self._file_patch.stop()
+        self.ms._KEYED_SPEND.clear()
+        self.temp.cleanup()
+
+    def test_spend_under_the_cap_passes(self):
+        self.ms._keyed_spend_record('serper')
+        self.ms._keyed_spend_check('serper')  # No raise.
+
+    def test_spend_at_the_cap_raises_rate_limited(self):
+        with patch.object(self.ms, 'MARKET_SOURCE_KEYED_DAILY_CAP', 2):
+            self.ms._keyed_spend_record('tavily_keyed')
+            self.ms._keyed_spend_record('tavily_keyed')
+            with self.assertRaises(MarketSourceRateLimited):
+                self.ms._keyed_spend_check('tavily_keyed')
+
+    def test_cap_is_per_provider(self):
+        with patch.object(self.ms, 'MARKET_SOURCE_KEYED_DAILY_CAP', 1):
+            self.ms._keyed_spend_record('serper')
+            self.ms._keyed_spend_check('tavily_keyed')  # No raise.
 
 
 if __name__ == '__main__':

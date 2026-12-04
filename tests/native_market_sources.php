@@ -13,6 +13,7 @@ function set_transient($key,$value,$ttl){$GLOBALS['cache'][$key]=$value;}
 function get_option($key,$default=false){return $GLOBALS['options'][$key]??$default;}
 function add_option($key,$value,...$args){if(isset($GLOBALS['options'][$key]))return false;$GLOBALS['options'][$key]=$value;return true;}
 function update_option($key,$value,$autoload=false){$GLOBALS['options'][$key]=$value;}
+function delete_option($key){unset($GLOBALS['options'][$key]);return true;}
 function wp_http_validate_url($url){return $url;}
 function wp_remote_retrieve_response_code($response){return $response['status'];}
 function wp_remote_retrieve_body($response){return $response['body'];}
@@ -215,8 +216,9 @@ check_supplement(supplement_lookup($key)['state']==='no_match'
     &&(string)get_option('molavi_market_supplement_done_day','')==='',
     'a host error leaves the row for the next tick and does not mark the day done');
 
-// Tick hook: Basalam/Tavily find nothing, Gemini fails fast on the stubbed
-// response shape, then the supplement run fills the row via the bridge.
+// Tick hook: Basalam/Tavily find nothing, then the supplement run fills
+// the row via the bridge (the tick no longer calls the grounded route —
+// daily price-check 2026-12-03).
 $GLOBALS['options']=[];
 $GLOBALS['bridge_calls']=[];
 $GLOBALS['bridge_response']=['status'=>200,'body'=>json_encode(['ok'=>true,'results'=>[supplement_result($identity,[supplement_quote()])]])];
@@ -233,7 +235,7 @@ $stored=molavi_domain_decode($row['candidates_json']);
 $supplementCalls=array_values(array_filter($GLOBALS['bridge_calls'],static fn($call)=>str_ends_with($call[0],'/pipeline/market-sources')));
 check_supplement($row['state']==='ready'&&count($stored)===1&&$stored[0]['verified']==='page'
     &&$stored[0]['provider']==='torob'&&count($supplementCalls)===1,
-    'the tick runs the supplement search after Gemini and stores the page-verified quote');
+    'the tick runs the supplement search and stores the page-verified quote');
 check_supplement(is_array($supplementCalls[0][1]['identities']??null)
     &&count($supplementCalls[0][1]['identities'])>=1,
     'the tick posts identities to /pipeline/market-sources');

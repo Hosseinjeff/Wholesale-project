@@ -41,6 +41,16 @@ defined('ABSPATH') || exit;
 
 const MOLAVI_MARKET_SUPPLEMENT_BATCH_SIZE = 5;
 const MOLAVI_MARKET_SUPPLEMENT_MAX_CANDIDATES = 10;
+/** Anti-duplicate lease (2026-12-03, audit §2.1): one batch of 5 takes up
+ * to ~4 minutes (Torob 45 s pacing), but the runtime lock goes stale after
+ * 100 s, so a later tick used to re-start the same batch while the first
+ * was still running — Dec 3 had 9 byte-identical repeat POSTs of 34,
+ * re-spending Serper/Tavily-keyed credits. The lease is an atomic
+ * add_option held from just before the host call until the batch is
+ * stored (or fails); a tick that finds a live lease returns without
+ * calling the host at all. It expires 60 s after the 600 s call timeout,
+ * so a crashed tick blocks at most one batch, never the whole day. */
+const MOLAVI_MARKET_SUPPLEMENT_LEASE_SECONDS = 660;
 /** Wall-clock budget per run invocation (seconds). Torob pacing makes a
  * full pass over the no-quote pool ~70 minutes; the run stops at the
  * budget and later ticks resume (processed rows leave state='no_match',
@@ -114,6 +124,15 @@ function molavi_domain_market_supplement_validate(array $quote, array $identity)
         // SRP-style price, value >= sale price) and drops it to null
         // when it fails — the host never gets to invent one.
         'regular_price' => $quote['regular_price'] ?? null,
+        // Daily price-check (2026-12-03): the host page read's basis for
+        // a Digikala/Torob regular ('page_listing', 'stated_rrp',
+        // 'stated_discount') travels with the quote so the validator can
+        // accept a page-listing regular for those two providers only.
+        'regular_price_basis' => $quote['regular_price_basis'] ?? null,
+        // The host's verification level travels into the validator so the
+        // page-listing regular gate can require verified='page' (a model
+        // record carries no 'verified' key and can never pass it).
+        'verified' => $quote['verified'] ?? null,
         'currency' => 'TMN',
         'pack_count' => $quote['pack_count'] ?? null,
         'provider' => $provider,
@@ -124,11 +143,13 @@ function molavi_domain_market_supplement_validate(array $quote, array $identity)
     ];
     $validated = molavi_domain_market_gemini_validate($record, $identity, $grounding);
     if ($validated === null) return null;
-    // Step 5: a scraped page is a fetched page, not a snippet — keep the
-    // 'scraped' level so the store (and the measurement) can tell it
-    // apart from a snippet price. Anything else unknown still falls back
-    // to 'source'.
-    $validated['verified'] = in_array($quote['verified'] ?? '', ['source', 'snippet', 'scraped'], true)
+    // The host's page read stamps verified='page' on a Digikala/Torob
+    // quote whose listing it re-read seconds later (daily price-check
+    // 2026-12-03) — that IS the page verification, so it passes through
+    // like 'source'/'snippet'/'scraped'. The store's Tier 1 check still
+    // runs and can only upgrade it (a JSON-LD SRP replaces it); it never
+    // downgrades a host page-read back to 'source'.
+    $validated['verified'] = in_array($quote['verified'] ?? '', ['source', 'snippet', 'scraped', 'page'], true)
         ? $quote['verified'] : 'source';
     return $validated;
 }
@@ -144,23 +165,35 @@ function molavi_domain_market_supplement_store(SQLite3 $db, string $key, array $
 }
 
 /**
- * One supplement pass over the no-quote identities: state='no_match',
- * active=1, batched 5 per host call. There is no once-per-day guard like
- * the Gemini run's — a full pass is Torob-paced to ~70 minutes and spans
- * ticks — so progress is a per-day cursor instead: the option
- * 'molavi_market_supplement_cursor' holds {day, key}, the last processed
- * lookup_key of the current pass, and rows are selected by
+ * One supplement pass over the unpriced identities: state='no_match' OR
+ * 'queued', active=1, batched 5 per host call. Daily price-check
+ * (2026-12-03): 'queued' rows join the pool — never-searched products
+ * used to wait for the Basalam budget to reach them (42 rows, audit §6)
+ * and now get a fan-out attempt on day one. There is no once-per-day
+ * guard like the Gemini run's — a full pass is Torob-paced to ~70-150
+ * minutes and spans ticks — so progress is a per-day cursor instead: the
+ * option 'molavi_market_supplement_cursor' holds {day, key}, the last
+ * processed lookup_key of the current pass, and rows are selected by
  * lookup_key > cursor in key order. A run stops at the wall-clock budget
  * (or on a host error) and the next tick resumes after the cursor; when a
  * run processes every remaining row the pass is done and
  * 'molavi_market_supplement_done_day' is set, so the pass runs at most
  * once per Pacific day. A row that found nothing keeps state='no_match'
- * with the 7-day backoff (which gates the Basalam/Tavily runner); like
- * the Gemini run, the next day's pass retries it. On a host error the run
- * stops and retries next tick — it never spins. $call injects the host
+ * with the 7-day backoff (which gates the Basalam/Tavily runner); the
+ * next day's pass retries it. On a host error the run stops and retries
+ * next tick — it never spins. A live anti-duplicate lease (see
+ * MOLAVI_MARKET_SUPPLEMENT_LEASE_SECONDS) stops a later tick from
+ * re-calling the host for a batch still in flight. $call injects the host
  * call (defaults to molavi_domain_market_supplement_call); $check injects
  * the Tier 1 page check. Never changes molavi_domain_market_run, the
  * 25/day Basalam budget, or the Gemini run.
+ *
+ * Daily report: every invocation updates the
+ * 'molavi_market_daily_report' option {day, checked, with_quotes,
+ * zero_quote_keys (capped 200), empty_terms_keys, provider_errors} so
+ * the products that found nothing anywhere — including garbled
+ * extraction artefacts no listing will ever match — are listed
+ * explicitly instead of silently skipped.
  */
 function molavi_domain_market_supplement_run(int $now, ?callable $call = null, ?callable $check = null): void {
     $day = molavi_domain_market_gemini_pacific_day($now);
@@ -168,7 +201,7 @@ function molavi_domain_market_supplement_run(int $now, ?callable $call = null, ?
     $cursor = get_option('molavi_market_supplement_cursor', []);
     $cursorKey = (is_array($cursor) && ($cursor['day'] ?? '') === $day) ? (string)($cursor['key'] ?? '') : '';
     $rows = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_rows($db,
-        "SELECT lookup_key,identity_json FROM market_price_lookups WHERE active=1 AND state='no_match' AND lookup_key>? ORDER BY lookup_key",
+        "SELECT lookup_key,identity_json FROM market_price_lookups WHERE active=1 AND state IN ('no_match','queued') AND lookup_key>? ORDER BY lookup_key",
         [$cursorKey]));
     if (!$rows) {
         update_option('molavi_market_supplement_done_day', $day, false);
@@ -177,6 +210,11 @@ function molavi_domain_market_supplement_run(int $now, ?callable $call = null, ?
     }
     if ($call === null && molavi_domain_railway_bridge() === null) return;
     $call = $call ?? 'molavi_domain_market_supplement_call';
+    $report = get_option('molavi_market_daily_report', []);
+    if (!is_array($report) || ($report['day'] ?? '') !== $day) {
+        $report = ['day' => $day, 'checked' => 0, 'with_quotes' => 0,
+            'zero_quote_keys' => [], 'empty_terms_keys' => [], 'provider_errors' => []];
+    }
     $started = microtime(true);
     $handled = 0;
     foreach (array_chunk($rows, MOLAVI_MARKET_SUPPLEMENT_BATCH_SIZE) as $batch) {
@@ -189,17 +227,36 @@ function molavi_domain_market_supplement_run(int $now, ?callable $call = null, ?
             } catch (Throwable $e) {
                 continue;
             }
-            if (!is_array($identity) || empty($identity['terms'])) continue;
+            if (!is_array($identity) || empty($identity['terms'])) {
+                if (count($report['empty_terms_keys']) < 200) $report['empty_terms_keys'][] = $row['lookup_key'];
+                continue;
+            }
             $identities[] = $identity;
             $keys[] = $row['lookup_key'];
         }
         $results = null;
         if ($identities) {
+            // Anti-duplicate lease: hold it across the host call. A second
+            // tick that finds a live lease for this batch (or any batch —
+            // one batch in flight is enough) returns without calling the
+            // host, so the same 5 identities are never searched twice.
+            $fingerprint = $day.':'.($keys[0] ?? '').':'.end($keys);
+            $lease = ['until' => $now + MOLAVI_MARKET_SUPPLEMENT_LEASE_SECONDS, 'batch' => $fingerprint];
+            if (!add_option('molavi_market_supplement_lease', $lease, '', false)) {
+                $existing = get_option('molavi_market_supplement_lease', []);
+                if (is_array($existing) && (int)($existing['until'] ?? 0) > $now) {
+                    break;  // A batch is in flight — resume on a later tick.
+                }
+                delete_option('molavi_market_supplement_lease');
+                if (!add_option('molavi_market_supplement_lease', $lease, '', false)) break;
+            }
             try {
                 $results = $call($identities);
             } catch (MolaviExtractError $e) {
+                delete_option('molavi_market_supplement_lease');
                 break;  // Host error: stop, cursor stays — next tick retries this batch.
             }
+            delete_option('molavi_market_supplement_lease');
         }
         if (is_array($results)) {
             foreach ($identities as $index => $identity) {
@@ -212,7 +269,13 @@ function molavi_domain_market_supplement_run(int $now, ?callable $call = null, ?
                         $validated = molavi_domain_market_supplement_validate($quote, $identity);
                         if ($validated !== null) $quotes[] = $validated;
                     }
+                    foreach (is_array($result['errors'] ?? null) ? $result['errors'] : [] as $provider => $error) {
+                        $report['provider_errors'][$provider] = (string)$error;
+                    }
                 }
+                $report['checked']++;
+                if ($quotes) $report['with_quotes']++;
+                elseif (count($report['zero_quote_keys']) < 200) $report['zero_quote_keys'][] = $key;
                 molavi_domain_tx('reference', static function (SQLite3 $db) use ($key, $identity, $quotes, $now, $check): void {
                     molavi_domain_market_supplement_store($db, $key, $identity, $quotes, $now, $check);
                 });
@@ -223,6 +286,7 @@ function molavi_domain_market_supplement_run(int $now, ?callable $call = null, ?
         // never spun on here). The cursor advances past the whole batch.
         $handled += count($batch);
         update_option('molavi_market_supplement_cursor', ['day' => $day, 'key' => end($batch)['lookup_key']], false);
+        update_option('molavi_market_daily_report', $report, false);
     }
     if ($handled >= count($rows)) {
         update_option('molavi_market_supplement_done_day', $day, false);

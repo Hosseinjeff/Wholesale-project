@@ -13,6 +13,7 @@ function set_transient($key,$value,$ttl){$GLOBALS['cache'][$key]=$value;}
 function get_option($key,$default=false){return $GLOBALS['options'][$key]??$default;}
 function add_option($key,$value,...$args){if(isset($GLOBALS['options'][$key]))return false;$GLOBALS['options'][$key]=$value;return true;}
 function update_option($key,$value,$autoload=false){$GLOBALS['options'][$key]=$value;}
+function delete_option($key){unset($GLOBALS['options'][$key]);return true;}
 function wp_http_validate_url($url){return $url;}
 function wp_remote_retrieve_response_code($response){return $response['status'];}
 function wp_remote_retrieve_body($response){return $response['body'];}
@@ -206,11 +207,18 @@ check_gemini(gemini_lookup($key)['state']==='no_match','a deferred run leaves th
 molavi_domain_market_gemini_run($now,$call);
 check_gemini($calls===1,'a deferred run does not re-run the same Pacific day');
 
-// Tick hook: Basalam/Tavily find nothing, then the Gemini run fills the row via the bridge.
+// Tick hook (daily price-check 2026-12-03): the tick NO LONGER calls the
+// grounded route — Google refused it 5 times in a row (429) and the
+// day-marker burned the whole day on the first failed call. Basalam/
+// Tavily find nothing, the tick makes ZERO /pipeline/market-search calls,
+// and the supplement run fills the row via the bridge instead. The
+// grounded run function itself is still tested directly above.
 $GLOBALS['options']=[];
 $GLOBALS['bridge_calls']=[];
-$GLOBALS['bridge_response']=['status'=>200,'body'=>json_encode(['ok'=>true,'response'=>gemini_response([gemini_record()],
-    ['https://retailer-one.example/products/tea']),'model'=>'gemini-2.5-flash'])];
+$GLOBALS['bridge_response']=['status'=>200,'body'=>json_encode(['ok'=>true,'results'=>[['product_index'=>0,
+    'quotes'=>[['title'=>'چای ارل گری بهاران ۰٫۵ کیلوگرم','url'=>'https://retailer-one.example/products/tea',
+        'merchant'=>'retailer-one.example','price'=>78000,'currency'=>'TMN','provider'=>'torob','pack_count'=>24]],
+    'errors'=>[]]]])];
 $GLOBALS['sheets']=['Products'=>[array_merge(array_keys($record),['Latest Offer ID','Consumer Price','Product ID']),
     array_merge(array_values($record),['published-offer','','tea-a'])],
     'Offers'=>[array_merge(array_keys($record),['Offer ID']),array_merge(array_values($record),['pending-offer'])]];
@@ -220,15 +228,17 @@ molavi_domain_market_tick($now);
 $row=gemini_lookup($key);
 $stored=molavi_domain_decode($row['candidates_json']);
 $marketCalls=array_values(array_filter($GLOBALS['bridge_calls'],static fn($call)=>str_ends_with($call[0],'/pipeline/market-search')));
+$supplementCalls=array_values(array_filter($GLOBALS['bridge_calls'],static fn($call)=>str_ends_with($call[0],'/pipeline/market-sources')));
+check_gemini(count($marketCalls)===0,'the tick never calls the grounded /pipeline/market-search route');
 check_gemini($row['state']==='ready'&&count($stored)===1&&$stored[0]['verified']==='page'
-    &&$stored[0]['provider']==='gemini'&&count($marketCalls)===1,
-    'the tick runs the Gemini search after Basalam/Tavily and stores the page-verified quote');
-check_gemini(str_contains($marketCalls[0][1]['prompt']??'','قیمت خرید')
-    &&($marketCalls[0][1]['model']??'')==='gemini-2.5-flash',
-    'the tick posts the grounded prompt for gemini-2.5-flash');
+    &&$stored[0]['provider']==='torob'&&count($supplementCalls)===1,
+    'the tick fills the row through the supplement pass instead');
+check_gemini(is_array($supplementCalls[0][1]['identities']??null)
+    &&count($supplementCalls[0][1]['identities'])>=1,
+    'the tick posts identities to /pipeline/market-sources');
 molavi_domain_market_tick($now);
-$marketCalls=array_values(array_filter($GLOBALS['bridge_calls'],static fn($call)=>str_ends_with($call[0],'/pipeline/market-search')));
-check_gemini(count($marketCalls)===1,'a second tick the same Pacific day does not repeat the search');
+$supplementCalls=array_values(array_filter($GLOBALS['bridge_calls'],static fn($call)=>str_ends_with($call[0],'/pipeline/market-sources')));
+check_gemini(count($supplementCalls)===1,'a second tick the same Pacific day does not repeat the supplement pass');
 
 foreach(glob(ABSPATH.'wp-admin/includes/*.php') as $file) unlink($file);
 rmdir(ABSPATH.'wp-admin/includes');rmdir(ABSPATH.'wp-admin');rmdir(ABSPATH);

@@ -92,10 +92,22 @@ MARKET_SOURCE_INTERVALS = {
 # tried again in a later run (the probe's 490s recovered after 30-60s; the
 # unofficial torob-mcp backs off 30 minutes — we take the middle: 10 min).
 MARKET_SOURCE_TOROB_COOLDOWN = 600.0
+# Daily keyed-credit budget (2026-12-03, daily price-check): the keyed
+# layer (Serper, keyed Tavily) spends 1 credit per search with no cap in
+# code — a duplicate fan-out batch used to re-spend them (Dec 3: 9
+# byte-identical repeat POSTs). One full daily pass over the unpriced pool
+# (~107 identities) needs ~107 searches per keyed source, so the cap sits
+# at 200 per provider per Pacific day: a full pass plus one re-run fits,
+# a runaway duplicate run stops instead of spending. Reaching the cap
+# raises MarketSourceRateLimited, so the run continues with the sources
+# that still have budget and the cap lands in results[].errors.
+MARKET_SOURCE_KEYED_DAILY_CAP = 200
+MARKET_SOURCE_KEYED_PROVIDERS = ('tavily_keyed', 'serper')
 
 _PACER_LOCK = threading.Lock()
 _PACER_STATE = {}  # provider -> last call epoch (monotonic)
 _PACER_COOLDOWN_UNTIL = {}  # provider -> monotonic time the cooldown ends
+_KEYED_SPEND = {}  # Pacific day -> {provider -> searches spent}
 _PACER_FILE = None
 
 
@@ -128,6 +140,11 @@ def _pacer_load():
             for provider, value in (data.get('cooldown_until') or {}).items():
                 if isinstance(value, (int, float)):
                     _PACER_COOLDOWN_UNTIL.setdefault(provider, float(value))
+            for day, spend in (data.get('keyed_spend') or {}).items():
+                if isinstance(spend, dict):
+                    _KEYED_SPEND.setdefault(day, {}).update(
+                        {p: int(v) for p, v in spend.items()
+                         if isinstance(v, (int, float))})
     except Exception:
         pass
 
@@ -136,10 +153,54 @@ def _pacer_save(now_mono):
     try:
         with open(_pacer_file_path(), 'w', encoding='utf-8') as handle:
             json.dump({'last_call': dict(_PACER_STATE),
-                       'cooldown_until': dict(_PACER_COOLDOWN_UNTIL)},
+                       'cooldown_until': dict(_PACER_COOLDOWN_UNTIL),
+                       'keyed_spend': dict(_KEYED_SPEND)},
                       handle)
     except Exception:
         pass
+
+
+def _keyed_pacific_day():
+    """Today in America/Los_Angeles — the day the supplement pass counts by."""
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+        return datetime.now(ZoneInfo('America/Los_Angeles')).strftime('%Y-%m-%d')
+    except Exception:
+        from datetime import datetime, timezone, timedelta
+        return (datetime.now(timezone.utc) - timedelta(hours=8)).strftime('%Y-%m-%d')
+
+
+def _keyed_spend_check(provider):
+    """Raise when this keyed provider already spent its daily credit budget.
+
+    Best effort: a state file that cannot be read counts as zero spent
+    (fail open — a missing file must never block the daily pass), but a
+    recorded count at the cap stops the spend cold.
+    """
+    if provider not in MARKET_SOURCE_KEYED_PROVIDERS:
+        return
+    with _PACER_LOCK:
+        _pacer_load()
+        spent = int(_KEYED_SPEND.get(_keyed_pacific_day(), {}).get(provider, 0))
+    if spent >= MARKET_SOURCE_KEYED_DAILY_CAP:
+        raise MarketSourceRateLimited(
+            f'{provider} daily keyed budget spent ({spent}/{MARKET_SOURCE_KEYED_DAILY_CAP})')
+
+
+def _keyed_spend_record(provider):
+    """Record one keyed search against today's Pacific-day budget."""
+    if provider not in MARKET_SOURCE_KEYED_PROVIDERS:
+        return
+    with _PACER_LOCK:
+        _pacer_load()
+        day = _keyed_pacific_day()
+        _KEYED_SPEND.setdefault(day, {})
+        _KEYED_SPEND[day][provider] = int(_KEYED_SPEND[day].get(provider, 0)) + 1
+        # Keep only the last few days so the state file never grows.
+        for old in sorted(_KEYED_SPEND)[:-7]:
+            del _KEYED_SPEND[old]
+        _pacer_save(time.monotonic())
 
 
 def _pacer_wait(provider, *, sleep=time.sleep, clock=time.monotonic):
@@ -180,6 +241,7 @@ def reset_pacer_for_tests():
     with _PACER_LOCK:
         _PACER_STATE.clear()
         _PACER_COOLDOWN_UNTIL.clear()
+        _KEYED_SPEND.clear()
         _PACER_FILE = None
 
 
@@ -928,10 +990,12 @@ def fetch_tavily_keyed(query, *, session=None, sleep=time.sleep, clock=time.mono
     headers = _surrogate_header('custom.tavily')
     if headers is None:
         raise MarketSourceError('Tavily credential unavailable')
+    _keyed_spend_check('tavily_keyed')
     _pacer_wait('tavily_keyed', sleep=sleep, clock=clock)
     session = session or _new_session()
     body = {'query': query.strip() + ' قیمت خرید', 'search_depth': 'basic',
             'max_results': 5, 'include_answer': False}
+    _keyed_spend_record('tavily_keyed')
     try:
         response = session.post(TAVILY_SEARCH_URL, json=body,
                                 headers={**headers, **TAVILY_KEYED_HEADERS},
@@ -995,9 +1059,11 @@ def fetch_serper(query, *, session=None, sleep=time.sleep, clock=time.monotonic)
     headers = _surrogate_header('custom.serper')
     if headers is None:
         raise MarketSourceError('Serper credential unavailable')
+    _keyed_spend_check('serper')
     _pacer_wait('serper', sleep=sleep, clock=clock)
     session = session or _new_session()
     body = {'q': query.strip() + ' قیمت خرید', 'num': 5, 'gl': 'ir', 'hl': 'fa'}
+    _keyed_spend_record('serper')
     try:
         response = session.post(SERPER_SEARCH_URL, json=body,
                                 headers={**headers, 'Content-Type': 'application/json',
@@ -1727,6 +1793,201 @@ def _search_one_source(provider, identity, query, session, sleep, clock):
     raise MarketSourceError(f'Unknown market source: {provider}')
 
 
+# ---------------------------------------------------------------------------
+# Page-read enrichment (2026-12-03, daily price-check).
+#
+# The Dec 3 audit's conversion gap: the fan-out produced 33 quotes but only
+# 2 carried a regular price. Digikala states one only when the listing is
+# discounted (rrp_price > selling_price, already captured above); Torob
+# states none anywhere — not in the search API, not in the product-details
+# API, not in the page's JSON-LD (AggregateOffer with lowPrice/highPrice
+# and per-seller offers, no priceSpecification/SRP). WordPress's Tier-1
+# page check therefore returns null for both: Digikala's product page is
+# a JS shell with no JSON-LD at all, and Torob's page has several offers
+# where Tier 1 demands exactly one. A quote without a stated regular price
+# can never be picked (Rule 5), so Digikala/Torob quotes were dead weight.
+#
+# Owner decision 2026-12-03 (split method): search finds the link, the page
+# is read seconds later, and a Digikala/Torob listing page counts as
+# current evidence. So the host re-reads the listing itself, seconds after
+# the search, through the same data source the page renders from — the
+# Digikala discovery search (the page is a JS shell fed by it) or the Torob
+# product-details API (the page's __NEXT_DATA__ embeds it) — and confirms
+# the SAME item in the SAME form at the SAME price. A confirmed listing
+# earns regular_price = its listing price with regular_price_basis
+# 'page_listing' and verified='page'. A stated discount beats that: a
+# Digikala rrp_price, or a Torob discount_info old price, is kept as the
+# regular instead (basis 'stated_rrp' / 'stated_discount').
+#
+# Nothing is invented: a re-read whose price moved, whose title no longer
+# matches the identity, or whose page cannot be read leaves the quote
+# without a regular price. The highest seller price on a Torob page is
+# NOT a regular price (it is just the most expensive shop) and is never
+# used. WordPress's validator accepts a page_listing regular only for
+# digikala/torob quotes the host stamped verified='page' — Step 3c still
+# requires a stated regular for every other quote.
+# ---------------------------------------------------------------------------
+
+TOROB_DETAILS_URL = 'https://api.torob.com/v4/base-product/details/'
+
+
+def _torob_prk(url):
+    """The product key (uuid) in a torob.com/p/<uuid>/ URL, or None."""
+    if not isinstance(url, str):
+        return None
+    match = re.match(r'https://torob\.com/p/([0-9a-f-]{36})/', url)
+    return match.group(1) if match else None
+
+
+def _digikala_id(url):
+    """The dkp-<id> in a Digikala product URL, or None."""
+    if not isinstance(url, str):
+        return None
+    match = re.search(r'dkp-(\d+)', url)
+    return match.group(1) if match else None
+
+
+def fetch_torob_details(prk, *, session=None, sleep=time.sleep,
+                        clock=time.monotonic):
+    """One Torob product-details read: the page's own data source.
+
+    Same Torob pacing as the search (1 request per 45s) and the same
+    10-minute cooldown on 429/490 — a details read is a Torob request, so
+    it never jumps the queue. Returns {'price': تومان, 'name': title,
+    'discount_old_price': تومان|None}. Raises MarketSourceRateLimited on
+    throttle, MarketSourceError otherwise.
+    """
+    if not isinstance(prk, str) or not prk.strip():
+        raise MarketSourceError('Torob details needs a product key')
+    _pacer_wait('torob', sleep=sleep, clock=clock)
+    session = session or _new_session()
+    try:
+        response = session.get(
+            TOROB_DETAILS_URL,
+            params={'prk': prk.strip(), 'max_seller_count': 1},
+            headers=TOROB_HEADERS, timeout=(10, 30))
+    except MarketSourceRateLimited:
+        raise
+    except Exception as exc:
+        raise MarketSourceError(f'Torob details request failed: {exc}') from exc
+    _check_throttled('torob', response)
+    data = _response_json(response)
+    if not isinstance(data, dict):
+        raise MarketSourceError('Torob details returned no product')
+    price = valid_price_toman(data.get('price'))
+    if price is None:
+        raise MarketSourceError('Torob details returned no price')
+    old = None
+    info = data.get('discount_info')
+    if isinstance(info, list):
+        olds = set()
+        for entry in info:
+            if not isinstance(entry, dict):
+                continue
+            for key, value in entry.items():
+                if isinstance(value, (int, float)) and any(
+                        word in str(key).lower()
+                        for word in ('old', 'before', 'regular', 'rrp', 'list')):
+                    candidate = valid_price_toman(value)
+                    if candidate is not None and candidate >= price:
+                        olds.add(candidate)
+        if len(olds) == 1:
+            old = olds.pop()
+    return {'price': price, 'name': data.get('name1') or '',
+            'discount_old_price': old}
+
+
+def _enrich_torob_quote(quote, identity, *, session=None, sleep=time.sleep,
+                        clock=time.monotonic):
+    """Page-read one Torob quote: confirm the listing, earn its regular."""
+    prk = _torob_prk(quote.get('url') or '')
+    if prk is None:
+        return None
+    details = fetch_torob_details(prk, session=session, sleep=sleep, clock=clock)
+    if details['price'] != quote.get('price'):
+        return None  # Price moved since the search — stale, do not confirm.
+    if not title_matches(details['name'], identity):
+        return None  # The page is no longer the same item in the same form.
+    if details['discount_old_price'] is not None:
+        quote['regular_price'] = details['discount_old_price']
+        quote['regular_price_basis'] = 'stated_discount'
+    else:
+        quote['regular_price'] = quote['price']
+        quote['regular_price_basis'] = 'page_listing'
+    quote['verified'] = 'page'
+    return quote
+
+
+def _enrich_digikala_quotes(quotes, query, *, session=None, sleep=time.sleep,
+                            clock=time.monotonic):
+    """Page-read Digikala quotes: one re-search confirms every listing.
+
+    The product page is a JS shell fed by the discovery search, so the
+    re-search IS the page read. A row whose URL and price still match
+    confirms the listing; a row that now carries rrp_price states its
+    regular outright. Returns the quotes it enriched.
+    """
+    wanted = {quote['url']: quote for quote in quotes
+              if quote.get('provider') == 'digikala'
+              and quote.get('regular_price') is None}
+    if not wanted:
+        return []
+    rows = fetch_digikala(query, session=session, sleep=sleep, clock=clock)
+    enriched = []
+    for row in rows:
+        quote = wanted.get(row.get('url') or '')
+        if quote is None or row.get('price') != quote.get('price'):
+            continue
+        regular = valid_price_toman(row.get('regular_price'))
+        if regular is not None and regular >= quote['price']:
+            quote['regular_price'] = regular
+            quote['regular_price_basis'] = 'stated_rrp'
+        else:
+            quote['regular_price'] = quote['price']
+            quote['regular_price_basis'] = 'page_listing'
+        quote['verified'] = 'page'
+        enriched.append(quote)
+    return enriched
+
+
+def enrich_quotes_regular_price(quotes, identity, query, *, session=None,
+                                sleep=time.sleep, clock=time.monotonic):
+    """Earn regular prices for Digikala/Torob quotes by re-reading the page.
+
+    Only quotes without a regular price are touched, and only the cheapest
+    Torob quote per identity (one Torob details read costs a 45s pacing
+    slot; the pick uses the cheapest anyway). A throttled or failed
+    page read returns the error string instead of raising — the quote
+    simply keeps no regular price and the run continues. Returns
+    (enriched_count, error_or_None).
+    """
+    pending = [q for q in quotes if q.get('regular_price') is None]
+    if not pending:
+        return 0, None
+    enriched = 0
+    torob = sorted((q for q in pending if q.get('provider') == 'torob'),
+                   key=lambda q: (q['price'], q['url']))
+    digikala = [q for q in pending if q.get('provider') == 'digikala']
+    if digikala:
+        try:
+            enriched += len(_enrich_digikala_quotes(
+                digikala, query, session=session, sleep=sleep, clock=clock))
+        except MarketSourceRateLimited as exc:
+            return enriched, f'digikala page read rate_limited: {exc}'
+        except MarketSourceError as exc:
+            return enriched, f'digikala page read failed: {exc}'
+    if torob:
+        try:
+            if _enrich_torob_quote(torob[0], identity, session=session,
+                                   sleep=sleep, clock=clock) is not None:
+                enriched += 1
+        except MarketSourceRateLimited as exc:
+            return enriched, f'torob page read rate_limited: {exc}'
+        except MarketSourceError as exc:
+            return enriched, f'torob page read failed: {exc}'
+    return enriched, None
+
+
 def search_market_sources_for_identity(identity, *, session=None,
                                        sleep=time.sleep, clock=time.monotonic,
                                        providers=None):
@@ -1764,7 +2025,17 @@ def search_market_sources_for_identity(identity, *, session=None,
                 if previous is None or quote['price'] < previous['price']:
                     quotes_by_url[quote['url']] = quote
     quotes = sorted(quotes_by_url.values(), key=lambda quote: (quote['price'], quote['url']))
-    return {'found': bool(quotes), 'quotes': quotes, 'errors': errors}
+    # Daily price-check (2026-12-03): Digikala/Torob quotes earn their
+    # regular price by re-reading the listing page seconds later (see
+    # enrich_quotes_regular_price). A failed or throttled page read is
+    # per-product data, never an exception — the quote simply keeps no
+    # regular price and the run continues with the other sources.
+    enriched, page_error = enrich_quotes_regular_price(
+        quotes, identity, query, session=session, sleep=sleep, clock=clock)
+    if page_error is not None:
+        errors.setdefault('page_read', page_error)
+    return {'found': bool(quotes), 'quotes': quotes, 'errors': errors,
+            'page_read_enriched': enriched}
 
 
 def search_market_sources(identities, *, session=None, sleep=time.sleep,
