@@ -52,7 +52,7 @@ function molavi_domain_http_exact($method,$url,$args){return ['status'=>200,'bod
 $root=__DIR__.'/../shop-wp/molavi-shop/runtime-host/';
 foreach (['state-host','domain-core','domain-schemas','domain-reference-parser','domain-reference-scheduler',
           'domain-publisher','domain-products','domain-market-basalam','domain-market-prices','domain-market-sources',
-          'domain-ai','domain-market-gemini'] as $module) require $root.'molavi-'.$module.'.php';
+          'domain-ai','domain-market-gemini','domain-market-supplement'] as $module) require $root.'molavi-'.$module.'.php';
 function check_gemini($condition,string $label): void {if(!$condition)throw new RuntimeException($label);echo 'PASS '.$label."\n";}
 function gemini_page(string $name,string $price='780000',string $currency='IRR',string $availability='InStock',?string $regular=null): string {
     $product=['@type'=>'Product','name'=>$name,'image'=>['contentUrl'=>'https://img.example/tea.png'],'offers'=>['@type'=>'Offer','price'=>$price,'priceCurrency'=>$currency,
