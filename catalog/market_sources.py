@@ -1965,6 +1965,11 @@ def enrich_quotes_regular_price(quotes, identity, query, *, session=None,
     if not pending:
         return 0, None
     enriched = 0
+    # Promotion-gap fix (2026-12-05, Step-2 slice 1): a failed Digikala
+    # page read must not veto the Torob read below — one down source
+    # never blocks the others (the supplement's own rule). Remember the
+    # first error and keep going; it is reported, not raised.
+    error = None
     torob = sorted((q for q in pending if q.get('provider') == 'torob'),
                    key=lambda q: (q['price'], q['url']))
     digikala = [q for q in pending if q.get('provider') == 'digikala']
@@ -1973,19 +1978,21 @@ def enrich_quotes_regular_price(quotes, identity, query, *, session=None,
             enriched += len(_enrich_digikala_quotes(
                 digikala, query, session=session, sleep=sleep, clock=clock))
         except MarketSourceRateLimited as exc:
-            return enriched, f'digikala page read rate_limited: {exc}'
+            error = f'digikala page read rate_limited: {exc}'
         except MarketSourceError as exc:
-            return enriched, f'digikala page read failed: {exc}'
+            error = f'digikala page read failed: {exc}'
     if torob:
         try:
             if _enrich_torob_quote(torob[0], identity, session=session,
                                    sleep=sleep, clock=clock) is not None:
                 enriched += 1
         except MarketSourceRateLimited as exc:
-            return enriched, f'torob page read rate_limited: {exc}'
+            if error is None:
+                error = f'torob page read rate_limited: {exc}'
         except MarketSourceError as exc:
-            return enriched, f'torob page read failed: {exc}'
-    return enriched, None
+            if error is None:
+                error = f'torob page read failed: {exc}'
+    return enriched, error
 
 
 def search_market_sources_for_identity(identity, *, session=None,

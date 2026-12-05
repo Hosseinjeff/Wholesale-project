@@ -393,6 +393,38 @@ class PageReadEnrichmentTest(unittest.TestCase):
         self.assertEqual(quote['regular_price_basis'], 'page_listing')
         self.assertEqual(quote['verified'], 'page')
 
+    def test_digikala_page_read_failure_does_not_block_torob(self):
+        # Promotion-gap fix (2026-12-05, Step-2 slice 1): a throttled
+        # Digikala page read used to return early, so the Torob quote
+        # for the same identity never earned its regular either. One
+        # down source never blocks the others.
+        torob_quote = self._torob_quote()
+        digikala_quote = self._digikala_quote()
+        details = {'price': 247000, 'name': 'تن ماهی مکنزی 180 گرم',
+                   'discount_old_price': None}
+        with patch('catalog.market_sources.fetch_digikala',
+                   side_effect=MarketSourceRateLimited('digikala throttled')), \
+             patch('catalog.market_sources.fetch_torob_details',
+                   return_value=details):
+            enriched, error = enrich_quotes_regular_price(
+                [torob_quote, digikala_quote], IDENTITY, 'تن ماهی مکنزی')
+        self.assertEqual(enriched, 1)
+        self.assertEqual(torob_quote['regular_price'], 247000)
+        self.assertEqual(torob_quote['regular_price_basis'], 'page_listing')
+        self.assertEqual(torob_quote['verified'], 'page')
+        self.assertNotIn('regular_price', digikala_quote)
+        self.assertIn('digikala page read rate_limited', error or '')
+
+    def test_torob_page_read_failure_still_reports_the_error(self):
+        torob_quote = self._torob_quote()
+        with patch('catalog.market_sources.fetch_torob_details',
+                   side_effect=MarketSourceRateLimited('torob throttled')):
+            enriched, error = enrich_quotes_regular_price(
+                [torob_quote], IDENTITY, 'تن ماهی مکنزی')
+        self.assertEqual(enriched, 0)
+        self.assertNotIn('regular_price', torob_quote)
+        self.assertIn('torob page read rate_limited', error or '')
+
 
 class KeyedDailyCapTest(unittest.TestCase):
     """Daily price-check (2026-12-03): keyed Serper/Tavily searches stop

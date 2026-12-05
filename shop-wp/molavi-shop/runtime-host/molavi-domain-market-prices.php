@@ -1768,7 +1768,14 @@ function molavi_domain_auto99_rule5_tick(int $now, bool $dryRun = false, int $ca
     // Scan set (a): eligible offers. Scan set (b): disagree / single-quote
     // market holds, resolved to their latest offer.
     $candidates = [];
-    foreach (molavi_domain_market_records($tables) as $offerId => $identity) {
+    // Promotion-gap fix (2026-12-05, Step-2 slice 1): pass $now so an
+    // EXPIRED regular price joins the scan exactly like a missing one.
+    // Rule 6 fix 2 already seeds the renewal search for it (the tick's
+    // seed passes $now), but this scan did not — so the renewal quote
+    // arrived in candidates_json and was never adopted. Classify,
+    // sanity, band and freshness are unchanged; a current price still
+    // never scans, and nothing here writes holds.
+    foreach (molavi_domain_market_records($tables, $now) as $offerId => $identity) {
         $candidates[(string)$offerId] = $identity;
     }
     $holds = molavi_domain_read('pipeline', static function (SQLite3 $db): array {

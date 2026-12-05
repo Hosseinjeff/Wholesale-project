@@ -36,7 +36,7 @@ $GLOBALS['reads'] = 0;
 $root = __DIR__.'/../shop-wp/molavi-shop/runtime-host/';
 foreach (['state-host', 'domain-core', 'domain-schemas', 'domain-reference-parser', 'domain-reference-scheduler',
           'domain-publisher', 'domain-products', 'domain-market-basalam', 'domain-market-prices', 'domain-market-sources',
-          'domain-reference-matches'] as $module) require $root.'molavi-'.$module.'.php';
+          'domain-reference-matches', 'domain-sale-offers'] as $module) require $root.'molavi-'.$module.'.php';
 
 function check_rule5(bool $condition, string $label): void {
     if (!$condition) throw new RuntimeException('FAIL '.$label);
@@ -241,6 +241,78 @@ molavi_domain_tx('pipeline', static fn(SQLite3 $db) => molavi_domain_auto99_reco
 $overriddenTick = molavi_domain_auto99_rule5_tick($now, true, 5);
 check_rule5($overriddenTick['adopted'] === [] && ($overriddenTick['skipped']['owner_override'] ?? 0) === 1,
     'the tick surfaces (does not pick) an owner-rejected quote');
+
+// --- promotion-gap fix (2026-12-05, Step-2 slice 1): an EXPIRED regular
+// price joins the pick scan exactly like a missing one. Rule 6 fix 2
+// already seeds the renewal search for it, but the tick scanned
+// records() without $now, so the renewal quote was never adopted.
+// Negative control: on pre-fix code this live tick adopts nothing here
+// (the expired product is not scanned and holds no disagree/single
+// market hold), so the first check below FAILS — proving the harness
+// detects the gap. The quote is a Torob page quote (verified='page',
+// regular_price_basis 'page_listing') — the Dec 3 design's validated
+// supplement quote — proving it becomes a tracked source.
+$oldStamp = gmdate('Y-m-d\TH:i:s+00:00', $now - 20 * 86400);
+$freshStamp = gmdate('Y-m-d\TH:i:s+00:00', $now - 86400);
+$expRow = ['Product Name' => 'رب شیشه چین چین ۸۰۰ گرم', 'Brand' => 'چین چین', 'Variation Type' => '',
+    'Weight' => '۸۰۰ گرم', 'Latest Offer ID' => 'exp-offer', 'Consumer Price' => '100000', 'Product ID' => 'exp-1', 'Sale Price' => '50000'];
+$curRow = ['Product Name' => 'رب خوشاب ۸۰۰ گرم', 'Brand' => 'خوشاب', 'Variation Type' => '',
+    'Weight' => '۸۰۰ گرم', 'Latest Offer ID' => 'cur-offer', 'Consumer Price' => '120000', 'Product ID' => 'cur-1', 'Sale Price' => '60000'];
+$GLOBALS['sheets']['Products'][] = array_values($expRow);
+$GLOBALS['sheets']['Products'][] = array_values($curRow);
+// The Offers sheet needs the full timestamp columns for the evidence
+// judgement (14-day clock); short rows map missing columns to ''.
+$offerHeaders = ['Offer ID', 'Product Name', 'Consumer Price', 'Actual Price', 'Message Timestamp',
+    'Source Timestamp Basis', 'Source Post Updated At', 'Owner Decision ID', 'Owner Decision At'];
+$GLOBALS['sheets']['Offers'] = [$offerHeaders,
+    ['tea-offer', 'چای بهاران ارل گری ۵۰۰ گرم، ۲۴ عددی', '', '', '', '', '', '', ''],
+    ['coffee-offer', 'قهوه بلک تیمز ۴۰ عددی', '', '', '', '', '', '', ''],
+    ['rani-offer', 'آبمیوه رانی هلو ۲۴۰ میل', '', '', '', '', '', '', ''],
+    ['exp-offer', 'رب شیشه چین چین ۸۰۰ گرم', '100000', '', $oldStamp, 'supplier_channel_update', $oldStamp, '', ''],
+    ['cur-offer', 'رب خوشاب ۸۰۰ گرم', '120000', '', $freshStamp, 'supplier_channel_update', $freshStamp, '', '']];
+$expIdentity = molavi_domain_market_identity($expRow);
+$curIdentity = molavi_domain_market_identity($curRow);
+check_rule5(molavi_domain_auto99_market_expired_price($expRow,
+    ['Offer ID' => 'exp-offer', 'Consumer Price' => '100000', 'Actual Price' => '',
+     'Message Timestamp' => $oldStamp, 'Source Timestamp Basis' => 'supplier_channel_update',
+     'Source Post Updated At' => $oldStamp, 'Owner Decision ID' => '', 'Owner Decision At' => ''], $now) === true,
+    'the 20-day-old fixture price is expired (14-day clock)');
+check_rule5(molavi_domain_auto99_market_expired_price($curRow,
+    ['Offer ID' => 'cur-offer', 'Consumer Price' => '120000', 'Actual Price' => '',
+     'Message Timestamp' => $freshStamp, 'Source Timestamp Basis' => 'supplier_channel_update',
+     'Source Post Updated At' => $freshStamp, 'Owner Decision ID' => '', 'Owner Decision At' => ''], $now) === false,
+    'the 1-day-old fixture price is not expired');
+$expQuote = ['title' => 'رب شیشه چین چین ۸۰۰ گرم', 'url' => 'https://torob.com/p/11111111-2222-3333-4444-555555555555/x/',
+    'merchant' => 'torob', 'provider' => 'torob', 'pack_count' => 1,
+    'price' => 70000, 'current_price' => 70000, 'regular_price' => 70000, 'regular_unit_price' => 70000, 'unit_price' => 70000,
+    'regular_price_basis' => 'page_listing', 'verified' => 'page', 'verified_at' => $now - 60];
+$curQuote = ['title' => 'رب خوشاب ۸۰۰ گرم', 'url' => 'https://torob.com/p/22222222-3333-4444-5555-666666666666/x/',
+    'merchant' => 'torob', 'provider' => 'torob', 'pack_count' => 1,
+    'price' => 80000, 'current_price' => 80000, 'regular_price' => 80000, 'regular_unit_price' => 80000, 'unit_price' => 80000,
+    'regular_price_basis' => 'page_listing', 'verified' => 'page', 'verified_at' => $now - 60];
+molavi_domain_tx('reference', static function (SQLite3 $db) use ($expIdentity, $expQuote, $curIdentity, $curQuote, $now): void {
+    foreach ([[$expIdentity, [$expQuote]], [$curIdentity, [$curQuote]]] as [$idn, $quotes]) {
+        molavi_domain_sql($db, "INSERT INTO market_price_lookups(lookup_key,identity_json,state,next_at,checked_at,candidates_json)
+            VALUES(?,?,'ready',?,?,?)",
+            [molavi_domain_hash($idn), molavi_domain_json($idn), $now, $now - 60, molavi_domain_json($quotes)]);
+    }
+});
+$renewal = molavi_domain_auto99_rule5_tick($now, false, 5);
+$renewedIds = array_column($renewal['adopted'] ?? [], 'product_id');
+check_rule5($renewedIds === ['exp-1'],
+    'live tick adopts the expired-price product (and only it) from a verified page quote');
+$expSource = molavi_domain_market_source_rows()['product:exp-1'] ?? null;
+check_rule5(($expSource['url'] ?? '') === 'https://torob.com/p/11111111-2222-3333-4444-555555555555/x/'
+    && (int)($expSource['regular_price'] ?? 0) === 70000,
+    'the expired-price pick becomes the market source with the page-listing regular price');
+check_rule5(!isset(molavi_domain_market_source_rows()['product:cur-1']),
+    'no market source is written for the current-price product');
+$expMatch = molavi_domain_read('reference', static fn(SQLite3 $db) =>
+    molavi_domain_row($db, "SELECT * FROM reference_product_matches WHERE product_id='exp-1' AND source='market'"));
+check_rule5($expMatch !== null && ($expMatch['status'] ?? '') === 'active'
+    && ($expMatch['match_basis'] ?? '') === 'auto_discovery'
+    && (int)($expMatch['regular_price'] ?? 0) === 70000,
+    'the expired-price pick becomes the kept market match (active, auto_discovery)');
 
 foreach (glob(MOLAVI_STATE_ROOT.'/*') as $file) unlink($file);
 rmdir(MOLAVI_STATE_ROOT);
