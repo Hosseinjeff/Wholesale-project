@@ -7,19 +7,22 @@ with the same task names the pipeline already uses: ``extract``, ``match``,
 ``embed``.
 
 Pool (free tiers only, no billing anywhere):
-  Google: gemini-3.5-flash-lite, gemini-embedding-001 (embed only),
-          gemma-4-26b (in the pool config, LAST — probed live 2026-11-30:
-          Gemma 404s for this project's Google key, so the router treats
-          a 404 as "unavailable" and falls back, never hard-fails).
+  Google: gemini-3.1-flash-lite, gemini-3.5-flash-lite,
+          gemini-embedding-001 (embed only).
+          gemma-4-26b was REMOVED 2026-12-05: it 404s for this project's
+          Google key (probed 2026-11-30, confirmed twice in the
+          2026-12-05 liveness test) and wasted a fallback step on every
+          Google-lane exhaustion.
           gemini-2.5-flash is NOT in this pool: it is reserved for
           grounding (task 'market') only (owner decision 2026-12-01) —
           the only free model that grounds, and a grounding 429 blocks
           its whole shared budget bucket until reset.
           Indexed Google keys (G-01, G-02, ...; owner key-indexing plan
           2026-12-01): extra Google accounts, each with its own Secure
-          Vault entry, serving extract/match only — 3.5-flash-lite then
-          3.8-flash, right after the workspace Google slots. Never
-          2.5-flash (new accounts do not get it), never grounding.
+          Vault entry, serving extract/match only — 3.1-flash-lite,
+          3.5-flash-lite, 3.6-flash, 4-hydrogen, then 3.8-flash, right
+          after the workspace Google slots. Never 2.5-flash (new
+          accounts do not get it), never grounding.
   Groq:   openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b
           (exact IDs from a live --list-models call, 2026-11-30).
   NVIDIA NIM: minimaxai/minimax-m3.1-flash, z-ai/glm-5.3-flash
@@ -297,14 +300,18 @@ CACHEABLE_TASKS = ("extract", "match")
 # (owner decision 2026-12-01): it is the only free model that grounds,
 # and a grounding 429 blocks its whole shared budget bucket until reset.
 # It must never appear here for extract/match — the Google fallback for
-# those tasks is 3.5-flash-lite + gemma-4-26b. Grounding never goes
+# those tasks is 3.1-flash-lite + 3.5-flash-lite. Grounding never goes
 # through this pool (gemini.py grounded_generate, task 'market').
+# 3.1-flash-lite first: verified 2026-12-05 (200 in 1.9 s on the
+# workspace key; Railway GOOGLE_FREE_MODELS lists it qualified, rpm 12
+# / rpd 450 — 9x the 3.5 lane). gemma-4-26b REMOVED 2026-12-05: it 404s
+# for this project's key (probed 2026-11-30, confirmed twice in the
+# 2026-12-05 liveness test) and wasted a fallback step on every
+# Google-lane exhaustion.
 GOOGLE_MODELS = [
-    {"provider": "google", "model": "gemini-3.5-flash-lite",
+    {"provider": "google", "model": "gemini-3.1-flash-lite",
      "tasks": ["extract", "match"]},
-    # Gemma last: 404 for this project's key (probed 2026-11-30). The router
-    # treats 404 as unavailable and falls back; never a hard requirement.
-    {"provider": "google", "model": "gemma-4-26b",
+    {"provider": "google", "model": "gemini-3.5-flash-lite",
      "tasks": ["extract", "match"]},
 ]
 
@@ -323,51 +330,81 @@ GOOGLE_MODELS = [
 # verified config for the same model (rpm 3, tpm 50000, rpd 50 — LIVE
 # Railway config, 2026-12-01); gemini-3.8-flash uses the same values
 # provisionally (no verified config exists for it — it 503'd on first
-# probe). tpd 200000 is a generous guardrail that never binds (rpd 50
-# binds first at pipeline volumes). The provider's 429 is the binding
-# limit; raise the guardrails only after live 429s show the real
-# per-account caps. To add a key:
+# probe). gemini-3.1-flash-lite has its VERIFIED budget in
+# GOOGLE_KEY_MODEL_BUDGETS below (rpm 12, tpm 200000, rpd 450 — the
+# workspace GOOGLE_FREE_MODELS config, 2026-12-05 liveness test);
+# gemini-3.6-flash and gemini-4-hydrogen use the same-as-3.8 values
+# provisionally (no verified budget — both answered fast in the
+# 2026-12-05 liveness test: 3.6 in 1.6 s, 4-hydrogen in 3.8 s).
+# tpd 200000 is a generous guardrail that never binds (rpd 50 binds
+# first at pipeline volumes). The provider's 429 is the binding limit;
+# raise the guardrails only after live 429s show the real per-account
+# caps. Within a lane the try-order is 3.1, 3.5, 3.6, 4-hydrogen, 3.8:
+# the fast lanes first, the slow 3.8-flash (17-55 s) last. To add a key:
 # one GOOGLE_KEY_LANES entry (index + connector); the pool entries,
 # orders and status follow. The pool id for a lane is
 # "<index>/<model>" (e.g. "G-01/gemini-3.5-flash-lite"), so the ledger
 # and the status readout count usage per key.
 GOOGLE_KEY_LANES = [
     {"index": "G-01", "connector": "custom.google-g1",
-     "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+     "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.8-flash"],
      "tasks": ["extract", "match"], "rpm": 3, "tpm": 50000, "rpd": 50,
      "tpd": 200000},
     {"index": "G-02", "connector": "custom.google-g2",
-     "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+     "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.8-flash"],
      "tasks": ["extract", "match"], "rpm": 3, "tpm": 50000, "rpd": 50,
      "tpd": 200000},
     {"index": "G-03", "connector": "custom.google-g3",
-     "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+     "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.8-flash"],
      "tasks": ["extract", "match"], "rpm": 3, "tpm": 50000, "rpd": 50,
      "tpd": 200000},
     {"index": "G-04", "connector": "custom.google-g4",
-     "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+     "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.8-flash"],
      "tasks": ["extract", "match"], "rpm": 3, "tpm": 50000, "rpd": 50,
      "tpd": 200000},
     {"index": "G-05", "connector": "custom.google-g5",
-     "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+     "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.8-flash"],
      "tasks": ["extract", "match"], "rpm": 3, "tpm": 50000, "rpd": 50,
      "tpd": 200000},
     {"index": "G-06", "connector": "custom.google-g6",
-     "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+     "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.8-flash"],
      "tasks": ["extract", "match"], "rpm": 3, "tpm": 50000, "rpd": 50,
      "tpd": 200000},
     {"index": "G-07", "connector": "custom.google-g7",
-     "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
+     "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.8-flash"],
      "tasks": ["extract", "match"], "rpm": 3, "tpm": 50000, "rpd": 50,
      "tpd": 200000},
 ]
 GOOGLE_KEY_USER_AGENT = "Mozilla/5.0 Muse/1.0"
+
+# Per-model budget overrides for the key lanes (verified 2026-12-05
+# liveness test): 3.1-flash-lite's workspace config is verified (rpm 12,
+# tpm 200000, rpd 450); 3.6-flash and 4-hydrogen have no verified budget
+# and use the lane's provisional same-as-3.8 guardrails pending live 429s.
+GOOGLE_KEY_MODEL_BUDGETS = {
+    "gemini-3.1-flash-lite": {"rpm": 12, "tpm": 200000, "rpd": 450,
+                              "tpd": 200000},
+}
+
+# Reasoning key-lane models (verified 2026-12-05): gemini-3.6-flash and
+# gemini-4-hydrogen spend ~60 thinking tokens before answering
+# (thoughtsTokenCount in usageMetadata), so a small maxOutputTokens
+# budget is consumed by thinking and the reply comes back MAX_TOKENS
+# (4-hydrogen returned EMPTY text at max_tokens=64). The transport
+# floors them at 256, like NIM's minimax / OpenRouter's reasoning
+# models; the cap is a ceiling, not a target, so it costs nothing when
+# the reply is short. 3.5-flash-lite and 3.8-flash show no thinking
+# tokens and are not floored.
+GOOGLE_KEY_REASONING_MODELS = frozenset({"gemini-3.6-flash",
+                                         "gemini-4-hydrogen"})
+GOOGLE_KEY_REASONING_MIN_TOKENS = 256
 
 
 def _google_key_pool_entries():
     entries = []
     for lane in GOOGLE_KEY_LANES:
         for model in lane["models"]:
+            budget = GOOGLE_KEY_MODEL_BUDGETS.get(model, lane)
             entries.append({
                 "provider": "google-key",
                 "model": f"{lane['index']}/{model}",
@@ -375,8 +412,8 @@ def _google_key_pool_entries():
                 "connector": lane["connector"],
                 "key_model": model,
                 "tasks": list(lane["tasks"]),
-                "rpm": lane["rpm"], "tpm": lane["tpm"],
-                "rpd": lane["rpd"], "tpd": lane["tpd"],
+                "rpm": budget["rpm"], "tpm": budget["tpm"],
+                "rpd": budget["rpd"], "tpd": budget["tpd"],
             })
     return entries
 
@@ -642,7 +679,7 @@ class MultiProviderRouter:
         """The "current" (workspace key) entry for key_index_status().
 
         Aggregates the FreeGoogleRouter's per-model status for the
-        pool's workspace Google slots (3.5-flash-lite, gemma-4-26b).
+        pool's workspace Google slots (3.1-flash-lite, 3.5-flash-lite).
         Never raises: a ledger failure must not break the status route.
         """
         models = []
@@ -1057,6 +1094,12 @@ class MultiProviderRouter:
             raise ModelUnavailable(
                 f"google-key {index} never serves grounding or "
                 f"gemini-2.5-flash")
+        # Reasoning models (3.6-flash, 4-hydrogen) spend ~60 thinking
+        # tokens before answering: floor their max_tokens at 256 (see
+        # GOOGLE_KEY_REASONING_MODELS), or the reply comes back
+        # MAX_TOKENS — or empty — on a small budget.
+        if model in GOOGLE_KEY_REASONING_MODELS:
+            max_tokens = max(max_tokens, GOOGLE_KEY_REASONING_MIN_TOKENS)
         url = url_with_surrogate_query_param(
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{urllib.parse.quote(model, safe='-._')}:generateContent",
@@ -1145,9 +1188,9 @@ class MultiProviderRouter:
         """Reorder the Google key-lane block within ``order`` by today's
         usage (least-used lane first), so load spreads across keys and
         no single key hits its cap first. Only the key lanes move, and
-        only relative to each other: lite stays before 3.8-flash within
-        a lane, the block stays where the static order puts it, and the
-        provider-level order is untouched. Ties keep the static order.
+        only relative to each other: the within-lane model order (3.1
+        first, 3.8-flash last) is preserved, the block stays where the
+        static order puts it, and the provider-level order is untouched. Ties keep the static order.
         Any ledger failure falls back to the static order — ordering
         must never break a call.
         """

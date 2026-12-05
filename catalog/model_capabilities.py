@@ -63,11 +63,32 @@ GOOGLE_KEY_INDEXES = [
     {"index": "G-06", "connector": "custom.google-g6"},
     {"index": "G-07", "connector": "custom.google-g7"},
 ]
-GOOGLE_KEY_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+# Order inside a lane is the try-order: 3.1 first (verified 2026-12-05
+# liveness test: 1-2 s, workspace config rpm 12 / rpd 450 — 9x the 3.5
+# lane), 3.5 second (proven lane), 3.6 and 4-hydrogen next (fast live
+# probes, provisional budgets), 3.8 last (17-55 s per call).
+GOOGLE_KEY_MODELS = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite",
+                     "gemini-3.6-flash", "gemini-4-hydrogen",
+                     "gemini-3.8-flash"]
 # Per-model guardrails for a key lane (mirrors the workspace lane's
 # verified config for the same model; the provider's 429 is the binding
-# limit). A 2-model lane's per-key rpd_limit is the sum (100).
+# limit). A lane's per-key rpd_limit is the sum over its models.
 GOOGLE_KEY_BUDGET = {"rpm": 3, "tpm": 50000, "rpd": 50, "tpd": 200000}
+# Per-model overrides (verified 2026-12-05 liveness test,
+# hidden_files/model-liveness-test-2026-12-05.md): 3.1's workspace
+# config is verified (rpm 12, tpm 200000, rpd 450); 3.6 and 4-hydrogen
+# have no verified budget — they use the provisional same-as-3.8
+# guardrails above pending live 429s.
+GOOGLE_KEY_MODEL_BUDGETS = {
+    "gemini-3.1-flash-lite": {"rpm": 12, "tpm": 200000, "rpd": 450,
+                              "tpd": 200000},
+}
+# Reasoning key-lane models (verified 2026-12-05): 3.6-flash and
+# 4-hydrogen spend ~60 thinking tokens before answering
+# (thoughtsTokenCount in usageMetadata), so the transport floors their
+# max_tokens at 256 — the "reasons" flag on their registry entries.
+GOOGLE_KEY_REASONING_MODELS = frozenset({"gemini-3.6-flash",
+                                         "gemini-4-hydrogen"})
 
 # The grounding reservation, as data. gemini-2.5-flash is the only free
 # model that grounds, and only on the workspace (project's own) key:
@@ -187,28 +208,34 @@ CAPABILITIES = [
     # Google workspace key (the project's own key). Budget is enforced
     # inside FreeGoogleRouter (google_quota.py), so rpm/tpm/rpd/tpd
     # are None here — the router does not double-enforce them.
-    # gemma-4-26b 404s for this project's key (probed 2026-11-30);
-    # the router treats 404 as unavailable and falls back.
+    # gemma-4-26b was REMOVED 2026-12-05: it 404s for this project's
+    # key (probed 2026-11-30, confirmed twice in the 2026-12-05
+    # liveness test) and wasted a fallback step on every Google-lane
+    # exhaustion. 3.1-flash-lite is first: verified 2026-12-05 (200 in
+    # 1.9 s on the workspace key; Railway GOOGLE_FREE_MODELS lists it
+    # qualified, rpm 12 / rpd 450).
+    _entry("google", "gemini-3.1-flash-lite", [TASK_EXTRACT, TASK_MATCH],
+           key="workspace",
+           notes="Workspace-key Google slot; budget enforced by "
+                 "FreeGoogleRouter ledger. Verified 2026-12-05: 200 in "
+                 "1.9 s; Railway config rpm 12 / rpd 450."),
     _entry("google", "gemini-3.5-flash-lite", [TASK_EXTRACT, TASK_MATCH],
            key="workspace",
            notes="Workspace-key Google slot; budget enforced by "
                  "FreeGoogleRouter ledger."),
-    _entry("google", "gemma-4-26b", [TASK_EXTRACT, TASK_MATCH],
-           key="workspace",
-           notes="LAST Google slot; budget enforced by FreeGoogleRouter "
-                 "ledger. 404 for this project's key (probed 2026-11-30) "
-                 "— falls back, never hard-fails."),
 ]
 
 # Indexed Google key lanes (G-01..G-07): one entry per (index, model).
 # Extract/match ONLY — never grounding, never gemini-2.5-flash.
 for _lane in GOOGLE_KEY_INDEXES:
     for _model in GOOGLE_KEY_MODELS:
+        _budget = GOOGLE_KEY_MODEL_BUDGETS.get(_model, GOOGLE_KEY_BUDGET)
         CAPABILITIES.append(_entry(
             "google-key", f"{_lane['index']}/{_model}",
             [TASK_EXTRACT, TASK_MATCH],
-            rpm=GOOGLE_KEY_BUDGET["rpm"], tpm=GOOGLE_KEY_BUDGET["tpm"],
-            rpd=GOOGLE_KEY_BUDGET["rpd"], tpd=GOOGLE_KEY_BUDGET["tpd"],
+            reasons=_model in GOOGLE_KEY_REASONING_MODELS,
+            rpm=_budget["rpm"], tpm=_budget["tpm"],
+            rpd=_budget["rpd"], tpd=_budget["tpd"],
             quota_scope="per-account (this key only)",
             key=_lane["index"], connector=_lane["connector"],
             notes="Indexed key lane; overflow only (after the workspace "

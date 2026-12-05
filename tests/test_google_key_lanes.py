@@ -29,19 +29,40 @@ from catalog.model_router import (
     ModelUnavailable, MultiProviderRouter,
 )
 
+G01_31 = "G-01/gemini-3.1-flash-lite"
 G01_LITE = "G-01/gemini-3.5-flash-lite"
+G01_36 = "G-01/gemini-3.6-flash"
+G01_H2 = "G-01/gemini-4-hydrogen"
 G01_38 = "G-01/gemini-3.8-flash"
+G02_31 = "G-02/gemini-3.1-flash-lite"
 G02_LITE = "G-02/gemini-3.5-flash-lite"
+G02_36 = "G-02/gemini-3.6-flash"
+G02_H2 = "G-02/gemini-4-hydrogen"
 G02_38 = "G-02/gemini-3.8-flash"
+G03_31 = "G-03/gemini-3.1-flash-lite"
 G03_LITE = "G-03/gemini-3.5-flash-lite"
+G03_36 = "G-03/gemini-3.6-flash"
+G03_H2 = "G-03/gemini-4-hydrogen"
 G03_38 = "G-03/gemini-3.8-flash"
+G04_31 = "G-04/gemini-3.1-flash-lite"
 G04_LITE = "G-04/gemini-3.5-flash-lite"
+G04_36 = "G-04/gemini-3.6-flash"
+G04_H2 = "G-04/gemini-4-hydrogen"
 G04_38 = "G-04/gemini-3.8-flash"
+G05_31 = "G-05/gemini-3.1-flash-lite"
 G05_LITE = "G-05/gemini-3.5-flash-lite"
+G05_36 = "G-05/gemini-3.6-flash"
+G05_H2 = "G-05/gemini-4-hydrogen"
 G05_38 = "G-05/gemini-3.8-flash"
+G06_31 = "G-06/gemini-3.1-flash-lite"
 G06_LITE = "G-06/gemini-3.5-flash-lite"
+G06_36 = "G-06/gemini-3.6-flash"
+G06_H2 = "G-06/gemini-4-hydrogen"
 G06_38 = "G-06/gemini-3.8-flash"
+G07_31 = "G-07/gemini-3.1-flash-lite"
 G07_LITE = "G-07/gemini-3.5-flash-lite"
+G07_36 = "G-07/gemini-3.6-flash"
+G07_H2 = "G-07/gemini-4-hydrogen"
 G07_38 = "G-07/gemini-3.8-flash"
 RESERVED = "gemini-2.5-flash"
 
@@ -228,14 +249,19 @@ class ConfigTests(RouterFixture):
         for lane in GOOGLE_KEY_LANES:
             self.assertEqual(lane["tasks"], ["extract", "match"])
             self.assertEqual(lane["models"],
-                             ["gemini-3.5-flash-lite", "gemini-3.8-flash"])
+                             ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite",
+                              "gemini-3.6-flash", "gemini-4-hydrogen",
+                              "gemini-3.8-flash"])
 
     def test_pool_entries_carry_the_index(self):
         self.assertEqual([m["model"] for m in GOOGLE_KEY_MODELS],
-                         [G01_LITE, G01_38, G02_LITE, G02_38,
-                          G03_LITE, G03_38, G04_LITE, G04_38,
-                          G05_LITE, G05_38, G06_LITE, G06_38,
-                          G07_LITE, G07_38])
+                         [G01_31, G01_LITE, G01_36, G01_H2, G01_38,
+                          G02_31, G02_LITE, G02_36, G02_H2, G02_38,
+                          G03_31, G03_LITE, G03_36, G03_H2, G03_38,
+                          G04_31, G04_LITE, G04_36, G04_H2, G04_38,
+                          G05_31, G05_LITE, G05_36, G05_H2, G05_38,
+                          G06_31, G06_LITE, G06_36, G06_H2, G06_38,
+                          G07_31, G07_LITE, G07_36, G07_H2, G07_38])
         for entry in GOOGLE_KEY_MODELS:
             self.assertEqual(entry["provider"], "google-key")
             self.assertEqual(entry["tasks"], ["extract", "match"])
@@ -250,20 +276,42 @@ class ConfigTests(RouterFixture):
     def test_key_lanes_sit_after_workspace_google_in_both_orders(self):
         for task in ("extract", "match"):
             order = TASK_ORDERS[task]
-            self.assertLess(order.index("gemma-4-26b"), order.index(G01_LITE))
-            self.assertLess(order.index(G01_LITE), order.index(G01_38))
-            self.assertLess(order.index(G01_38), order.index(G02_LITE))
-            self.assertLess(order.index(G02_LITE), order.index(G02_38))
-            self.assertLess(order.index(G02_38), order.index(G03_LITE))
-            self.assertLess(order.index(G03_LITE), order.index(G03_38))
-            self.assertLess(order.index(G03_38), order.index(G04_LITE))
-            self.assertLess(order.index(G04_LITE), order.index(G04_38))
-            self.assertLess(order.index(G04_38), order.index(G05_LITE))
-            self.assertLess(order.index(G05_LITE), order.index(G05_38))
-            self.assertLess(order.index(G05_38), order.index(G06_LITE))
-            self.assertLess(order.index(G06_LITE), order.index(G06_38))
-            self.assertLess(order.index(G06_38), order.index(G07_LITE))
-            self.assertLess(order.index(G07_LITE), order.index(G07_38))
+            self.assertLess(order.index("gemini-3.1-flash-lite"),
+                            order.index(G01_31))
+            self.assertLess(order.index(G01_31), order.index(G01_LITE))
+            self.assertLess(order.index(G01_LITE), order.index(G01_36))
+            self.assertLess(order.index(G01_36), order.index(G01_H2))
+            self.assertLess(order.index(G01_H2), order.index(G01_38))
+            self.assertLess(order.index(G01_38), order.index(G02_31))
+            self.assertLess(order.index(G02_31), order.index(G02_LITE))
+            self.assertLess(order.index(G02_LITE), order.index(G02_36))
+            self.assertLess(order.index(G02_36), order.index(G02_H2))
+            self.assertLess(order.index(G02_H2), order.index(G02_38))
+            self.assertLess(order.index(G02_38), order.index(G03_31))
+            self.assertLess(order.index(G03_31), order.index(G03_LITE))
+            self.assertLess(order.index(G03_LITE), order.index(G03_36))
+            self.assertLess(order.index(G03_36), order.index(G03_H2))
+            self.assertLess(order.index(G03_H2), order.index(G03_38))
+            self.assertLess(order.index(G03_38), order.index(G04_31))
+            self.assertLess(order.index(G04_31), order.index(G04_LITE))
+            self.assertLess(order.index(G04_LITE), order.index(G04_36))
+            self.assertLess(order.index(G04_36), order.index(G04_H2))
+            self.assertLess(order.index(G04_H2), order.index(G04_38))
+            self.assertLess(order.index(G04_38), order.index(G05_31))
+            self.assertLess(order.index(G05_31), order.index(G05_LITE))
+            self.assertLess(order.index(G05_LITE), order.index(G05_36))
+            self.assertLess(order.index(G05_36), order.index(G05_H2))
+            self.assertLess(order.index(G05_H2), order.index(G05_38))
+            self.assertLess(order.index(G05_38), order.index(G06_31))
+            self.assertLess(order.index(G06_31), order.index(G06_LITE))
+            self.assertLess(order.index(G06_LITE), order.index(G06_36))
+            self.assertLess(order.index(G06_36), order.index(G06_H2))
+            self.assertLess(order.index(G06_H2), order.index(G06_38))
+            self.assertLess(order.index(G06_38), order.index(G07_31))
+            self.assertLess(order.index(G07_31), order.index(G07_LITE))
+            self.assertLess(order.index(G07_LITE), order.index(G07_36))
+            self.assertLess(order.index(G07_36), order.index(G07_H2))
+            self.assertLess(order.index(G07_H2), order.index(G07_38))
 
 
 class RoutingTests(RouterFixture):
@@ -271,58 +319,65 @@ class RoutingTests(RouterFixture):
         router = self.router()
         with _FakeKeyTransports(router, {"G-01"}) as fake:
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G01_LITE)
+        self.assertEqual(used, G01_31)
         # The history logs the failed lanes first, then the success.
-        self.assertEqual(router.history[-1], ("extract", G01_LITE, True))
-        self.assertIn(("extract", G01_LITE, True), router.history)
+        self.assertEqual(router.history[-1], ("extract", G01_31, True))
+        self.assertIn(("extract", G01_31, True), router.history)
         self.assertTrue(all(not ok for _t, _m, ok in router.history[:-1]))
         key_attempts = [a[1] for a in fake.attempts if a[0] == "google-key"]
-        self.assertEqual(key_attempts, [G01_LITE])
+        self.assertEqual(key_attempts, [G01_31])
 
     def test_g02_serves_extract_when_g01_is_down(self):
         router = self.router()
         with _FakeKeyTransports(router, {"G-02"}) as fake:
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G02_LITE)
+        self.assertEqual(used, G02_31)
         key_attempts = [a[1] for a in fake.attempts if a[0] == "google-key"]
-        self.assertEqual(key_attempts, [G01_LITE, G01_38, G02_LITE])
+        self.assertEqual(key_attempts,
+                         [G01_31, G01_LITE, G01_36, G01_H2, G01_38,
+                          G02_31])
 
     def test_g01_serves_match(self):
         router = self.router()
         with _FakeKeyTransports(router, {"G-01"}):
             _text, used = router.generate_text("match", '{"test": true}')
-        self.assertEqual(used, G01_LITE)
-        self.assertEqual(router.history[-1], ("match", G01_LITE, True))
-        self.assertIn(("match", G01_LITE, True), router.history)
+        self.assertEqual(used, G01_31)
+        self.assertEqual(router.history[-1], ("match", G01_31, True))
+        self.assertIn(("match", G01_31, True), router.history)
 
     def test_g03_serves_extract_when_g01_g02_are_down(self):
         router = self.router()
         with _FakeKeyTransports(router, {"G-03"}) as fake:
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G03_LITE)
+        self.assertEqual(used, G03_31)
         key_attempts = [a[1] for a in fake.attempts if a[0] == "google-key"]
         self.assertEqual(key_attempts,
-                         [G01_LITE, G01_38, G02_LITE, G02_38, G03_LITE])
+                         [G01_31, G01_LITE, G01_36, G01_H2, G01_38,
+                          G02_31, G02_LITE, G02_36, G02_H2, G02_38,
+                          G03_31])
 
     def test_g07_serves_extract_when_g01_to_g06_are_down(self):
         router = self.router()
         with _FakeKeyTransports(router, {"G-07"}) as fake:
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G07_LITE)
+        self.assertEqual(used, G07_31)
         key_attempts = [a[1] for a in fake.attempts if a[0] == "google-key"]
         self.assertEqual(key_attempts,
-                         [G01_LITE, G01_38, G02_LITE, G02_38,
-                          G03_LITE, G03_38, G04_LITE, G04_38,
-                          G05_LITE, G05_38, G06_LITE, G06_38,
-                          G07_LITE])
+                         [G01_31, G01_LITE, G01_36, G01_H2, G01_38,
+                          G02_31, G02_LITE, G02_36, G02_H2, G02_38,
+                          G03_31, G03_LITE, G03_36, G03_H2, G03_38,
+                          G04_31, G04_LITE, G04_36, G04_H2, G04_38,
+                          G05_31, G05_LITE, G05_36, G05_H2, G05_38,
+                          G06_31, G06_LITE, G06_36, G06_H2, G06_38,
+                          G07_31])
 
     def test_g05_serves_match(self):
         router = self.router()
         with _FakeKeyTransports(router, {"G-05"}):
             _text, used = router.generate_text("match", '{"test": true}')
-        self.assertEqual(used, G05_LITE)
-        self.assertEqual(router.history[-1], ("match", G05_LITE, True))
-        self.assertIn(("match", G05_LITE, True), router.history)
+        self.assertEqual(used, G05_31)
+        self.assertEqual(router.history[-1], ("match", G05_31, True))
+        self.assertIn(("match", G05_31, True), router.history)
 
     def test_grounding_never_reaches_a_key_lane(self):
         router = self.router()
@@ -355,18 +410,18 @@ class UsageAwareOrderingTests(RouterFixture):
         live = {"G-01", "G-02", "G-03", "G-04", "G-05", "G-06", "G-07"}
         with _FakeKeyTransports(router, live) as fake:
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G02_LITE)
+        self.assertEqual(used, G02_31)
         key_attempts = [a[1] for a in fake.attempts if a[0] == "google-key"]
-        self.assertEqual(key_attempts, [G02_LITE])
+        self.assertEqual(key_attempts, [G02_31])
 
     def test_ties_keep_the_static_order(self):
         router = self.router()
         live = {"G-01", "G-02", "G-03", "G-04", "G-05", "G-06", "G-07"}
         with _FakeKeyTransports(router, live) as fake:
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G01_LITE)
+        self.assertEqual(used, G01_31)
         key_attempts = [a[1] for a in fake.attempts if a[0] == "google-key"]
-        self.assertEqual(key_attempts, [G01_LITE])
+        self.assertEqual(key_attempts, [G01_31])
 
     def test_tail_lane_goes_first_when_it_is_the_least_used(self):
         router = self.router()
@@ -376,9 +431,9 @@ class UsageAwareOrderingTests(RouterFixture):
         live = {"G-01", "G-02", "G-03", "G-04", "G-05", "G-06", "G-07"}
         with _FakeKeyTransports(router, live) as fake:
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G07_LITE)
+        self.assertEqual(used, G07_31)
         key_attempts = [a[1] for a in fake.attempts if a[0] == "google-key"]
-        self.assertEqual(key_attempts, [G07_LITE])
+        self.assertEqual(key_attempts, [G07_31])
 
     def test_usage_aware_order_applies_to_match_too(self):
         router = self.router()
@@ -387,7 +442,7 @@ class UsageAwareOrderingTests(RouterFixture):
         live = {"G-01", "G-02", "G-03", "G-04", "G-05", "G-06", "G-07"}
         with _FakeKeyTransports(router, live):
             _text, used = router.generate_text("match", '{"test": true}')
-        self.assertEqual(used, G02_LITE)
+        self.assertEqual(used, G02_31)
 
     def test_explicit_order_pin_is_not_reordered(self):
         router = self.router()
@@ -411,10 +466,13 @@ class UsageAwareOrderingTests(RouterFixture):
         key_entries = [m for m in order
                        if m.startswith("G-0")]
         self.assertEqual(key_entries,
-                         [G04_LITE, G04_38, G05_LITE, G05_38,
-                          G06_LITE, G06_38, G07_LITE, G07_38,
-                          G03_LITE, G03_38, G02_LITE, G02_38,
-                          G01_LITE, G01_38])
+                         [G04_31, G04_LITE, G04_36, G04_H2, G04_38,
+                          G05_31, G05_LITE, G05_36, G05_H2, G05_38,
+                          G06_31, G06_LITE, G06_36, G06_H2, G06_38,
+                          G07_31, G07_LITE, G07_36, G07_H2, G07_38,
+                          G03_31, G03_LITE, G03_36, G03_H2, G03_38,
+                          G02_31, G02_LITE, G02_36, G02_H2, G02_38,
+                          G01_31, G01_LITE, G01_36, G01_H2, G01_38])
         # Everything else stays exactly where the static order puts it.
         static = router.order_for("extract")
         self.assertEqual([m for m in order if not m.startswith("G-0")],
@@ -490,6 +548,32 @@ class TransportTests(RouterFixture):
         self.assertEqual(row["key_index"], "G-07")
         self.assertFalse(row["key_revoked"])
 
+    def test_reasoning_key_models_floor_small_token_budgets_at_256(self):
+        # 3.6-flash and 4-hydrogen spend ~60 thinking tokens before
+        # answering (verified live 2026-12-05: 4-hydrogen returned EMPTY
+        # text at max_tokens=64), so the transport floors their
+        # maxOutputTokens at 256; a non-reasoning lane (3.5-flash-lite)
+        # keeps the caller's small budget.
+        router = self.router()
+        behaviour = {"custom.google-g2": 200}
+        with _FakeOtherTransports(router), \
+                _FakeKeyHTTP(behaviour) as fake:
+            _text, used = router.generate_text(
+                "extract", '{"test": true}', order=[G02_36], max_tokens=64)
+        self.assertEqual(used, G02_36)
+        body = json.loads(fake.requests[0].data.decode("utf-8"))
+        self.assertEqual(body["generationConfig"]["maxOutputTokens"], 256)
+        # A different prompt on purpose: an identical one would be
+        # served from the response cache instead of hitting the lane.
+        behaviour = {"custom.google-g1": 200}
+        with _FakeOtherTransports(router), \
+                _FakeKeyHTTP(behaviour) as fake:
+            _text, used = router.generate_text(
+                "extract", '{"test": 2}', order=[G01_LITE], max_tokens=64)
+        self.assertEqual(used, G01_LITE)
+        body = json.loads(fake.requests[0].data.decode("utf-8"))
+        self.assertEqual(body["generationConfig"]["maxOutputTokens"], 64)
+
 
 class RevocationTests(RouterFixture):
     def test_401_on_g01_revokes_the_index_and_falls_back_to_g02(self):
@@ -497,7 +581,7 @@ class RevocationTests(RouterFixture):
         behaviour = {"custom.google-g1": 401, "custom.google-g2": 200}
         with _FakeOtherTransports(router), _FakeKeyHTTP(behaviour) as fake:
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G02_LITE)
+        self.assertEqual(used, G02_31)
         self.assertTrue(router._key_index_revoked("G-01"))
         self.assertFalse(router._key_index_revoked("G-02"))
         self.assertEqual([c for _u, c, _h in fake.surrogate_calls],
@@ -512,7 +596,7 @@ class RevocationTests(RouterFixture):
         with _FakeOtherTransports(router), \
                 _FakeKeyHTTP(behaviour) as fake2:
             _text, used = router.generate_text("extract", '{"test": 2}')
-        self.assertEqual(used, G03_LITE)
+        self.assertEqual(used, G03_31)
         self.assertEqual([c for _u, c, _h in fake2.surrogate_calls],
                          ["custom.google-g3"])
 
@@ -524,15 +608,16 @@ class RevocationTests(RouterFixture):
                      "custom.google-g3": 401, "custom.google-g4": 200}
         with _FakeOtherTransports(router), _FakeKeyHTTP(behaviour) as fake:
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G04_LITE)
+        self.assertEqual(used, G04_31)
         self.assertTrue(router._key_index_revoked("G-03"))
         self.assertFalse(router._key_index_revoked("G-01"))
         self.assertFalse(router._key_index_revoked("G-02"))
         self.assertFalse(router._key_index_revoked("G-04"))
+        # Each 429 lane is tried on all five of its models before the
+        # router moves on; the 401 lane revokes on its first model.
         self.assertEqual([c for _u, c, _h in fake.surrogate_calls],
-                         ["custom.google-g1", "custom.google-g1",
-                          "custom.google-g2", "custom.google-g2",
-                          "custom.google-g3", "custom.google-g4"])
+                         ["custom.google-g1"] * 5 + ["custom.google-g2"] * 5 +
+                         ["custom.google-g3", "custom.google-g4"])
 
     def test_401_on_g06_revokes_the_index_and_falls_back_to_g07(self):
         router = self.router()
@@ -542,7 +627,7 @@ class RevocationTests(RouterFixture):
                      "custom.google-g7": 200}
         with _FakeOtherTransports(router), _FakeKeyHTTP(behaviour):
             _text, used = router.generate_text("extract", '{"test": true}')
-        self.assertEqual(used, G07_LITE)
+        self.assertEqual(used, G07_31)
         self.assertTrue(router._key_index_revoked("G-06"))
         self.assertFalse(router._key_index_revoked("G-07"))
 
@@ -639,22 +724,22 @@ class StatusTests(RouterFixture):
         g07_models = {m["model"]: m for m in by_index["G-07"]["models"]}
         self.assertEqual(g07_models[G07_LITE]["rpd_used"], 1)
         # Per-index aggregates: calls today, quota used and remaining
-        # against the per-key guardrails (2 models x rpd 50 = 100).
+        # against the per-key guardrails (5 models: 450 + 4 x 50 = 650).
         g01_summary = by_index["G-01"]
         self.assertEqual(g01_summary["calls_today"], 3)
         self.assertEqual(g01_summary["tokens_today"], 250)
         self.assertEqual(g01_summary["rpd_used"], 3)
-        self.assertEqual(g01_summary["rpd_limit"], 100)
-        self.assertEqual(g01_summary["rpd_remaining"], 97)
+        self.assertEqual(g01_summary["rpd_limit"], 650)
+        self.assertEqual(g01_summary["rpd_remaining"], 647)
         g07_summary = by_index["G-07"]
         self.assertEqual(g07_summary["calls_today"], 1)
-        self.assertEqual(g07_summary["rpd_remaining"], 99)
+        self.assertEqual(g07_summary["rpd_remaining"], 649)
         # An untouched lane reports zero use and the full guardrail.
         g04_summary = by_index["G-04"]
         self.assertEqual(g04_summary["calls_today"], 0)
         self.assertEqual(g04_summary["rpd_used"], 0)
-        self.assertEqual(g04_summary["rpd_limit"], 100)
-        self.assertEqual(g04_summary["rpd_remaining"], 100)
+        self.assertEqual(g04_summary["rpd_limit"], 650)
+        self.assertEqual(g04_summary["rpd_remaining"], 650)
         # The "current" (workspace key) entry: no google_router in
         # these tests, so its limits are unknown (None), not zero.
         current = by_index["current"]
@@ -669,12 +754,12 @@ class StatusTests(RouterFixture):
         class _StubGoogleRouter:
             def status(self):
                 return [
-                    {"model": "gemini-3.5-flash-lite", "bucket": "b1",
-                     "tasks": ["extract", "match"], "rpd_limit": 500,
-                     "rpd_used": 7, "rpd_remaining": 493},
-                    {"model": "gemma-4-26b", "bucket": "b2",
+                    {"model": "gemini-3.1-flash-lite", "bucket": "b1",
                      "tasks": ["extract", "match"], "rpd_limit": 500,
                      "rpd_used": 2, "rpd_remaining": 498},
+                    {"model": "gemini-3.5-flash-lite", "bucket": "b2",
+                     "tasks": ["extract", "match"], "rpd_limit": 500,
+                     "rpd_used": 7, "rpd_remaining": 493},
                     # Embedding is a workspace model but not a pool
                     # slot: it must not count toward the current entry.
                     {"model": "gemini-embedding-001", "bucket": "b3",
@@ -695,7 +780,7 @@ class StatusTests(RouterFixture):
         self.assertEqual(current["rpd_limit"], 1000)
         self.assertEqual(current["rpd_remaining"], 991)
         self.assertEqual([m["model"] for m in current["models"]],
-                         ["gemini-3.5-flash-lite", "gemma-4-26b"])
+                         ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"])
 
     def test_status_summary_shows_a_revocation(self):
         router = self.router()
