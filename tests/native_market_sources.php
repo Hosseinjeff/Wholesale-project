@@ -183,6 +183,13 @@ molavi_domain_market_supplement_run($now,$call,static fn($url,$id)=>null);
 check_supplement($calls===2,'a finished pass does not run again the same day');
 
 // Run resumes after the cursor: only rows past it are processed.
+// Clean slate: earlier sections leave ready rows behind ($key/$key2,
+// stored quotes, no regular), and under slice 3 those ready rows join
+// the pool — the section must run against exactly the six rows it
+// seeds, or the cursor expectation (pool = six no_match rows) is false.
+molavi_domain_tx('reference', static function (SQLite3 $db): void {
+    molavi_domain_sql($db, 'DELETE FROM market_price_lookups');
+});
 $GLOBALS['options']=[];
 foreach ($keys as $rowKey) supplement_seed_lookup($rowKey,$identities[array_search($rowKey,$keys)],'no_match',$now);
 update_option('molavi_market_supplement_cursor',['day'=>molavi_domain_market_gemini_pacific_day($now),'key'=>$keys[2]],false);
@@ -219,6 +226,14 @@ check_supplement(supplement_lookup($key)['state']==='no_match'
 // Tick hook: Basalam/Tavily find nothing, then the supplement run fills
 // the row via the bridge (the tick no longer calls the grounded route —
 // daily price-check 2026-12-03).
+// Clean slate: earlier sections leave rows with stored quotes behind,
+// and slice 2a's market_run preserves a stored quote on an empty
+// re-check instead of wiping it — the tick must start from a genuine
+// no-quote row, or market_run flips it ready with the old quote and
+// the supplement never fills it (control failure, Dec 7).
+molavi_domain_tx('reference', static function (SQLite3 $db): void {
+    molavi_domain_sql($db, 'DELETE FROM market_price_lookups');
+});
 $GLOBALS['options']=[];
 $GLOBALS['bridge_calls']=[];
 $GLOBALS['bridge_response']=['status'=>200,'body'=>json_encode(['ok'=>true,'results'=>[supplement_result($identity,[supplement_quote()])]])];
