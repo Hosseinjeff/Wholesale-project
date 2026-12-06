@@ -402,7 +402,7 @@ function molavi_domain_market_gemini_store(SQLite3 $db, string $key, array $iden
  * Pacific); on host QuotaDeferred / grounding-unavailable it stops the
  * run and retries tomorrow — it never spins. $call injects the host call
  * (defaults to molavi_domain_market_gemini_call); $check injects the Tier 1
- * page check. Never changes molavi_domain_market_run or the 25/day
+ * page check. Never changes molavi_domain_market_run or the 50/day
  * Basalam budget.
  *
  * DISABLED IN THE TICK (2026-12-03, daily price-check): the tick no longer

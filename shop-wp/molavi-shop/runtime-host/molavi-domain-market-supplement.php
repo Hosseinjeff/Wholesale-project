@@ -188,7 +188,7 @@ function molavi_domain_market_supplement_store(SQLite3 $db, string $key, array $
  * re-calling the host for a batch still in flight. $call injects the host
  * call (defaults to molavi_domain_market_supplement_call); $check injects
  * the Tier 1 page check. Never changes molavi_domain_market_run, the
- * 25/day Basalam budget, or the Gemini run.
+ * 50/day Basalam budget, or the Gemini run.
  *
  * Daily report: every invocation updates the
  * 'molavi_market_daily_report' option {day, checked, with_quotes,
@@ -205,7 +205,7 @@ function molavi_domain_market_supplement_run(int $now, ?callable $call = null, ?
     // Slice 3 (2026-12-07): the pool is no longer no_match/queued only.
     // Ready rows whose quotes went stale (>24 h, Rule 5's window) or
     // that hold no regular-priced quote are re-read too. market_run
-    // re-checks a ready row only about every 2 days (25/day Basalam
+    // re-checks a ready row only about every day (50/day Basalam
     // budget over ~51 ready rows), so most ready rows were unpickable
     // most of the time, and ready-but-regular-less rows were never
     // re-read at all. A re-read is a fresh host fan-out

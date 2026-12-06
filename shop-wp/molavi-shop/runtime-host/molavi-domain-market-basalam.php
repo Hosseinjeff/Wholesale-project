@@ -7,7 +7,7 @@ defined('ABSPATH') || exit;
 // per call (probed 2026-12-01: rows=50 and rows=100 both return 48),
 // so one call with rows=48 reads 4x the old 12-row window. The tick's
 // 6 s timeout and 500 KB response cap are unchanged (48 summaries are
-// ~10-24 KB); one search still costs one unit of the 25/day budget.
+// ~10-24 KB); one search still costs one unit of the 50/day budget.
 const MOLAVI_BASALAM_SEARCH_ROWS = 48;
 
 function molavi_domain_basalam_listing_id(string $url): ?int {

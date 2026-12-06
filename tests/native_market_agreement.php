@@ -256,7 +256,7 @@ check_agreement(($rerun['outcome'] ?? '') === 'agree' && ($rerun['product_id'] ?
 check_agreement($evidence('agree-a')['source_revision'] === $rearmed['source_revision'],
     'the new evidence carries the new revision');
 
-// --- Budget: the seed never bypasses the 25/day market lookup budget ---
+// --- Budget: the seed never bypasses the 50/day market lookup budget ---
 $day = gmdate('Y-m-d', $now);
 db_exec('reference', 'INSERT INTO market_price_budget VALUES(?,?) ON CONFLICT(day) DO UPDATE SET used=excluded.used', [$day, MOLAVI_MARKET_DAILY_LOOKUPS]);
 $fetch = static fn(array $identity, ?string $pinned) => [agreement_quote('https://shop.example/n1', 200000, 1, $now)];

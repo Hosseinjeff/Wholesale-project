@@ -9,7 +9,7 @@
  * already scored quotes_stale because re-check budget went to no_match
  * retries first.
  *
- * Fix 1 — priority -1 starvation: (a) once 15/25 of the day is spent, the
+ * Fix 1 — priority -1 starvation: (a) once 40/50 of the day is spent, the
  *   remaining 10 searches are reserved for first-time searches (never
  *   checked); (b) a -1 row overdue >= 5 days orders as priority
  *   0. An owner-forced row (priority >= 1) still beats the reserve, and
@@ -30,7 +30,7 @@
  * Fix 4 — stale quotes refresh first: at equal (effective) priority the
  *   runner orders ready re-checks before no_match retries.
  *   Daily price-check 2026-12-03: never-searched rows (queued) now run
- *   BEFORE ready re-checks — the old ready-first order spent the 25/day
+ *   BEFORE ready re-checks — the old ready-first order spent the 50/day
  *   Basalam budget on re-checks while 42 first-time searches waited
  *   (audit §6). Order is now queued, then ready, then no_match.
  *
@@ -79,7 +79,7 @@ check_rule6(function_exists('molavi_domain_auto99_market_resolve_orphan')
     'rule 6 functions and constants exist (negative control: fails on pre-fix e10a7cd)');
 check_rule6(MOLAVI_AUTO99_MARKET_FIRST_SEARCH_RESERVE === 10
     && MOLAVI_AUTO99_MARKET_FIRST_SEARCH_OVERDUE_SECONDS === 432000,
-    'reserve is 10 of 25 per day and promotion overdue is 5 days');
+    'reserve is 10 of 50 per day and promotion overdue is 5 days');
 
 $now = time();
 $oldStamp = gmdate('Y-m-d\TH:i:s+00:00', $now - 20 * 86400);
@@ -250,18 +250,18 @@ function picked_key(string $key, int $now): bool {
     return $row !== null && (int)($row['attempted_at'] ?? 0) === $now;
 }
 
-// Fix 1(a) reserve: 15/25 spent, a due priority-0 ready row and a never-checked -1 row.
+// Fix 1(a) reserve: 40/50 spent, a due priority-0 ready row and a never-checked -1 row.
 // Old code picks the priority-0 row; the reserve must pick the -1 row.
-reset_runner_state(15, $now);
+reset_runner_state(40, $now);
 $readyIdn = $teaIdentity;
 $queuedIdn = $coffeeIdentity;
 seed_lookup_row($readyIdn, 'ready', 0, $now - 3600, $now - 90000, [$quote]);
 seed_lookup_row($queuedIdn, 'queued', -1, $now - 5 * 86400, null);
 molavi_domain_market_run($now, $noQuotes);
 check_rule6(picked_key(molavi_domain_hash($queuedIdn), $now) && !picked_key(molavi_domain_hash($readyIdn), $now),
-    'fix 1(a): in the reserve window (15/25 spent) the never-checked -1 row is picked over a due priority-0 row');
+    'fix 1(a): in the reserve window (40/50 spent) the never-checked -1 row is picked over a due priority-0 row');
 
-// Fix 1(b) promotion: 0/25 spent, a -1 row overdue 6 days vs a due priority-0 no_match row.
+// Fix 1(b) promotion: 0/50 spent, a -1 row overdue 6 days vs a due priority-0 no_match row.
 // Old code picks priority 0; the promoted -1 row must win.
 reset_runner_state(0, $now);
 seed_lookup_row($readyIdn, 'no_match', 0, $now - 3600, $now - 8 * 86400);
@@ -288,26 +288,26 @@ check_rule6(picked_key(molavi_domain_hash($readyIdn), $now) && !picked_key(molav
     'fix 4: a ready re-check is picked before an earlier-due no_match retry at the same priority');
 
 // No waste: with no -1 row due, the reserve window still spends the budget on a priority-0 row.
-reset_runner_state(20, $now);
+reset_runner_state(45, $now);
 seed_lookup_row($readyIdn, 'ready', 0, $now - 3600, $now - 90000, [$quote]);
 molavi_domain_market_run($now, $noQuotes);
 check_rule6(picked_key(molavi_domain_hash($readyIdn), $now),
-    'an empty reserve falls through: a priority-0 row still runs at 20/25 spent');
+    'an empty reserve falls through: a priority-0 row still runs at 45/50 spent');
 
 // Owner-forced beats the reserve: a priority-1 row due in the reserve window wins over a -1 row.
-reset_runner_state(20, $now);
+reset_runner_state(40, $now);
 seed_lookup_row($readyIdn, 'queued', 1, $now - 3600, $now - 90000);
 seed_lookup_row($queuedIdn, 'queued', -1, $now - 5 * 86400, null);
 molavi_domain_market_run($now, $noQuotes);
 check_rule6(picked_key(molavi_domain_hash($readyIdn), $now) && !picked_key(molavi_domain_hash($queuedIdn), $now),
     'an owner-forced priority-1 row beats the first-search reserve');
 
-// Budget accounting: a searched row consumes one of the 25; the reserve window opens at 15.
+// Budget accounting: a searched row consumes one of the 50; the reserve window opens at 40.
 $used = molavi_domain_read('reference', static function (SQLite3 $db) use ($now): int {
     $day = gmdate('Y-m-d', $now);
     return (int)(molavi_domain_row($db, 'SELECT used FROM market_price_budget WHERE day=?', [$day])['used'] ?? 0);
 });
-check_rule6($used === 21, 'the last run consumed exactly one budget unit (20 -> 21)');
+check_rule6($used === 41, 'the last run consumed exactly one budget unit (40 -> 41)');
 
 // ---------- Slice 2a: an empty re-check preserves stored quotes ----------
 // A ready row holding a supplement quote whose Basalam re-check finds
@@ -337,6 +337,81 @@ $emptied = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_doma
 check_rule6($emptied !== null && ($emptied['state'] ?? '') === 'no_match'
     && molavi_domain_decode($emptied['candidates_json'] ?? '[]', []) === [],
     'slice 2a: an empty re-check with no stored quotes still goes no_match (nothing to preserve)');
+
+// ---------- Basalam 429 fix (2026-12-07): one 429 pauses the row, not the day ----------
+// A rate limit used to set the whole day's budget to the cap and park the
+// row until tomorrow — one 429 ended Basalam for the day. Now the row is
+// paused 15 minutes, the budget keeps only the one unit the attempt
+// spent, and the next row still runs on the next tick. The provider_auth
+// (401/403) day-kill is untouched: a bad key fails again on every row.
+check_rule6(MOLAVI_MARKET_DAILY_LOOKUPS === 50 && MOLAVI_MARKET_QUOTA_BACKOFF_SECONDS === 900,
+    'basalam 429 fix: the daily cap is 50 and a 429 pauses the row 15 minutes');
+
+// The first fetch 429s, the second finds nothing. The queued row is
+// picked first (queued outranks ready at equal priority), so it takes
+// the 429: it goes 'quota' with next_at +15 min, the budget holds only
+// the one attempted unit (not 50), and the ready row still runs right
+// after — its empty re-check preserves its stored quote (slice 2a).
+$quotaCalls = 0;
+$quotaThenEmpty = static function (array $identity, ?string $pinned) use (&$quotaCalls): array {
+    $quotaCalls++;
+    if ($quotaCalls === 1) throw new MolaviWorkflowError('market_price_quota');
+    return [];
+};
+reset_runner_state(0, $now);
+$quotaChecked = $now - 90000;
+seed_lookup_row($readyIdn, 'ready', 0, $now - 3600, $quotaChecked, [$quote]);
+seed_lookup_row($queuedIdn, 'queued', 0, $now - 3600, null);
+molavi_domain_market_run($now, $quotaThenEmpty);
+$quotaRow = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_row($db,
+    'SELECT * FROM market_price_lookups WHERE lookup_key=?', [molavi_domain_hash($queuedIdn)]));
+$usedAfterQuota = molavi_domain_read('reference', static function (SQLite3 $db) use ($now): int {
+    $day = gmdate('Y-m-d', $now);
+    return (int)(molavi_domain_row($db, 'SELECT used FROM market_price_budget WHERE day=?', [$day])['used'] ?? 0);
+});
+check_rule6($quotaRow !== null && ($quotaRow['state'] ?? '') === 'quota'
+    && (int)($quotaRow['next_at'] ?? 0) === $now + MOLAVI_MARKET_QUOTA_BACKOFF_SECONDS
+    && $usedAfterQuota === 1,
+    'a 429 pauses the row 15 minutes and spends only the one attempted unit (the day is not killed)');
+molavi_domain_market_run($now, $quotaThenEmpty);
+$stillReady = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_row($db,
+    'SELECT * FROM market_price_lookups WHERE lookup_key=?', [molavi_domain_hash($readyIdn)]));
+$usedAfterSecond = molavi_domain_read('reference', static function (SQLite3 $db) use ($now): int {
+    $day = gmdate('Y-m-d', $now);
+    return (int)(molavi_domain_row($db, 'SELECT used FROM market_price_budget WHERE day=?', [$day])['used'] ?? 0);
+});
+check_rule6(picked_key(molavi_domain_hash($readyIdn), $now)
+    && ($stillReady['state'] ?? '') === 'ready'
+    && (int)($stillReady['checked_at'] ?? 0) === $quotaChecked
+    && count(molavi_domain_decode($stillReady['candidates_json'] ?? '[]', [])) === 1
+    && $usedAfterSecond === 2,
+    'a 429 does not stop other rows: the next row still runs and spends one unit (1 -> 2)');
+
+// The 429'd row is retried later, not silently dropped — and the quota
+// run did not count as a success: the row was 'quota' with its old
+// checked_at, and a later fetch that finds a quote makes it ready with
+// the new checked_at.
+reset_runner_state(0, $now);
+seed_lookup_row($readyIdn, 'ready', 0, $now - 3600, $quotaChecked, [$quote]);
+$alwaysQuota = static fn(array $identity, ?string $pinned): array => throw new MolaviWorkflowError('market_price_quota');
+molavi_domain_market_run($now, $alwaysQuota);
+$paused = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_row($db,
+    'SELECT * FROM market_price_lookups WHERE lookup_key=?', [molavi_domain_hash($readyIdn)]));
+check_rule6($paused !== null && ($paused['state'] ?? '') === 'quota'
+    && (int)($paused['checked_at'] ?? 0) === $quotaChecked,
+    'a 429 is not counted as a success: the row stays quota with its old checked_at');
+$later = $now + MOLAVI_MARKET_QUOTA_BACKOFF_SECONDS + 1;
+$GLOBALS['retry_quote'] = $quote;
+$findsQuote = static fn(array $identity, ?string $pinned): array => [$GLOBALS['retry_quote']];
+molavi_domain_market_run($later, $findsQuote);
+$retried = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_row($db,
+    'SELECT * FROM market_price_lookups WHERE lookup_key=?', [molavi_domain_hash($readyIdn)]));
+check_rule6($retried !== null && ($retried['state'] ?? '') === 'ready'
+    && (int)($retried['attempted_at'] ?? 0) === $later
+    && (int)($retried['checked_at'] ?? 0) === $later
+    && count(molavi_domain_decode($retried['candidates_json'] ?? '[]', [])) === 1,
+    'the 429-paused row is retried after its backoff and goes ready when the fetch finds a quote');
+unset($GLOBALS['retry_quote']);
 
 foreach (glob(MOLAVI_STATE_ROOT.'/*') as $file) unlink($file);
 rmdir(MOLAVI_STATE_ROOT);

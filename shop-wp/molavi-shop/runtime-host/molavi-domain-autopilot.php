@@ -1801,7 +1801,7 @@ function molavi_domain_autopilot_rule_market(array $settings,array $tables,float
         $state=(string)($row['state']??'');
         if($state!=='ready') {
             if($state==='no_match')$hold('جست‌وجوی بازار نتیجه‌ای نداشت.',0.0);
-            elseif($state==='quota')$hold('سهمیهٔ جست‌وجوی امروز پر شده است.',0.0);
+            elseif($state==='quota')$hold('جست‌وجوی بازار موقتاً محدود شد؛ به‌زودی دوباره تلاش می‌شود.',0.0);
             elseif(in_array($state,['provider_auth','provider_unavailable'],true))$hold('خطای دسترسی به ارائه‌دهندهٔ قیمت بازار.',0.0);
             continue;
         }

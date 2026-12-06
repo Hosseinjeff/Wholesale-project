@@ -3,12 +3,17 @@
 declare(strict_types=1);
 defined('ABSPATH') || exit;
 
-const MOLAVI_MARKET_DAILY_LOOKUPS = 25;
+const MOLAVI_MARKET_DAILY_LOOKUPS = 50;
 // A search that finds no comparable listing is not retried the next day:
-// it would eat one of the 25 daily searches every day. Back it off a week
+// it would eat one of the 50 daily searches every day. Back it off a week
 // so the budget goes to products never searched. The owner can still
 // re-search from the tab once the product's next turn arrives.
 const MOLAVI_MARKET_NO_MATCH_BACKOFF_SECONDS = 604800;
+// A 429 (Basalam/Tavily rate limit) is transient: pause the row 15 min
+// and retry it later (2026-12-07 fix). The old code set the whole day's
+// budget to the cap and parked the row until tomorrow, so one 429 ended
+// Basalam for the day.
+const MOLAVI_MARKET_QUOTA_BACKOFF_SECONDS = 900;
 
 /**
  * Sanity of one market quote's regular price against the supplier (sale)
@@ -85,7 +90,7 @@ function molavi_domain_market_sale_price(?array $subject, array $tables): float 
 // re-check budget was spent on no_match retries first. Two mechanisms
 // break the starvation, both fail-safe (if no -1 row is due, the reserve
 // is simply unused and the runner falls through to normal ordering):
-//   (a) RESERVE: once 15 of the 25 daily searches are spent, the rest of
+//   (a) RESERVE: once 40 of the 50 daily searches are spent, the rest of
 //       the day is reserved for first-time searches (priority -1 rows that
 //       have never been checked). 10/day reserved clears the 64-row queue
 //       in ~7 days even while re-checks keep running.
@@ -875,7 +880,7 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
         // the old reserve only reached priority -1 rows, but seeded rows
         // carry priority 0 (schema DEFAULT 0), so the 42 queued rows that
         // had never been searched were never reserve-eligible and the
-        // ready-first pick order below spent the 25/day budget on
+        // ready-first pick order below spent the 50/day budget on
         // re-checks before them (audit §6). The reserve now covers ANY
         // never-checked row (checked_at IS NULL). An owner-forced row
         // (priority >= 1) still wins over the reserve. If no never-checked
@@ -898,8 +903,8 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
         // audit's 42-row starvation. Ready re-checks still run next
         // (oldest next_at first, keeping quotes inside their 24 h
         // currency), then no_match retries past their 7-day backoff.
-        // Rotation this yields at 25 Basalam attempts/day over ~146 active
-        // rows: a full Basalam attempt cycle takes ~6 days; the supplement
+        // Rotation this yields at 50 Basalam attempts/day over ~146 active
+        // rows: a full Basalam attempt cycle takes ~3 days; the supplement
         // fan-out attempts every unpriced row every Pacific day, so no
         // product waits longer than a day for a search attempt.
         if (!$row) return null;
@@ -935,8 +940,20 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
             $pinned=null;$update['state']='queued';$update['next']=$now;
         }
     } catch (MolaviWorkflowError $e) {
-        if (in_array($e->getMessage(),['market_price_quota','market_price_provider_auth'],true)) {
-            $update['state']=$e->getMessage()==='market_price_quota'?'quota':'provider_auth';
+        if ($e->getMessage()==='market_price_quota') {
+            // 429 fix (2026-12-07): a rate limit is transient — pause THIS
+            // row for 15 minutes and retry it later. The attempt already
+            // consumed one unit at pick time; the budget is left alone, so
+            // one 429 no longer ends Basalam for the whole day and the
+            // next row still runs on the next tick. The row keeps its old
+            // quotes and checked_at (the $update defaults above).
+            $update['state']='quota';
+            $update['next']=$now+MOLAVI_MARKET_QUOTA_BACKOFF_SECONDS;
+        } elseif ($e->getMessage()==='market_price_provider_auth') {
+            // An auth failure (401/403) is not transient — a bad key will
+            // fail again on every row, so the day-kill stays: retrying
+            // would burn the budget for nothing.
+            $update['state']='provider_auth';
             molavi_domain_tx('reference',static fn(SQLite3 $db)=>molavi_domain_sql($db,'UPDATE market_price_budget SET used=? WHERE day=?',
                 [MOLAVI_MARKET_DAILY_LOOKUPS,$day]));
             $update['next']=strtotime($day.' +1 day UTC');

@@ -276,7 +276,7 @@ function molavi_domain_market_agreement_record_event(SQLite3 $db, array $row, st
  * even when it already has a (stale) regular price, because the agreement
  * check is about the supplier price, not the regular price. The market
  * lookup row is seeded at the low priority (-1) so missing-regular-price
- * lookups are not starved; the daily budget (25 lookups) is enforced by
+ * lookups are not starved; the daily budget (50 lookups) is enforced by
  * molavi_domain_market_run and is not touched here. A new row (or a
  * changed revision) is due now. Returns the number of rows seeded/updated.
  */
