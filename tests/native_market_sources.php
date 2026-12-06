@@ -243,6 +243,86 @@ molavi_domain_market_tick($now);
 $supplementCalls=array_values(array_filter($GLOBALS['bridge_calls'],static fn($call)=>str_ends_with($call[0],'/pipeline/market-sources')));
 check_supplement(count($supplementCalls)===1,'a second tick the same day does not repeat the supplement pass');
 
+// ---------- Slice 3: ready re-reads + store checked_at honesty ----------
+// Clean slate: earlier sections leave ready rows behind.
+molavi_domain_tx('reference', static function (SQLite3 $db): void {
+    molavi_domain_sql($db, 'DELETE FROM market_price_lookups');
+});
+$GLOBALS['options'] = [];
+
+// Store honesty: an empty re-read keeps the old quotes AND the old
+// checked_at (the quotes were not re-verified, so Rule 5's 24 h gate
+// must still see their true age). Before the fix the store bumped
+// checked_at to $now and a stale row looked fresh.
+$oldChecked = $now - 90000;
+$readyKey = molavi_domain_hash(array_merge($identity, ['terms' => array_merge($identity['terms'], ['قدیمی'])]));
+$storedQuote = supplement_quote(['regular_unit_price' => 78000, 'unit_price' => 3250, 'verified' => 'source', 'verified_at' => $oldChecked]);
+molavi_domain_tx('reference', static function (SQLite3 $db) use ($readyKey, $identity, $storedQuote, $now, $oldChecked): void {
+    molavi_domain_sql($db, "INSERT INTO market_price_lookups(lookup_key,identity_json,state,next_at,checked_at,candidates_json,active) VALUES(?,?,?,?,?,?,1)",
+        [$readyKey, molavi_domain_json($identity), 'ready', $now, $oldChecked, molavi_domain_json([$storedQuote])]);
+});
+molavi_domain_tx('reference', static function (SQLite3 $db) use ($readyKey, $identity, $now): void {
+    molavi_domain_market_supplement_store($db, $readyKey, $identity, [], $now, static fn($url, $id) => null);
+});
+$row = supplement_lookup($readyKey);
+check_supplement($row['state'] === 'ready' && (int)($row['checked_at'] ?? 0) === $oldChecked
+    && count(molavi_domain_decode($row['candidates_json'] ?? '[]', [])) === 1,
+    'slice 3: an empty re-read keeps the old quotes and the old checked_at (no false freshness)');
+// Control: a re-read that stores a new quote still refreshes checked_at.
+molavi_domain_tx('reference', static function (SQLite3 $db) use ($readyKey, $identity, $quote, $now): void {
+    molavi_domain_market_supplement_store($db, $readyKey, $identity, [$quote], $now, static fn($url, $id) => null);
+});
+$row = supplement_lookup($readyKey);
+check_supplement($row['state'] === 'ready' && (int)($row['checked_at'] ?? 0) === $now,
+    'slice 3: a re-read that stores a new quote still refreshes checked_at');
+
+// Pool: stale or regular-less ready rows are re-read; a fresh ready row
+// that already holds a regular is skipped.
+molavi_domain_tx('reference', static function (SQLite3 $db): void {
+    molavi_domain_sql($db, 'DELETE FROM market_price_lookups');
+});
+$GLOBALS['options'] = [];
+$poolSpecs = [
+    // [extra term, state, checked_at offset, has regular, searched?]
+    ['یک', 'ready', 90000, true, true],    // R1 stale + regular -> searched
+    ['دو', 'ready', 3600, true, false],    // R2 fresh + regular -> skipped
+    ['سه', 'ready', 3600, false, true],    // R3 fresh, no regular -> searched
+    ['چهار', 'ready', 90000, false, true], // R4 stale, no regular -> searched
+    ['پنج', 'no_match', 0, false, true],   // control no_match -> searched
+];
+$poolKeys = [];
+$poolExpected = [];
+foreach ($poolSpecs as [$extra, $state, $age, $hasRegular, $searched]) {
+    $variant = array_merge($identity, ['terms' => array_merge($identity['terms'], [$extra])]);
+    $key = molavi_domain_hash($variant);
+    $poolKeys[$extra] = $key;
+    if ($searched) $poolExpected[] = $key;
+    $quotes = $state === 'ready'
+        ? [supplement_quote($hasRegular ? ['regular_unit_price' => 78000, 'unit_price' => 3250] : [])]
+        : [];
+    $checkedAt = $state === 'ready' ? $now - $age : $now;
+    molavi_domain_tx('reference', static function (SQLite3 $db) use ($key, $variant, $state, $now, $checkedAt, $quotes): void {
+        molavi_domain_sql($db, "INSERT INTO market_price_lookups(lookup_key,identity_json,state,next_at,checked_at,candidates_json,active) VALUES(?,?,?,?,?,?,1)",
+            [$key, molavi_domain_json($variant), $state, $now, $checkedAt, molavi_domain_json($quotes)]);
+    });
+}
+$seenPool = [];
+$poolCall = static function (array $batch) use (&$seenPool): array {
+    $results = [];
+    foreach ($batch as $item) {
+        $seenPool[] = molavi_domain_hash($item);
+        $results[] = supplement_result($item, []);
+    }
+    return $results;
+};
+molavi_domain_market_supplement_run($now, $poolCall, static fn($url, $id) => null);
+sort($seenPool);
+sort($poolExpected);
+check_supplement($seenPool === $poolExpected,
+    'slice 3: the pool re-reads stale and regular-less ready rows and skips a fresh ready row that holds a regular');
+check_supplement((string)get_option('molavi_market_supplement_done_day', '') === molavi_domain_market_gemini_pacific_day($now),
+    'slice 3: a pass over the extended pool still marks the day done');
+
 foreach(glob(ABSPATH.'wp-admin/includes/*.php') as $file) unlink($file);
 rmdir(ABSPATH.'wp-admin/includes');rmdir(ABSPATH.'wp-admin');rmdir(ABSPATH);
 foreach(glob(MOLAVI_STATE_ROOT.'/*') as $file) unlink($file);

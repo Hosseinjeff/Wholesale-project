@@ -166,7 +166,9 @@ function molavi_domain_market_supplement_store(SQLite3 $db, string $key, array $
 
 /**
  * One supplement pass over the unpriced identities: state='no_match' OR
- * 'queued', active=1, batched 5 per host call. Daily price-check
+ * 'queued', plus ready rows whose quotes went stale (>24 h) or that hold
+ * no regular-priced quote (slice 3, 2026-12-07) — active=1, batched 5 per
+ * host call. Daily price-check
  * (2026-12-03): 'queued' rows join the pool — never-searched products
  * used to wait for the Basalam budget to reach them (42 rows, audit §6)
  * and now get a fan-out attempt on day one. There is no once-per-day
@@ -200,9 +202,43 @@ function molavi_domain_market_supplement_run(int $now, ?callable $call = null, ?
     if ((string)get_option('molavi_market_supplement_done_day', '') === $day) return;
     $cursor = get_option('molavi_market_supplement_cursor', []);
     $cursorKey = (is_array($cursor) && ($cursor['day'] ?? '') === $day) ? (string)($cursor['key'] ?? '') : '';
-    $rows = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_rows($db,
-        "SELECT lookup_key,identity_json FROM market_price_lookups WHERE active=1 AND state IN ('no_match','queued') AND lookup_key>? ORDER BY lookup_key",
-        [$cursorKey]));
+    // Slice 3 (2026-12-07): the pool is no longer no_match/queued only.
+    // Ready rows whose quotes went stale (>24 h, Rule 5's window) or
+    // that hold no regular-priced quote are re-read too. market_run
+    // re-checks a ready row only about every 2 days (25/day Basalam
+    // budget over ~51 ready rows), so most ready rows were unpickable
+    // most of the time, and ready-but-regular-less rows were never
+    // re-read at all. A re-read is a fresh host fan-out
+    // (Torob/Digikala/Tavily/Emalls), not a Basalam re-check, so it
+    // costs no Basalam budget and refreshes the row honestly: the store
+    // only advances checked_at when it actually stores new quotes. The
+    // ready filter needs candidates_json decoded, so it runs in PHP;
+    // the cursor still applies by lookup_key across the merged,
+    // key-sorted pool.
+    $staleSeconds = defined('MOLAVI_AUTO99_RULE5_STALE_SECONDS') ? MOLAVI_AUTO99_RULE5_STALE_SECONDS : 86400;
+    $rows = molavi_domain_read('reference', static function (SQLite3 $db) use ($cursorKey, $now, $staleSeconds): array {
+        $all = molavi_domain_rows($db,
+            "SELECT lookup_key,identity_json,candidates_json,checked_at,state FROM market_price_lookups WHERE active=1 AND state IN ('no_match','queued','ready') AND lookup_key>? ORDER BY lookup_key",
+            [$cursorKey]);
+        $pool = [];
+        foreach ($all as $row) {
+            if ((string)($row['state'] ?? '') === 'ready') {
+                $checked = (int)($row['checked_at'] ?? 0);
+                if ($checked > 0 && $now - $checked < $staleSeconds) {
+                    // Fresh ready row: re-read only if it holds no regular.
+                    $hasRegular = false;
+                    try {
+                        foreach (molavi_domain_decode($row['candidates_json'] ?? null) as $quote) {
+                            if (is_array($quote) && (int)($quote['regular_unit_price'] ?? 0) > 0) { $hasRegular = true; break; }
+                        }
+                    } catch (Throwable $e) { $hasRegular = false; }
+                    if ($hasRegular) continue;
+                }
+            }
+            $pool[] = ['lookup_key' => $row['lookup_key'], 'identity_json' => $row['identity_json']];
+        }
+        return $pool;
+    });
     if (!$rows) {
         update_option('molavi_market_supplement_done_day', $day, false);
         update_option('molavi_market_supplement_cursor', [], false);

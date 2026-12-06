@@ -363,7 +363,7 @@ function molavi_domain_market_gemini_store(SQLite3 $db, string $key, array $iden
         $quote['verified_at'] = $now;
         $stored[$quote['url']] = $quote;
     }
-    $row = molavi_domain_row($db, 'SELECT candidates_json FROM market_price_lookups WHERE lookup_key=?', [$key]);
+    $row = molavi_domain_row($db, 'SELECT candidates_json,checked_at,state FROM market_price_lookups WHERE lookup_key=?', [$key]);
     $merged = array_column(molavi_domain_decode($row['candidates_json'] ?? null), null, 'url');
     foreach ($stored as $url => $quote) $merged[$url] = $quote;
     $merged = array_values($merged);
@@ -371,8 +371,24 @@ function molavi_domain_market_gemini_store(SQLite3 $db, string $key, array $iden
         ?: strcmp($a['url'], $b['url']));
     $merged = array_slice($merged, 0, MOLAVI_MARKET_GEMINI_MAX_CANDIDATES);
     if ($merged) {
-        molavi_domain_sql($db, 'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=?,candidates_json=? WHERE lookup_key=?',
-            ['ready', $now + MOLAVI_REFERENCE_REFRESH_SECONDS, $now, molavi_domain_json($merged), $key]);
+        // Slice 3 (2026-12-07): only a store that actually stored new
+        // quotes refreshes checked_at. A re-read that found nothing
+        // keeps the row's old quotes AND its old checked_at — the quotes
+        // were not re-verified, so Rule 5's 24 h gate must still see
+        // their true age. Before, an empty re-read bumped checked_at to
+        // $now and a stale row looked fresh, so Rule 5 could waste a
+        // pick on a quote whose own verified_at was already stale (the
+        // evidence deadline runs from the quote's verified_at, so the
+        // pick could never become current). The row keeps its existing
+        // state; next_at still advances to the normal refresh so the row
+        // is retried on schedule.
+        if ($stored !== []) {
+            molavi_domain_sql($db, 'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=?,candidates_json=? WHERE lookup_key=?',
+                ['ready', $now + MOLAVI_REFERENCE_REFRESH_SECONDS, $now, molavi_domain_json($merged), $key]);
+        } else {
+            molavi_domain_sql($db, 'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=?,candidates_json=? WHERE lookup_key=?',
+                [(string)($row['state'] ?? 'ready'), $now + MOLAVI_REFERENCE_REFRESH_SECONDS, (int)($row['checked_at'] ?? $now), molavi_domain_json($merged), $key]);
+        }
     } else {
         molavi_domain_sql($db, 'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=? WHERE lookup_key=?',
             ['no_match', $now + MOLAVI_MARKET_NO_MATCH_BACKOFF_SECONDS, $now, $key]);
