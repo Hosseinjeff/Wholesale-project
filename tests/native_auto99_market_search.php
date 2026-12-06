@@ -240,9 +240,14 @@ function reset_runner_state(int $used, int $now): void {
     });
 }
 function picked_key(string $key, int $now): bool {
+    // The pick signal is attempted_at, not checked_at: slice 2a preserves
+    // a re-checked row's stored quotes AND its old checked_at (the quotes
+    // were not re-verified), so a picked ready row no longer advances
+    // checked_at. attempted_at is set at pick time and never rewritten by
+    // the run's final UPDATE, so it proves the pick in both cases.
     $row = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_row($db,
-        'SELECT checked_at FROM market_price_lookups WHERE lookup_key=?', [$key]));
-    return $row !== null && (int)($row['checked_at'] ?? 0) === $now;
+        'SELECT attempted_at FROM market_price_lookups WHERE lookup_key=?', [$key]));
+    return $row !== null && (int)($row['attempted_at'] ?? 0) === $now;
 }
 
 // Fix 1(a) reserve: 15/25 spent, a due priority-0 ready row and a never-checked -1 row.
@@ -303,6 +308,35 @@ $used = molavi_domain_read('reference', static function (SQLite3 $db) use ($now)
     return (int)(molavi_domain_row($db, 'SELECT used FROM market_price_budget WHERE day=?', [$day])['used'] ?? 0);
 });
 check_rule6($used === 21, 'the last run consumed exactly one budget unit (20 -> 21)');
+
+// ---------- Slice 2a: an empty re-check preserves stored quotes ----------
+// A ready row holding a supplement quote whose Basalam re-check finds
+// nothing keeps its quotes and stays ready with its OLD checked_at (the
+// quotes were not re-verified, so the freshness gates must still see
+// their true age). Before the fix the row went no_match with
+// candidates_json='[]', wiping a day of supplement work.
+reset_runner_state(0, $now);
+$oldChecked = $now - 90000;
+seed_lookup_row($readyIdn, 'ready', 0, $now - 3600, $oldChecked, [$quote]);
+molavi_domain_market_run($now, $noQuotes);
+$preserved = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_row($db,
+    'SELECT * FROM market_price_lookups WHERE lookup_key=?', [molavi_domain_hash($readyIdn)]));
+$preservedQuotes = molavi_domain_decode($preserved['candidates_json'] ?? '[]', []);
+check_rule6($preserved !== null && ($preserved['state'] ?? '') === 'ready'
+    && (int)($preserved['checked_at'] ?? 0) === $oldChecked
+    && count($preservedQuotes) === 1 && ($preservedQuotes[0]['url'] ?? '') === 'https://basalam.com/p/111',
+    'slice 2a: an empty re-check keeps the stored quote and stays ready with its old checked_at');
+
+// Boundary: an empty re-check with no stored quotes still goes no_match
+// (nothing to preserve) — the old wipe behaviour for a truly empty row.
+reset_runner_state(0, $now);
+seed_lookup_row($readyIdn, 'ready', 0, $now - 3600, $now - 90000, []);
+molavi_domain_market_run($now, $noQuotes);
+$emptied = molavi_domain_read('reference', static fn(SQLite3 $db) => molavi_domain_row($db,
+    'SELECT * FROM market_price_lookups WHERE lookup_key=?', [molavi_domain_hash($readyIdn)]));
+check_rule6($emptied !== null && ($emptied['state'] ?? '') === 'no_match'
+    && molavi_domain_decode($emptied['candidates_json'] ?? '[]', []) === [],
+    'slice 2a: an empty re-check with no stored quotes still goes no_match (nothing to preserve)');
 
 foreach (glob(MOLAVI_STATE_ROOT.'/*') as $file) unlink($file);
 rmdir(MOLAVI_STATE_ROOT);

@@ -953,6 +953,26 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
             }
         }
     }
+    if (isset($quotes)&&!$quotes&&($update['state']??'')!=='ready') {
+        // Slice 2a (2026-12-07): a re-check that finds nothing must not
+        // wipe quotes another provider already earned. The supplement's
+        // Torob/Digikala page quotes live in candidates_json; a Basalam
+        // re-check that found nothing used to replace them with '[]' and
+        // flip the row to no_match (7-day backoff) — losing a day of
+        // supplement work and the quotes themselves. Preserve the stored
+        // candidates, keep the row ready, and keep the OLD checked_at:
+        // the quotes were not re-verified, so the freshness gates must
+        // still see their true age. The pinned-flagged case above keeps
+        // its own (deliberate) display rule and is untouched; corrupt
+        // stored JSON fails closed to the no_match update. A successful
+        // re-check still replaces the candidate set (designed behaviour).
+        try { $stored = molavi_domain_decode($row['candidates_json'] ?? null); }
+        catch (Throwable $e) { $stored = []; }
+        if (is_array($stored) && $stored !== []) {
+            $update=['next'=>$now+MOLAVI_REFERENCE_REFRESH_SECONDS,'state'=>'ready',
+                'checked'=>(int)($row['checked_at'] ?? 0),'quotes'=>molavi_domain_json(array_values($stored))];
+        }
+    }
     molavi_domain_tx('reference',static fn(SQLite3 $db)=>molavi_domain_sql($db,
         'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=?,candidates_json=?,selected_url=? WHERE lookup_key=? AND attempted_at=?',
         [$update['state'],$update['next'],$update['checked'],$update['quotes'],$pinned,$row['lookup_key'],$now]));
