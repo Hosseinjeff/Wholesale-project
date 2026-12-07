@@ -12,6 +12,12 @@ Use this chunk for owner workbench cards, reference matching, price confirmation
 - Message conflicts are distinct from Sheet edit conflicts. Message conflicts compare competing source evidence, can open source/link checks, and retain settle or reversal receipts and a dashboard digest. The live conflict tick respects the autopilot master switch. Sheet conflicts keep both proposed rows for explicit resolution before projection or publication.
 - The latest source fix rejects empty product IDs or gates at the shared autopilot hold writer. An offer-only market case could otherwise re-create a blank-product hold every tick. Count only successfully persisted holds. A batch publication hold may still be source-scoped and must retain enough source context to route the correct cards.
 
+## Price evidence and automation
+
+- Supplier-link rechecks compare the recorded post with current supplier evidence and save the result. A link fetch or a price detected by a model is input to the verification rules. A confirmed revision has its own receipt.
+- External retailer quotes are another evidence path. Match the same product and package and validate the normalized unit price, currency, and availability. The owner can select a retailer URL for periodic checks. Market agreement can re-verify an unchanged supplier price when its rules pass. Regular-price evidence remains a separate publication requirement.
+- Autopilot has master and per-rule controls, shadow modes, caps, and audit receipts. Preserve those controls when changing admission, source settlement or failed-price recovery. Verify active settings per site before attributing a live action to a default.
+
 ## Rezvan reference flow
 
 1. Fetch the canonical Rezvan Store API into reference snapshots. Validate identity and completeness before activation, keep the last accepted snapshot available, and use a resumable fetch or retry path where needed.
@@ -34,6 +40,10 @@ Use this chunk for owner workbench cards, reference matching, price confirmation
 - [Conflict detection, gates, settlement and reversal](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/native_message_conflicts.php)
 - [Offer-level workbench trace](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/native_product_step_trace.php)
 - [Suggestion lifecycle and stale results](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_reference_suggestion_tasks.py)
+- [Supplier post recheck and confirmation receipts](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/runtime-host/molavi-domain-supplier-link-checks.php)
+- [Retail market quotes and verification](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/runtime-host/molavi-domain-market-prices.php)
+- [Supplier re-verification through agreeing market evidence](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/runtime-host/molavi-domain-market-agreement.php)
+- [Autopilot admission caps and receipts](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/native_admission_cap_receipts.php)
 
 ## Selected source
 

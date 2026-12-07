@@ -18,6 +18,10 @@ Use this chunk for Telegram admission, message identity, model results, attachme
 - `catalog/google_quota.py` owns free-model budgeting, cooldown and deferral. Quota waits retain a due time and do not spend a normal failure attempt. Model eligibility and available quota need provider checks. A reference suggestion uses its own task and quota, and requires explicit owner action.
 - Media metadata is stored with the source. Relay authorized Telegram photos only when needed for source or storefront evidence. Never include a bot token in the returned URL or the browser payload.
 
+## Recovery and reconciliation
+
+Keep `no_product_candidate` recoverable for owner review or re-extraction. Reserve `owner_rejected` for an actual owner decision. A failed batch can close through recovery after every expected source is accounted for and the applicable catalog sync is verified. Inspect the inbox, saved source outcomes, failed job receipts and publication result before choosing replay.
+
 ## Full source
 
 - [Webhook, intake and durable dispatch](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/app.py)
@@ -32,6 +36,9 @@ Use this chunk for Telegram admission, message identity, model results, attachme
 - [Signed callback and stale prompt cases](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_bot_ui.py)
 - [Text extraction and structured output cases](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_gemini.py)
 - [Quota and routing cases](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_google_free_routing.py)
+- [Extraction outcome classification and saved-message replay](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/catalog/sync.py)
+- [Native source, job and WooCommerce receipt reconciliation](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/runtime-host/molavi-domain-reconciliation.php)
+- [Failed-batch closure and replay evidence](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/docs/pipeline-readiness.md#failed-batch-recovery--2026-11-05)
 
 ## Selected source
 

@@ -13,6 +13,12 @@ Use this chunk for what can be sold, how a supplier offer reaches WooCommerce, h
 - Owned stock is lot-based. Record quantity, cost, dates, expiry and approved adjustments with the receipt and its revision. Reserve eligible stock by lot before purchasing the shortage in whole supplier packs. Track surplus as inventory only after receipt. Clearance uses its separate lot and market evidence rules, with near-cost controls and review when inputs are stale or uncertain.
 - Customer basket pricing is implemented in the storefront plugin. Keep the current allowed price band and buyer-policy guards in sync with publication. Chunk 04 covers quantities, caps and the calculation shown to customers.
 
+## Sale offer gates
+
+A dated supplier cost and a current regular price are evaluated independently. Normalize both to the same pack before checking that a discountable spread exists. An eligible offer expires at the earlier of its supplier and regular-price deadlines. Inspect regular-price sync, accepted evidence and source-link receipts when the public blocker is `regular_price`.
+
+Image attachment is a separate publish step with retry receipts. The first 404 or 410 can be transient. Keep the recorded retry due time and the confirmation window before retiring a supplier image.
+
 ## Diagnostic order
 
 For an item missing from WooCommerce, inspect its accepted offer and entity IDs, then its publication holds and eligibility, then the recent publication receipt and WooCommerce SKU mapping. For an inventory discrepancy, inspect the lot receipt and reservation history first. A failed connector read and a valid empty projection require different handling.
@@ -32,6 +38,11 @@ For an item missing from WooCommerce, inspect its accepted offer and entity IDs,
 - [Catalog and source integrity](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_public_catalog_integrity.py)
 - [Freshness timestamp and evidence behavior](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_supplier_freshness.py)
 - [Lot reconciliation and reservations](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_inventory_lots.py)
+- [Regular-price verification and synchronization](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/runtime-host/molavi-domain-regular-price-sync.php)
+- [Recoverable accepted-offer links and evidence](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/runtime-host/molavi-domain-source-offer-recovery.php)
+- [Regular-price acceptance and provenance](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/native_regular_price_sync.php)
+- [Clearance and near-cost policy cases](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_clearance_pricing.py)
+- [Supplier image retry and hold tests](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/native_dead_image_holds.php)
 
 ## Selected source
 
@@ -98,3 +109,28 @@ function molavi_domain_plan_packs(int $demand,int $stock,int $pack):array {
 ```
 
 [shop-wp/molavi-shop/runtime-host/molavi-domain-inventory.php, lines 6–10](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/runtime-host/molavi-domain-inventory.php#L6-L10)
+
+### Independent sale price gates
+
+```php
+function molavi_domain_sale_offer_evidence(array $record,array $offer,array $supplier,?array $market,int $now): array {
+    $regular=molavi_domain_regular_price_evidence($record,$offer,$market,$now);
+    $cost=molavi_domain_positive_price($record['Sale Price']??null);
+    $supplierAt=molavi_domain_timestamp($supplier['verified_at']??null);
+    $supplierState=$cost>0?($supplier['state']??'needs_review'):'missing';
+    if ($supplierAt===null||$supplierAt>$now||$supplierAt+14*86400<=$now) {
+        if (in_array($supplierState,['warning','current'],true)) $supplierState=$supplierAt===null?'needs_review':'blocked';
+    }
+    $reason=match(true){
+        !in_array($supplierState,['current','warning'],true)=>'supplier_price',
+        $regular['state']!=='current'=>'regular_price',
+        $regular['amount']<=$cost=>'no_spread',
+        $regular['amount']>$cost&&$cost>0&&function_exists('molavi_band')&&!molavi_band($cost,$regular['amount'])['discountable']=>'thin_spread',
+        default=>'',
+    };
+    return ['supplier_price_state'=>$supplierState,'regular_price_state'=>$regular['state'],'regular_price'=>$regular['amount'],
+        'sale_offer_blocker'=>$reason,'sale_offer_expires_at'=>$reason===''?min((int)$supplierAt+14*86400,$regular['expires_at']):0];
+}
+```
+
+[shop-wp/molavi-shop/runtime-host/molavi-domain-sale-offers.php, lines 138–155](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/runtime-host/molavi-domain-sale-offers.php#L138-L155)

@@ -11,6 +11,11 @@ Use this chunk for the WordPress cutover, queue ownership, Railway sleep and rel
 - The WordPress minute cron checks due work and runs native tasks that belong on WordPress. Only due external executor work requests a Railway wake. The allowed maintenance kinds are Sheets sync, reference refresh, outbox and housekeeping. Keep connector calls bounded. Distinguish sleeping, intentionally removed, failed and running deployments using Railway's control plane.
 - Google Sheets supports selected operational projections, reconciliation and preserved compatibility. Use versioned receipts for imports or projections and explicit conflict decisions before accepting competing edits. An older Apps Script snapshot exists for recovery and historical parity. The current branch architecture follows the native WordPress cutover; verify the active script, triggers and external refetch server independently when working on legacy recovery.
 
+## Sheets conflict and transfer rules
+
+- Keep normalized Product fields editable in Sheets and retain append-only source evidence and stable IDs. Apply one-sided changes through the native reconciliation path. Preserve both values for simultaneous differences until the owner decides. A deliberate Sheet override can publish to WooCommerce while keeping the original supplier evidence intact.
+- Back up both native WooCommerce data and the private WordPress-hosted SQLite ledgers. Preserve schema versions, source IDs, pending jobs and decision and commit receipts during transfer. The state host validates transaction previews again at commit and rejects a stale read. Retries use the same transaction identity.
+
 ## Change and verification
 
 1. Start in Staging. Make changes on the full git checkout, review the affected PHP or Python path and run focused tests with synthetic fixtures. Keep business data outside git.
@@ -35,6 +40,9 @@ Use this chunk for the WordPress cutover, queue ownership, Railway sleep and rel
 - [WordPress scheduler behavior](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/runtime_host_scheduler.php)
 - [Railway on-demand and due-work tests](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_runtime_host.py)
 - [Quiescence and worker memory tests](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_memory_reclamation.py)
+- [Normalized product reconciliation and owner override](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/runtime-host/molavi-domain-sheet-conflicts.php)
+- [State custody transfer and reversible verification](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/docs/wordpress-state-executor.md#transfer-and-verification)
+- [Native Sheet conflict and precedence cases](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/native_sheet_conflicts.php)
 
 ## Selected source
 

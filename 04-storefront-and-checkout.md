@@ -13,6 +13,8 @@ Use this chunk for the Persian storefront, price display, buyer profiles, cart c
 - Guest checkout is enabled. Mobile is required and email is optional subject to the gateway's required fields. Use WooCommerce's native checkout, payment handling and secure order receipt. A successful page render or a received order is insufficient evidence of paid status. Chunk 05 covers the verified payment and fulfillment handoff.
 - Tehran shipping uses the applicable WooCommerce zone and configured threshold on the discounted goods subtotal. Keep the free-shipping threshold separate from the discount unlock threshold. The address determines the actual method and final rate. The source includes approved launch defaults, which are estimates until the configured methods and currency are checked.
 
+Current code reads fixed household and shop targets and cap settings from the WordPress discount policy. The source defaults are 5,280,000 and 21,120,000 toman, with cap shares of 45% and 70% of the permitted discount range. The owner can change each independently. The policy queues repricing with a persisted progress receipt. Check the active settings for a live quote. Full-pack-priced lines use their pack treatment and are excluded from the shared qualifying basket total.
+
 ## Full source
 
 - [Plugin bootstrap and WooCommerce and Elementor hooks](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/shop-wp/molavi-shop/molavi-shop.php)
@@ -30,6 +32,7 @@ Use this chunk for the Persian storefront, price display, buyer profiles, cart c
 - [Profile and pack-level discount calculation](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_full_pack_discount.php)
 - [Favorites, saved-cart writes and retry behavior](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/test_customer_library.php)
 - [Browser cart and storefront behavior](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/storefront_interactions.browser.cjs)
+- [Discount policy defaults, repricing and idempotency tests](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/tests/discount_policy_runtime.php)
 
 ## Selected source
 

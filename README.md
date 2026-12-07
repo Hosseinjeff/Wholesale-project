@@ -1,6 +1,6 @@
 # MolaviSale handoff for Claude
 
-Use this file for orientation. Then upload the numbered file that matches your task. Each numbered file includes the relevant contracts, selected original code, and links to the full source at the same revision. For a cross-system task, give Claude one chunk at a time and carry forward its findings.
+Use this file for orientation. Then upload the numbered file that matches your task. The first six chunks include the relevant contracts, selected original code, and links to the full source. The optional branch map cites separate revisions. For a cross-system task, give Claude one chunk at a time and carry forward its findings.
 
 ## Product in one minute
 
@@ -18,11 +18,18 @@ WordPress owns business state, the durable job records, scheduling, customer tra
 | [04 Storefront and checkout](04-storefront-and-checkout.md) | Buyer modes, dynamic prices, cart, favorites, checkout and delivery |
 | [05 Orders and fulfillment](05-orders-and-fulfillment.md) | Payment receipts, stock allocation, procurement, shortages and refunds |
 | [06 Runtime and release](06-runtime-and-release.md) | WordPress state, Railway wake and sleep, Sheets sync and deployment workflow |
+| [07 Work on other GitHub branches](07-branch-work.md) | Optional map of all 32 other branches, branch-only work and pinned comparison links |
 
-The source is GitHub `main` at `dd7367d8e9026e743dce2efef4f2d9d984e9a681`. Check deployed release receipts independently before investigating live behavior. Work against the full source checkout when preparing patches or running tests. Source excerpts in this handoff are deliberately scoped to the entry point or rule they illustrate. [Pinned source tree](https://github.com/Hosseinjeff/Wholesale-project/tree/dd7367d8e9026e743dce2efef4f2d9d984e9a681)
+The release baseline is GitHub `main` at `dd7367d8e9026e743dce2efef4f2d9d984e9a681`. Check deployed release receipts independently before investigating live behavior. Work against the full source checkout when preparing patches or running tests. Source excerpts in this handoff are deliberately scoped to the entry point or rule they illustrate. [Pinned source tree](https://github.com/Hosseinjeff/Wholesale-project/tree/dd7367d8e9026e743dce2efef4f2d9d984e9a681)
 
 Suggested prompt to start a Claude upload.
 
 > Use this MolaviSale handoff and its pinned source revision. My task is [task]. Trace the change through the active WordPress or Railway entry point and preserve the business rules and record ownership. Tell me which exact file or numbered chunk you need if the included source is insufficient.
 
-This export includes six source-guided readings. It omits secrets, records and customer data, raw spreadsheets and logs, binary assets, mockups, caches, legacy implementations and bulk test fixtures. The pinned source holds the implementation and the relevant tests.
+## Coverage and limits
+
+The first six chunks cover the main source-to-shelf, owner review, purchasing, and customer workflows in this repository. Chunk 07 covers the overlapping and unmerged branch work as a separate reference. Each chunk links to the full implementation and representative tests. Use the linked files for edits or detailed debugging.
+
+The separate FollowUP-bot is outside this repository. Live payment-provider settings, actual deployment state, and any remaining external Apps Script triggers need their own evidence. The recovered Apps Script inventory is available for historical parity work. [Repository handoff](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/docs/native-wordpress-workflows.md) · [Recovered Apps Script inventory](https://github.com/Hosseinjeff/Wholesale-project/blob/dd7367d8e9026e743dce2efef4f2d9d984e9a681/docs/recovered-gas-inventory.md)
+
+This export omits secrets, records and customer data, raw spreadsheets and logs, binary assets, mockups, caches, legacy implementations and bulk test fixtures. The pinned source holds the implementation and the relevant tests.
