@@ -261,9 +261,14 @@ function molavi_domain_price_state_vector(array $in, int $now): array {
         $dims['market_band'] = molavi_domain_price_state_dim('market_band', 'اختلاف بازار (قانون ۵)', 'disagree', 'red',
             max(0.5, min(1.0, 0.5 + $excess)), 'نقل‌قول‌های بازار بیرون باند ۵٪ هستند؛ انتخاب خودکار ممنوع.');
     } else {
+        // "No quotes yet" is a no-data signal, not a root cause: it only
+        // ever appears when the market is required because the regular or
+        // supplier price is already stale, so it must never outrank that
+        // measured cause (a 6-day-expired regular price is 0.43). Weakest
+        // tier (0.1), same principle as the derived offer_expiry (0.25).
         $dims['market_band'] = !$marketRequired
             ? molavi_domain_price_state_dim('market_band', 'اختلاف بازار (قانون ۵)', 'not_needed', 'green', 0.0, 'بررسی بازار لازم نیست؛ هر دو قیمت تازه‌اند.')
-            : molavi_domain_price_state_dim('market_band', 'اختلاف بازار (قانون ۵)', 'no_quotes', 'amber', 0.5, 'نقل‌قول بازاری نیست؛ جست‌وجوی بازار لازم است.');
+            : molavi_domain_price_state_dim('market_band', 'اختلاف بازار (قانون ۵)', 'no_quotes', 'amber', 0.1, 'نقل‌قول بازاری نیست؛ جست‌وجوی بازار لازم است.');
     }
 
     // 6 — Agreement between sources.
@@ -271,7 +276,10 @@ function molavi_domain_price_state_vector(array $in, int $now): array {
     $dims['source_agreement'] = match (true) {
         !$marketRequired => molavi_domain_price_state_dim('source_agreement', 'توافق بین منابع', 'not_needed', 'green', 0.0, 'بررسی بازار لازم نیست.'),
         $marketSources >= 2 => molavi_domain_price_state_dim('source_agreement', 'توافق بین منابع', 'multi_source', 'green', 0.0, 'چند منبع با هم موافق‌اند.'),
-        default => molavi_domain_price_state_dim('source_agreement', 'توافق بین منابع', 'single_or_none', 'amber', 0.5, 'تک‌منبعِ بی‌رقیب یا بدون نقل‌قول؛ احتیاط.'),
+        // Same weakest tier as market no_quotes (see dim 5): a single
+        // source or no quotes is "no cross-check data yet", never the
+        // bottleneck when a measured price cause exists.
+        default => molavi_domain_price_state_dim('source_agreement', 'توافق بین منابع', 'single_or_none', 'amber', 0.1, 'تک‌منبعِ بی‌رقیب یا بدون نقل‌قول؛ احتیاط.'),
     };
 
     // 7 — Sale-offer expiry: min(supplier verified + 14d, regular expiry).
