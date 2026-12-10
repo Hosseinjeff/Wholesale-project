@@ -203,7 +203,7 @@ function molavi_domain_dashboard_cancel(array $watch,string $actor): array {
     return ['ok'=>true,'state'=>'cancelled'];
 }
 
-function molavi_domain_dashboard_activity(?float $clock=null,array $watching=[]): array {
+function molavi_domain_dashboard_activity(?float $clock=null,array $watching=[],?array $priceTables=null,array $priceCtx=[]): array {
     $now=$clock??microtime(true);
     try { $caps=molavi_domain_bot_capabilities(); }
     catch (MolaviWorkflowError $e) { $caps=[]; }
@@ -267,5 +267,15 @@ function molavi_domain_dashboard_activity(?float $clock=null,array $watching=[])
         if ($refresh['in_progress']||in_array($refresh['state'],['failed','partial'],true)||!empty($refresh['stalled'])) $activity['groups'][]=$progress;
     }
     if ($reference['pricing']) $activity['groups'][]=['kind'=>'market_prices','state'=>'running'];
+    // Price-management package, Slice 1 (read-only): the unified price-state
+    // report (§7) — counts by region R1-R4, counts by hold cause, per-product
+    // rows with state + evidence links, and the Dec 10 baseline reconciliation.
+    // Only when the caller supplies sheet tables; existing callers pass none
+    // and see no new key, so the dashboard payload is unchanged for them.
+    // A scan failure never breaks the dashboard: it reports unavailable.
+    if ($priceTables!==null&&function_exists('molavi_domain_price_state_scan_tables')) {
+        try { $activity['price_state']=molavi_domain_price_state_scan_tables($priceTables,(int)$now,$priceCtx); }
+        catch (Throwable $e) { $activity['price_state']=['ok'=>false,'error'=>'price_state_unavailable']; }
+    }
     return ['ok'=>true,'observed_at'=>$now]+$activity;
 }

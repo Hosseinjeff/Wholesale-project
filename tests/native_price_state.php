@@ -1,0 +1,215 @@
+<?php
+/**
+ * Slice 1 harness: the unified price-state model + dashboard report.
+ * Read-only: nothing here admits, publishes, or writes. Run with
+ * `php tests/native_price_state.php` on a host with PHP (not this VM).
+ * Prints one PASS line per check and a summary; throws on the first failure.
+ */
+declare(strict_types=1);
+define('MOLAVI_STATE_ROOT',sys_get_temp_dir().'/molavi-price-state-'.bin2hex(random_bytes(5)));
+define('MOLAVI_REFERENCE_OWNER_IDS',[7]);
+define('ABSPATH',MOLAVI_STATE_ROOT.'/wp/');
+function add_action(...$args){}
+function add_filter(...$args){}
+function get_option($key,$default=false){return $GLOBALS['options'][$key]??$default;}
+function add_option($key,$value,...$args){if(isset($GLOBALS['options'][$key]))return false;$GLOBALS['options'][$key]=$value;return true;}
+function update_option($key,$value,$autoload=false){$GLOBALS['options'][$key]=$value;}
+function get_transient($key){return $GLOBALS['cache'][$key]??false;}
+function set_transient($key,$value,$ttl){$GLOBALS['cache'][$key]=$value;}
+function wp_remote_retrieve_response_code($response){return $response['status'];}
+function wp_remote_retrieve_body($response){return $response['body'];}
+function is_wp_error($value){return false;}
+function molavi_domain_sheets($names,$fresh=false){$GLOBALS['reads']++;return $GLOBALS['sheets'];}
+$root=__DIR__.'/../shop-wp/molavi-shop/runtime-host/';
+foreach(['state-host','domain-core','domain-schemas','domain-bot-capabilities','domain-dashboard-activity',
+    'domain-reference-scheduler','domain-market-prices','domain-reference-parser','domain-products',
+    'domain-publication-recovery','domain-reconciliation','domain-sale-offers','domain-market-agreement',
+    'domain-publisher','domain-price-state'] as $part) require $root.'molavi-'.$part.'.php';
+function check_price_state(bool $condition,string $label): void {
+    if(!$condition)throw new RuntimeException($label);
+    $GLOBALS['passed']=($GLOBALS['passed']??0)+1;echo 'PASS '.$label."\n";
+}
+function green_input(int $now): array {
+    return ['product_id'=>'p-green','name'=>'چای سبز','regular_state'=>'current','regular_amount'=>120000,
+        'regular_expires_at'=>$now+13*86400,'supplier_state'=>'current','supplier_verified_at'=>$now-86400,
+        'sale_price'=>100000,'market_outcome'=>'agree','market_spread'=>0.04,'market_checked_at'=>$now-3600,
+        'market_quote_count'=>2,'market_sources'=>2,'market_required'=>true,'market_urls'=>['https://example.com/tea'],
+        'offer_expires_at'=>$now+13*86400,'has_photo'=>true,'photo_downloadable'=>true,
+        'out_of_stock'=>false,'deleted_post'=>false,'ambiguous_price'=>false,'revision_mismatch'=>false,
+        'pack_match'=>true,'provenance'=>'live','verdict'=>null,'closeness'=>0.5,'consecutive_auto'=>0,
+        'admission_remaining'=>5,'basalam_used'=>10,'needs_market_reread'=>false,'global_hold'=>false,
+        'supplier_post_url'=>'https://t.me/supplierchan/123','regular_source'=>'sheet'];
+}
+$now=1765400000; // 2026-12-10 12:53:20 UTC, the digest day.
+
+// 1 — Supplier state boundaries (7/14 days, launch_policies.py).
+check_price_state(molavi_domain_price_state_supplier_state($now-6*86400-23*3600,$now)==='current','supplier 6d23h is current');
+check_price_state(molavi_domain_price_state_supplier_state($now-7*86400,$now)==='warning','supplier exactly 7d is warning');
+check_price_state(molavi_domain_price_state_supplier_state($now-13*86400-23*3600,$now)==='warning','supplier 13d23h is warning');
+check_price_state(molavi_domain_price_state_supplier_state($now-14*86400,$now)==='blocked','supplier exactly 14d is blocked');
+check_price_state(molavi_domain_price_state_supplier_state(null,$now)==='needs_review','supplier with no stamp needs review');
+check_price_state(molavi_domain_price_state_supplier_state($now+3600,$now)==='needs_review','supplier with a future stamp needs review');
+
+// 2 — All green is R1, admittable, no binding cause.
+$green=molavi_domain_price_state_vector(green_input($now),$now);
+check_price_state($green['region']==='R1'&&$green['binding_cause']===null&&$green['admittable']===true,'all-green product is R1 and admittable');
+
+// 3 — 5% band: inside is green, outside is R3 with the band cause.
+$inBand=molavi_domain_price_state_vector(array_replace(green_input($now),['market_spread'=>0.05]),$now);
+check_price_state($inBand['dimensions']['market_band']['level']==='green','band spread exactly 5% stays green');
+$outBand=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['market_outcome'=>'disagree','market_spread'=>0.06]),$now);
+check_price_state($outBand['region']==='R3'&&$outBand['binding_cause']==='market_band_out','band spread 6% is R3 market_band_out');
+
+// 4 — 24h window: a fresh agreement is green, a stale one is amber R2.
+$fresh=molavi_domain_price_state_vector(array_replace(green_input($now),['market_checked_at'=>$now-23*3600]),$now);
+check_price_state($fresh['dimensions']['market_band']['level']==='green','market agreement 23h old is fresh');
+$stale=molavi_domain_price_state_vector(array_replace(green_input($now),['market_checked_at'=>$now-25*3600]),$now);
+check_price_state($stale['region']==='R2'&&$stale['binding_cause']==='market_stale','market agreement 25h old is R2 market_stale');
+
+// 5 — Regular price: missing vs expired vs current (and unverified).
+$missing=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['regular_state'=>'missing','regular_amount'=>0,'regular_expires_at'=>0,'market_outcome'=>null,'market_required'=>true]),$now);
+check_price_state($missing['region']==='R2'&&$missing['binding_cause']==='regular_missing','missing regular price is R2 regular_missing');
+$expired=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['regular_state'=>'expired','regular_expires_at'=>$now-6*86400,'offer_expires_at'=>$now-6*86400]),$now);
+check_price_state($expired['region']==='R2'&&$expired['binding_cause']==='regular_expired','expired regular price is R2 regular_expired');
+$unverified=molavi_domain_price_state_vector(array_replace(green_input($now),['regular_state'=>'unverified']),$now);
+check_price_state($unverified['region']==='R2'&&$unverified['binding_cause']==='regular_unverified','unverified regular price is R2 regular_unverified');
+$current=molavi_domain_price_state_vector(green_input($now),$now);
+check_price_state($current['dimensions']['regular_freshness']['level']==='green','current regular price is green');
+
+// 6 — Photo: missing is a hard R3; an I-prefix (undownloadable) photo is too.
+$noPhoto=molavi_domain_price_state_vector(array_replace(green_input($now),['has_photo'=>false,'photo_downloadable'=>null]),$now);
+check_price_state($noPhoto['region']==='R3'&&$noPhoto['binding_cause']==='photo_missing','missing photo is R3 photo_missing');
+$badPhoto=molavi_domain_price_state_vector(array_replace(green_input($now),['photo_downloadable'=>false]),$now);
+check_price_state($badPhoto['region']==='R3'&&$badPhoto['binding_cause']==='photo_undownloadable','undownloadable (I-prefix) photo is R3 photo_undownloadable');
+
+// 7 — Provenance legacy, revision mismatch, deleted post: R4 (grey).
+$legacy=molavi_domain_price_state_vector(array_replace(green_input($now),['provenance'=>'legacy']),$now);
+check_price_state($legacy['region']==='R4'&&$legacy['binding_cause']==='legacy_provenance','legacy provenance is R4 legacy_provenance');
+$mismatch=molavi_domain_price_state_vector(array_replace(green_input($now),['revision_mismatch'=>true]),$now);
+check_price_state($mismatch['region']==='R4'&&$mismatch['binding_cause']==='revision_mismatch','revision mismatch is R4 revision_mismatch');
+$deleted=molavi_domain_price_state_vector(array_replace(green_input($now),['deleted_post'=>true]),$now);
+check_price_state($deleted['region']==='R4'&&$deleted['binding_cause']==='supplier_post_deleted','deleted supplier post is R4 supplier_post_deleted');
+
+// 8 — Margin: 5.26% is advisory amber (not a hard gate); negative is red.
+$thin=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['regular_amount'=>105263,'sale_price'=>100000]),$now); // margin 0.0499
+check_price_state($thin['region']==='R2'&&$thin['binding_cause']==='margin_below_12_advisory'
+    &&$thin['dimensions']['margin']['level']==='amber','margin 5% is advisory amber, not a hard red');
+$negative=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['regular_amount'=>95000,'sale_price'=>100000]),$now);
+check_price_state($negative['region']==='R3'&&$negative['binding_cause']==='no_spread','negative margin is R3 no_spread');
+
+// 9 — Supplier blocked / warning; out of stock; pack mismatch; verdict flag.
+$blocked=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['supplier_state'=>'blocked','supplier_verified_at'=>$now-15*86400]),$now);
+check_price_state($blocked['region']==='R3'&&$blocked['binding_cause']==='supplier_blocked','blocked supplier is R3 supplier_blocked');
+$warning=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['supplier_state'=>'warning','supplier_verified_at'=>$now-12*86400]),$now);
+check_price_state($warning['region']==='R2'&&$warning['binding_cause']==='supplier_warning','warning supplier is R2 supplier_warning');
+$oos=molavi_domain_price_state_vector(array_replace(green_input($now),['out_of_stock'=>true]),$now);
+check_price_state($oos['region']==='R3'&&$oos['binding_cause']==='out_of_stock','out of stock is R3 out_of_stock');
+$pack=molavi_domain_price_state_vector(array_replace(green_input($now),['pack_match'=>false]),$now);
+check_price_state($pack['region']==='R3'&&$pack['binding_cause']==='pack_mismatch','pack mismatch is R3 pack_mismatch');
+$flag=molavi_domain_price_state_vector(array_replace(green_input($now),['verdict'=>'flag']),$now);
+check_price_state($flag['region']==='R3'&&$flag['binding_cause']==='verdict_flag','flagged verdict is R3 verdict_flag');
+
+// 10 — Binding cause is the dimension furthest from green (coffee-like case:
+// margin 5.26% d=0.56, supplier 12.1d warning d=0.86, regular expired 5d d=0.36).
+$coffee=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['regular_state'=>'expired','regular_expires_at'=>$now-5*86400,'offer_expires_at'=>$now-5*86400,
+     'regular_amount'=>105263,'supplier_state'=>'warning','supplier_verified_at'=>$now-(int)(12.1*86400)]),$now);
+check_price_state($coffee['region']==='R2'&&$coffee['binding_cause']==='supplier_warning'
+    &&$coffee['binding_dimension']==='supplier_state','binding cause is the furthest dimension (supplier warning at 12.1d)');
+
+// 11 — Global hold: region stays R1 (a system property, not a product one)
+// but nothing is admittable; the re-read limit is reported, not applied.
+$held=molavi_domain_price_state_vector(array_replace(green_input($now),['global_hold'=>true]),$now);
+check_price_state($held['region']==='R1'&&$held['admittable']===false,'global hold keeps R1 but blocks admission');
+$looped=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['regular_state'=>'expired','regular_expires_at'=>$now-6*86400,'consecutive_auto'=>3]),$now);
+check_price_state($looped['reread_limit_note']!==''&&$looped['region']==='R2','three consecutive stays in one region are flagged for R4');
+
+// 12 — Adapter through the real evidence readers: current, expired, missing.
+$record=['Product ID'=>'p-green','Product Name'=>'چای سبز','Sale Price'=>100000,'Consumer Price'=>120000,
+    'Actual Price'=>120000,'Latest Offer ID'=>'o-green','Channel Username'=>'supplierchan','Message ID'=>'123',
+    'Image File ID'=>'M-abc123','Package Count'=>1,'Stock Status'=>''];
+$offer=['Offer ID'=>'o-green','Product ID'=>'p-green','Consumer Price'=>120000,'Actual Price'=>120000,
+    'Owner Decision ID'=>'d1','Owner Decision At'=>gmdate('c',$now-86400),'Source Timestamp Basis'=>''];
+$supplier=['state'=>'current','verified_at'=>gmdate('c',$now-86400)];
+$adapted=molavi_domain_price_state_from_evidence($record,$offer,$supplier,null,['provenance'=>'live'],$now);
+check_price_state($adapted['region']==='R1'&&$adapted['dimensions']['regular_freshness']['value']==='current',
+    'adapter: owner-stamped current regular price + current supplier is R1');
+check_price_state($adapted['evidence']['supplier_post_url']==='https://t.me/supplierchan/123','adapter builds the t.me evidence link');
+$oldOffer=array_replace($offer,['Owner Decision At'=>gmdate('c',$now-20*86400)]);
+$adaptedExpired=molavi_domain_price_state_from_evidence($record,$oldOffer,$supplier,null,['provenance'=>'live'],$now);
+check_price_state($adaptedExpired['region']==='R2'&&$adaptedExpired['binding_cause']==='regular_expired',
+    'adapter: 20-day-old owner stamp is R2 regular_expired');
+$noPriceRecord=array_replace($record,['Consumer Price'=>'','Actual Price'=>'']);
+$adaptedMissing=molavi_domain_price_state_from_evidence($noPriceRecord,$offer,$supplier,null,['provenance'=>'live'],$now);
+check_price_state($adaptedMissing['region']==='R2'&&$adaptedMissing['binding_cause']==='regular_missing',
+    'adapter: no sheet price and no market price is R2 regular_missing');
+$photoRecord=array_replace($record,['Image File ID'=>'I-dead123']);
+$adaptedPhoto=molavi_domain_price_state_from_evidence($photoRecord,$offer,$supplier,null,['provenance'=>'live'],$now);
+check_price_state($adaptedPhoto['region']==='R3'&&$adaptedPhoto['binding_cause']==='photo_undownloadable',
+    'adapter: I-prefix file id is R3 photo_undownloadable');
+
+// 13 — Report: counts by region and by cause, rows with evidence links.
+$report=molavi_domain_price_state_report([
+    molavi_domain_price_state_vector(green_input($now),$now),
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-exp','regular_state'=>'expired','regular_expires_at'=>$now-6*86400]),$now),
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-photo','has_photo'=>false,'photo_downloadable'=>null]),$now),
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-leg','provenance'=>'legacy']),$now),
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-margin','regular_amount'=>105263]),$now),
+],['admission_remaining'=>5]);
+check_price_state($report['by_region']===['R1'=>1,'R2'=>2,'R3'=>1,'R4'=>1],'report counts by region');
+check_price_state($report['by_cause']===['regular_expired'=>1,'photo_missing'=>1,'legacy_provenance'=>1,'margin_below_12_advisory'=>1],
+    'report counts by binding hold cause');
+check_price_state($report['legacy_provenance_count']===1&&$report['admittable_now']===1,'report counts legacy rows and admittable-now');
+check_price_state($report['rows'][0]['evidence']['supplier_post_url']==='https://t.me/supplierchan/123','report rows carry evidence links');
+$heldReport=molavi_domain_price_state_report([molavi_domain_price_state_vector(green_input($now),$now)],['global_hold'=>true]);
+check_price_state($heldReport['admittable_now']===0,'report admittable-now is 0 under global hold');
+
+// 14 — Baseline + reconciliation against digest-2026-12-10.json.
+$baseline=molavi_domain_price_state_baseline();
+check_price_state($baseline===['date'=>'2026-12-10','scanned'=>141,'live_admissions'=>0,'holds'=>250,
+    'unreviewed'=>944,'provenance_excluded'=>203,'rows_examined'=>206,'admission_cap_per_day'=>5],
+    'baseline is the Dec 10 digest (141 scanned, 0 live, 250 holds, 944 unreviewed, 203 provenance-excluded)');
+$reconciled=molavi_domain_price_state_reconcile($report,$baseline);
+check_price_state($reconciled['computed']['live_admissions']===0&&isset($reconciled['notes']['unreviewed'])
+    &&isset($reconciled['notes']['provenance_excluded']),'reconciliation carries the baseline with per-metric notes');
+
+// 15 — Table scan + dashboard activity section (and its absence by default).
+$headers=['Product ID','Product Name','Sale Price','Consumer Price','Actual Price','Latest Offer ID',
+    'Channel Username','Message ID','Image File ID','Package Count','Stock Status'];
+$tables=['Products'=>molavi_domain_rows_from_records($headers,[$record,array_replace($record,
+    ['Product ID'=>'p-nophoto','Product Name'=>'قهوه','Image File ID'=>''])]),
+    'Offers'=>molavi_domain_rows_from_records(['Offer ID','Product ID','Consumer Price','Actual Price',
+    'Owner Decision ID','Owner Decision At','Source Timestamp Basis'],[$offer])];
+$scanned=molavi_domain_price_state_scan_tables($tables,$now,
+    ['suppliers'=>['p-green'=>$supplier,'p-nophoto'=>$supplier],'overrides'=>['p-green'=>['provenance'=>'live'],'p-nophoto'=>['provenance'=>'live']]]);
+check_price_state($scanned['ok']===true&&$scanned['total']===2&&$scanned['by_region']['R1']===1&&$scanned['by_region']['R3']===1,
+    'table scan: one R1, one R3 photo-missing');
+check_price_state($scanned['baseline']['scanned']===141&&$scanned['reconciliation']['computed']['live_admissions']===0,
+    'table scan carries the baseline and reconciliation');
+$rootState=molavi_state_root();
+foreach(['pipeline','reference'] as $store){$db=new SQLite3($rootState.'/'.$store.'.sqlite3');$db->close();}
+$GLOBALS['options']['molavi_bot_capabilities_v1']=[
+    'schema_version'=>1,'ai_configured'=>true,'extraction_policy_version'=>'gemini-'.str_repeat('a',16),
+    'suggestion_policy_version'=>null,'image_extraction_enabled'=>false,
+    'google_quota'=>['project'=>'project-fixture','models'=>[['model'=>'gemini-fixture','bucket'=>'shared',
+    'tasks'=>['extract'],'rpm'=>5,'tpm'=>10000,'rpd'=>10,'reserve_rpd'=>0]]]];
+$withTables=molavi_domain_dashboard_activity($now,[],$tables,
+    ['suppliers'=>['p-green'=>$supplier,'p-nophoto'=>$supplier],'overrides'=>['p-green'=>['provenance'=>'live'],'p-nophoto'=>['provenance'=>'live']]]);
+check_price_state(isset($withTables['price_state'])&&$withTables['price_state']['ok']===true
+    &&$withTables['price_state']['total']===2&&$withTables['price_state']['by_region']['R3']===1,
+    'dashboard activity includes the price-state section when tables are supplied');
+$withoutTables=molavi_domain_dashboard_activity($now,[]);
+check_price_state(!array_key_exists('price_state',$withoutTables),'dashboard activity is unchanged when no tables are supplied');
+echo 'PRICE_STATE PASS '.($GLOBALS['passed']??0)." FAIL 0\n";
