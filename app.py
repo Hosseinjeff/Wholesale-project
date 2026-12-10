@@ -680,8 +680,31 @@ def webhook_url_from_env(env=None):
     return ""
 
 
+def telegram_webhook_registration_allowed():
+    """Guard: only a Railway copy may (re-)point Telegram's webhook at itself,
+    and only when explicitly enabled. The VM host sets RAILWAY_ENVIRONMENT to
+    "muse-vm" and points Telegram at the ngrok tunnel from its launcher; the
+    Railway services run with RAILWAY_ENVIRONMENT "production"/"staging".
+    Without this guard the two copies fight over setWebhook on every request
+    and restart. Flip: set TELEGRAM_WEBHOOK_REGISTER=1 on the Railway service
+    (dashboard) when the webhook flip is ordered, and stop the VM host from
+    re-pointing it at the tunnel."""
+    env_name = (os.getenv("RAILWAY_ENVIRONMENT") or "").strip()
+    if env_name not in ("production", "staging"):
+        return False
+    return (os.getenv("TELEGRAM_WEBHOOK_REGISTER") or "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
 def register_telegram_webhook():
     """Point Telegram at this service. Pending updates stay queued until this is set."""
+    if not telegram_webhook_registration_allowed():
+        logger.info(
+            "Skipping Telegram webhook registration: guard "
+            "(needs Railway env + TELEGRAM_WEBHOOK_REGISTER=1)"
+        )
+        return True
     url = webhook_url_from_env()
     if not BOT_TOKEN or not url:
         logger.info("Skipping Telegram webhook registration")
@@ -747,6 +770,9 @@ _webhook_lock = threading.Lock()
 def ensure_telegram_webhook():
     global _webhook_registered
     if _webhook_registered:
+        return
+    if not telegram_webhook_registration_allowed():
+        # Guard: do not even arm the background registration thread.
         return
     with _webhook_lock:
         if _webhook_registered:
