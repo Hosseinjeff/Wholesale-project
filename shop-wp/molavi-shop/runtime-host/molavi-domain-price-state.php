@@ -848,7 +848,7 @@ function molavi_domain_price_state_live_ctx(array $tables, int $now): array {
                 }
             }
             $dayStart = (float)strtotime(gmdate('Y-m-d', $now) . ' 00:00:00 UTC');
-            $rollout = molavi_domain_read('pipeline', static fn(SQLite3 $db) use ($dayStart, $cap, $now) =>
+            $rollout = molavi_domain_read('pipeline', static fn(SQLite3 $db) =>
                 molavi_domain_autopilot_admission_rollout($db, $dayStart, $cap, (float)$now));
             if (is_array($rollout) && isset($rollout['remaining'])) {
                 $ctx['admission_remaining'] = max(0, (int)$rollout['remaining']);
@@ -859,7 +859,7 @@ function molavi_domain_price_state_live_ctx(array $tables, int $now): array {
     try {
         if (function_exists('molavi_domain_read')) {
             $day = gmdate('Y-m-d', $now);
-            $used = molavi_domain_read('reference', static fn(SQLite3 $db) use ($day) =>
+            $used = molavi_domain_read('reference', static fn(SQLite3 $db) =>
                 molavi_domain_row($db, 'SELECT used FROM market_price_budget WHERE day=?', [$day]));
             if (is_array($used) && isset($used['used'])) $ctx['basalam_used'] = max(0, (int)$used['used']);
         }
