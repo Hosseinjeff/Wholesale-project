@@ -2645,10 +2645,25 @@ function molavi_domain_autopilot_api(string $method,array $query,?array $body,st
             ?molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
                 molavi_domain_conflict_digest($db,null,$settings))
             :null;
+        // The digest's price-state section (price-management package,
+        // slice 1.5): the §7 aggregated report — counts by region, holds
+        // by cause, the R3/R4 owner queue with evidence links, pipeline
+        // health, and the Dec 10 baseline reconciliation — computed from
+        // the live sheet tables (cached 5 minutes, the same helper the
+        // dashboard uses). The 09:25 digest worker reads this field and
+        // renders §7's four sections from the snapshot. The owner queue
+        // is the LIVE open queue — it lists every morning until the
+        // product is resolved, like conflict_digest's unresolved
+        // section — so no watch advances it and no POST follows. Null
+        // when the price-state module is not loaded; the GET never fails
+        // for a missing module.
+        $priceStateDigest=function_exists('molavi_domain_price_state_live_section')
+            ?molavi_domain_price_state_live_section()
+            :null;
         return ['ok'=>true,'settings'=>$settings,'rules'=>$rules,'log'=>$log,'holds'=>$holds,
             'admission_evidence'=>$evidence,'ticks'=>$ticks,'digest_watches'=>$watches,
             'admission_rollout'=>$rollout,'risk_digest'=>$riskDigest,'match_digest'=>$matchDigest,
-            'conflict_digest'=>$conflictDigest,
+            'conflict_digest'=>$conflictDigest,'price_state_digest'=>$priceStateDigest,
             'unreviewed_decisions'=>$unreviewed];
     }
     if($method!=='POST'||!is_array($body))molavi_domain_fail('invalid_body',400);

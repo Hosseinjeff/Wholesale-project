@@ -203,7 +203,7 @@ function molavi_domain_dashboard_cancel(array $watch,string $actor): array {
     return ['ok'=>true,'state'=>'cancelled'];
 }
 
-function molavi_domain_dashboard_activity(?float $clock=null,array $watching=[],?array $priceTables=null,array $priceCtx=[]): array {
+function molavi_domain_dashboard_activity(?float $clock=null,array $watching=[],?array $priceTables=null,array $priceCtx=[],?array $priceStateReport=null): array {
     $now=$clock??microtime(true);
     try { $caps=molavi_domain_bot_capabilities(); }
     catch (MolaviWorkflowError $e) { $caps=[]; }
@@ -273,9 +273,14 @@ function molavi_domain_dashboard_activity(?float $clock=null,array $watching=[],
     // Only when the caller supplies sheet tables; existing callers pass none
     // and see no new key, so the dashboard payload is unchanged for them.
     // A scan failure never breaks the dashboard: it reports unavailable.
-    if ($priceTables!==null&&function_exists('molavi_domain_price_state_scan_tables')) {
-        try { $activity['price_state']=molavi_domain_price_state_scan_tables($priceTables,(int)$now,$priceCtx); }
-        catch (Throwable $e) { $activity['price_state']=['ok'=>false,'error'=>'price_state_unavailable']; }
+    // Slice 1.5: a precomputed live report (molavi_domain_price_state_live_section,
+    // cached 5 minutes) takes precedence — the dashboard poll (every 7–30s)
+    // must not re-fetch Sheets or re-scan on every poll.
+    if ($priceStateReport !== null) {
+        $activity['price_state'] = $priceStateReport;
+    } elseif ($priceTables !== null && function_exists('molavi_domain_price_state_scan_tables')) {
+        try { $activity['price_state'] = molavi_domain_price_state_scan_tables($priceTables, (int)$now, $priceCtx); }
+        catch (Throwable $e) { $activity['price_state'] = ['ok' => false, 'error' => 'price_state_unavailable']; }
     }
-    return ['ok'=>true,'observed_at'=>$now]+$activity;
+    return ['ok' => true, 'observed_at' => $now] + $activity;
 }

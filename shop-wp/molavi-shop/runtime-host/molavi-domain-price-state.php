@@ -771,3 +771,171 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
     $report['reconciliation'] = molavi_domain_price_state_reconcile($report, $report['baseline']);
     return $report;
 }
+
+/**
+ * Slice 1.5 — live context + cached live section (read-only).
+ *
+ * The dashboard and the 09:25 digest both need the §7 report computed
+ * from the REAL sheet tables, not synthetic ones. The two consumers share
+ * one helper and one 5-minute transient so a dashboard poll (every 7–30s)
+ * never re-fetches Sheets or re-scans ~141 products: the section is
+ * computed at most once per 5 minutes, then served from the transient
+ * with its generated_at, so the UI can show its age.
+ *
+ * Every piece is best-effort and guarded: a missing module or a failed
+ * read degrades to the safe defaults in scan_tables/from_evidence, never
+ * to an invented value, and never fails the caller. A failed compute
+ * returns the same unavailable marker the dashboard already renders.
+ */
+define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v1');
+define('MOLAVI_PRICE_STATE_SECTION_TTL', 300); // 5 minutes; failures 60s.
+
+/**
+ * Build the scan $ctx from the same sources the autopilot admission arms
+ * read: saved supplier-price evidence per product, tracked-source market
+ * prices per product, the global hold, today's admission allowance, the
+ * Basalam budget used today, and per-product overrides (provenance,
+ * verdict, closeness from the latest gA admission log row; photo_imported
+ * for Woo-registered products). deleted_post / ambiguous_price /
+ * revision_mismatch / pack_match stay default here — they come from the
+ * conflict system and are wired by a later slice, not invented.
+ */
+function molavi_domain_price_state_live_ctx(array $tables, int $now): array {
+    $records = function_exists('molavi_domain_records') ? molavi_domain_records($tables['Products'] ?? []) : [];
+    $offers = function_exists('molavi_domain_records') ? molavi_domain_records($tables['Offers'] ?? []) : [];
+    $ctx = ['suppliers' => [], 'markets' => [], 'overrides' => [],
+        'global_hold' => false, 'admission_remaining' => null,
+        'basalam_used' => null, 'basalam_cap' => null];
+    // Suppliers: saved price evidence (state + verified_at) per product.
+    try {
+        if (function_exists('molavi_domain_read') && function_exists('molavi_domain_product_saved_price')) {
+            $evidence = molavi_domain_read('pipeline', 'molavi_domain_price_evidence_by_product');
+            if (is_array($evidence)) {
+                foreach ($records as $record) {
+                    $id = trim((string)($record['Product ID'] ?? ''));
+                    if ($id === '') continue;
+                    $saved = molavi_domain_product_saved_price($record, $evidence, $now);
+                    if (is_array($saved) && isset($saved['state'])) $ctx['suppliers'][$id] = $saved;
+                }
+            }
+        }
+    } catch (Throwable $e) { /* safe default: needs_review per product */ }
+    // Markets: tracked-source regular prices per product (lookup rows are
+    // never counted — the evidence function reads only the tracked store).
+    try {
+        if (function_exists('molavi_domain_market_catalog_sources')) {
+            $sources = molavi_domain_market_catalog_sources($records, $offers);
+            if (is_array($sources)) foreach ($sources as $id => $source) {
+                if (isset($source['price']['regular_price'])) $ctx['markets'][(string)$id] = $source['price'];
+            }
+        }
+    } catch (Throwable $e) { /* safe default: no market price */ }
+    // Global hold: any publication hold row blocks all admissions.
+    try {
+        if (function_exists('molavi_domain_read')) {
+            $ctx['global_hold'] = (bool)molavi_domain_read('pipeline', static fn(SQLite3 $db) =>
+                molavi_domain_row($db, 'SELECT 1 FROM publication_holds LIMIT 1'));
+        }
+    } catch (Throwable $e) { /* stays false */ }
+    // Admission remaining: today's rollout allowance.
+    try {
+        if (function_exists('molavi_domain_read') && function_exists('molavi_domain_autopilot_admission_rollout')) {
+            $cap = 5;
+            if (function_exists('molavi_autopilot_settings')) {
+                $settings = molavi_autopilot_settings();
+                if (isset($settings['admission_cap_per_day']) && is_numeric($settings['admission_cap_per_day'])) {
+                    $cap = (int)$settings['admission_cap_per_day'];
+                }
+            }
+            $dayStart = (float)strtotime(gmdate('Y-m-d', $now) . ' 00:00:00 UTC');
+            $rollout = molavi_domain_read('pipeline', static fn(SQLite3 $db) use ($dayStart, $cap, $now) =>
+                molavi_domain_autopilot_admission_rollout($db, $dayStart, $cap, (float)$now));
+            if (is_array($rollout) && isset($rollout['remaining'])) {
+                $ctx['admission_remaining'] = max(0, (int)$rollout['remaining']);
+            }
+        }
+    } catch (Throwable $e) { /* stays null: the report uses the R1 count */ }
+    // Basalam budget used today (UTC day, same as the market module).
+    try {
+        if (function_exists('molavi_domain_read')) {
+            $day = gmdate('Y-m-d', $now);
+            $used = molavi_domain_read('reference', static fn(SQLite3 $db) use ($day) =>
+                molavi_domain_row($db, 'SELECT used FROM market_price_budget WHERE day=?', [$day]));
+            if (is_array($used) && isset($used['used'])) $ctx['basalam_used'] = max(0, (int)$used['used']);
+        }
+    } catch (Throwable $e) { /* stays null */ }
+    // Per-product overrides: provenance, verdict, closeness from the latest
+    // gA admission log row (first per product wins — the query is newest
+    // first). A product with no log row keeps the vector default
+    // (provenance 'none' = no decision row, not an issue in this read).
+    try {
+        if (function_exists('molavi_domain_read')) {
+            $rows = molavi_domain_read('pipeline', static fn(SQLite3 $db) =>
+                molavi_domain_rows($db, "SELECT product_id, provenance, verdict, closeness FROM autopilot_log
+                    WHERE rule_id='gA' AND gate='admission' ORDER BY created_at DESC, id DESC LIMIT 2000"));
+            if (is_array($rows)) foreach ($rows as $row) {
+                $id = trim((string)($row['product_id'] ?? ''));
+                if ($id === '' || isset($ctx['overrides'][$id])) continue;
+                $override = [];
+                if (isset($row['provenance']) && $row['provenance'] !== '') $override['provenance'] = (string)$row['provenance'];
+                if (isset($row['verdict']) && $row['verdict'] !== '') $override['verdict'] = (string)$row['verdict'];
+                if (isset($row['closeness']) && is_numeric($row['closeness'])) $override['closeness'] = (float)$row['closeness'];
+                if ($override) $ctx['overrides'][$id] = $override;
+            }
+        }
+    } catch (Throwable $e) { /* overrides stay empty */ }
+    // photo_imported: the product is registered in Woo (a featured image
+    // is attached). It does NOT clear the dead-image hold — that is
+    // slice 4's work; here it only enriches the photo dimension's detail.
+    try {
+        if (function_exists('molavi_domain_registered_products')) {
+            $registered = molavi_domain_registered_products();
+            if (is_array($registered)) foreach ($registered as $row) {
+                $id = trim((string)($row['source_record_id'] ?? ''));
+                if ($id !== '') $ctx['overrides'][$id]['photo_imported'] = true;
+            }
+        }
+    } catch (Throwable $e) { /* photo_imported stays unset */ }
+    return $ctx;
+}
+
+/**
+ * The live §7 report for the dashboard and the digest: real sheet tables
+ * + live ctx, scanned once and cached for MOLAVI_PRICE_STATE_SECTION_TTL.
+ * Returns the scan report on success, or ['ok'=>false,
+ * 'error'=>'price_state_unavailable'] on any failure (cached 60s so a
+ * broken Sheets link is not re-fetched on every 7s dashboard poll).
+ * Pure read: no admission, no publish, no price is changed.
+ */
+function molavi_domain_price_state_live_section(?int $now = null): array {
+    $now = $now ?? (int)microtime(true);
+    $unavailable = ['ok' => false, 'error' => 'price_state_unavailable'];
+    if (!function_exists('molavi_domain_price_state_scan_tables') || !function_exists('molavi_domain_sheets')) {
+        return $unavailable;
+    }
+    $cached = function_exists('get_transient') ? get_transient(MOLAVI_PRICE_STATE_SECTION_TRANSIENT) : false;
+    if (is_array($cached) && ($cached['ok'] ?? false) === true && isset($cached['generated_at'])) return $cached;
+    if (is_array($cached) && ($cached['ok'] ?? true) === false && isset($cached['generated_at'])
+        && $cached['generated_at'] > $now - 60) return $cached;
+    try {
+        $compute = static function () use ($now): array {
+            // Fresh fetch (the 5s transient aside); inside an in-flight
+            // dashboard snapshot this reuses the snapshot tables instead
+            // of a second network call (see molavi_domain_sheets).
+            $tables = molavi_domain_sheets(['Products', 'Offers'], true);
+            if (!is_array($tables) || !isset($tables['Products'])) return ['ok' => false, 'error' => 'price_state_unavailable'];
+            $ctx = molavi_domain_price_state_live_ctx($tables, $now);
+            return molavi_domain_price_state_scan_tables($tables, $now, $ctx);
+        };
+        $report = $compute();
+        if (!is_array($report)) $report = $unavailable;
+    } catch (Throwable $e) {
+        $report = $unavailable;
+    }
+    if (function_exists('set_transient')) {
+        $report['generated_at'] = $report['generated_at'] ?? $now;
+        set_transient(MOLAVI_PRICE_STATE_SECTION_TRANSIENT,
+            $report, ($report['ok'] ?? false) ? MOLAVI_PRICE_STATE_SECTION_TTL : 60);
+    }
+    return $report;
+}

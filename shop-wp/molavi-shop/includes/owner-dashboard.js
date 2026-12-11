@@ -236,6 +236,87 @@
             if (models.length) section.appendChild(el('small',`آخرین مدل‌های استفاده‌شده · ${models.join(' | ')}`));
             return section;
         }
+        // Price-management package, Slice 1.5: render the price_state
+        // section (proposal §7) — counts by region, holds by cause, the
+        // R3/R4 owner queue, pipeline health. Same shape as quotaView:
+        // a section with a summary line and <details> breakdowns.
+        // A row click opens that product's card (market_prices section),
+        // where the owner acts — one-tap approve/reject actions are a
+        // later slice (they need new API endpoints, not just a render).
+        // ps.ok===false renders fail-visible, never silent; a missing
+        // section renders nothing (back-compat with slice 1 payloads).
+        const priceStateRegionLabels={R1:'آمادهٔ انتشار',R2:'نگه‌داشت · بازخوانی',R3:'نگه‌داشت · ارجاع به مالک',R4:'نامشخص · بازخوانی و ارجاع'};
+        const priceStateCauseLabels={
+            regular_missing:'قیمت عادی نیست',regular_expired:'قیمت عادی منقضی',regular_unverified:'قیمت عادی تأییدنشده',
+            supplier_blocked:'تأمین‌کننده مسدود',supplier_missing:'قیمت فروش نیست',supplier_needs_review:'تأمین‌کننده نیازمند بازبینی',supplier_warning:'تأمین‌کننده در هشدار',
+            no_spread:'بدون حاشیه',margin_below_12_advisory:'حاشیه زیر ۱۲٪ (مشورتی)',
+            market_band_out:'اختلاف بازار بیرون باند',market_stale:'مدرک بازار کهنه',market_no_quotes:'نقل‌قول بازاری نیست',single_source:'تک‌منبع',
+            offer_expired:'پیشنهاد منقضی',offer_expiring_soon:'پیشنهاد نزدیک انقضا',offer_no_window:'پیشنهاد پنجره ندارد',
+            photo_undownloadable:'عکس دانلود نمی‌شود',photo_unknown:'عکس نامشخص',photo_missing:'عکس نیست',
+            out_of_stock:'ناموجود',supplier_post_deleted:'پست تأمین‌کننده حذف شده',ambiguous_price:'قیمت مبهم',
+            revision_mismatch:'تعارض شیت',pack_mismatch:'عدم تطابق بسته',
+            legacy_provenance:'منشأ legacy',provenance_unknown:'منشأ نامشخص',
+            admission_cap_reached:'سقف پذیرش پر شده',budget_spent:'بودجهٔ بازخوانی تمام شده',
+            verdict_flag:'قضاوت پرچم خورده',verdict_pending:'قضاوت در انتظار',
+            risk_close_red:'روی خط قرمز',unknown:'نامشخص'};
+        function priceStateView(ps) {
+            const section=el('section',null,'md-price-state');
+            section.appendChild(el('h2','وضعیت قیمت‌ها'));
+            if (!ps || ps.ok===false) {
+                section.appendChild(el('p','وضعیت قیمت‌ها در دسترس نیست.'));
+                return section;
+            }
+            const byRegion=ps.by_region||{};
+            const total=ps.total||0;
+            const holds=(byRegion.R2||0)+(byRegion.R3||0)+(byRegion.R4||0);
+            section.appendChild(el('p',
+                `${fa(total)} کالا · ${fa(byRegion.R1||0)} آمادهٔ انتشار · ${fa(holds)} نگه‌داشت`+
+                (ps.admittable_now?` · ${fa(ps.admittable_now)} قابل پذیرش اکنون`:'')+
+                (ps.global_hold?' · توقف سراسری روشن است':'')));
+            section.appendChild(el('small',
+                `سبز ${fa(byRegion.R1||0)} · زرد ${fa(byRegion.R2||0)} · قرمز ${fa(byRegion.R3||0)} · خاکستری ${fa(byRegion.R4||0)}`+
+                (ps.generated_at?` · به‌روز شده ${localDateTime.format(ps.generated_at*1000)}`:'')));
+            const causes=Object.entries(ps.by_cause||{});
+            if (causes.length) {
+                const details=el('details');
+                details.open=Boolean(systemActivity.querySelector('.md-price-state-causes')?.closest('details')?.open);
+                details.appendChild(el('summary','نگه‌داشت‌ها بر اساس علت'));
+                const list=el('ul',null,'md-price-state-causes');
+                causes.forEach(([cause,count])=>{
+                    const row=el('li');
+                    row.append(el('span',priceStateCauseLabels[cause]||cause),el('span',fa(count)));
+                    list.appendChild(row);
+                });
+                details.appendChild(list);section.appendChild(details);
+            }
+            const owner=(ps.rows||[]).filter(row=>['R3','R4'].includes(row.region));
+            if (owner.length) {
+                const details=el('details');
+                details.open=Boolean(systemActivity.querySelector('.md-price-state-owner')?.closest('details')?.open);
+                details.appendChild(el('summary',`موارد نیازمند تصمیم شما (${fa(owner.length)})`));
+                const list=el('ul',null,'md-price-state-owner');
+                owner.slice(0,10).forEach(row=>{
+                    const item=el('li');
+                    const name=el('button',row.name||row.product_id,'md-price-state-product');
+                    name.type='button';
+                    name.addEventListener('click',()=>openOrigin({view:'products',key:'product:'+row.product_id,section:'market_prices',product:row.name||''}));
+                    item.append(name,el('span',priceStateRegionLabels[row.region]||row.region));
+                    if (row.reason) item.appendChild(el('small',row.reason));
+                    const url=row.evidence?.supplier_post_url||row.evidence?.market_urls?.[0];
+                    if (url) { const link=el('a','مدرک');link.href=url;link.target='_blank';link.rel='noreferrer';item.appendChild(link); }
+                    list.appendChild(item);
+                });
+                if (owner.length>10) list.appendChild(el('li',`و ${fa(owner.length-10)} مورد دیگر`));
+                details.appendChild(list);section.appendChild(details);
+            }
+            const health=ps.pipeline_health||{};
+            if (health.basalam_cap) {
+                section.appendChild(el('small',
+                    `باسلام ${fa(health.basalam_used??0)} از ${fa(health.basalam_cap)} · جست‌وجو ${fa(health.keyed_daily_cap_per_provider??0)} در روز · ترب ${fa(health.torob_pacing_seconds??0)} ثانیه · باند ${fa(Math.round((health.market_band||0)*100))}٪`+
+                    (ps.legacy_provenance_count?` · ${fa(ps.legacy_provenance_count)} ردیف legacy`:'')));
+            }
+            return section;
+        }
         const activeAction = item => ['queued','running','submitting','quota_wait','waiting_publication','needs_reference','cancelling'].includes(item.state);
         function saveActions() {
             if (activityKey) {
@@ -392,7 +473,8 @@
             groups.sort((a,b)=>Number(b.state==='running')-Number(a.state==='running'));
             const receipts=[...actions.values()].reverse().sort((a,b)=>Number(activeAction(b))-Number(activeAction(a)));
             const quota=activityReport?.quota || {};
-            const signature=JSON.stringify([groups,quota,activityStale,receipts]);
+            const priceState=activityReport?.price_state;
+            const signature=JSON.stringify([groups,quota,priceState,activityStale,receipts]);
             if (signature===activitySignature) return;
             activitySignature=signature;
             const watched=new Set(receipts.filter(activeAction).map(item=>item.watch?.kind));
@@ -424,9 +506,13 @@
             if (!hooks.readActivity) return;
             all.append(...groups.map(entry=>groupRow(entry,quota)));
             const nextQuota=quotaView(quota);
+            // Slice 1.5: the price-state section renders only when the
+            // payload carries it (absent = the pre-slice-1.5 dashboard).
+            const nextPriceState=priceState!==undefined?priceStateView(priceState):null;
             systemActivity.replaceChildren();
             if (groups.length) systemActivity.appendChild(all);
             systemActivity.appendChild(nextQuota);
+            if (nextPriceState) systemActivity.appendChild(nextPriceState);
             if (activityStale) systemActivity.appendChild(el('small','تازه‌سازی وضعیت موقتاً در دسترس نیست.'));
         }
         function refreshActivity() {

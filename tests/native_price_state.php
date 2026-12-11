@@ -212,4 +212,38 @@ check_price_state(isset($withTables['price_state'])&&$withTables['price_state'][
     'dashboard activity includes the price-state section when tables are supplied');
 $withoutTables=molavi_domain_dashboard_activity($now,[]);
 check_price_state(!array_key_exists('price_state',$withoutTables),'dashboard activity is unchanged when no tables are supplied');
+// 16 — Slice 1.5: live ctx + live section (cached) + dashboard precomputed report.
+// The harness stubs Sheets (returns $GLOBALS['sheets']) and the DBs are
+// empty, so the live ctx degrades honestly: no saved supplier evidence,
+// no market rows, no holds, no rollout — the scan then reports the
+// supplier dimension as needs_review (R4), never an invented state.
+$liveCtx=molavi_domain_price_state_live_ctx($tables,$now);
+check_price_state(is_array($liveCtx['suppliers'])&&is_array($liveCtx['markets'])&&is_array($liveCtx['overrides'])
+    &&$liveCtx['global_hold']===false&&$liveCtx['admission_remaining']===null&&$liveCtx['basalam_used']===null,
+    'live ctx degrades to safe defaults when evidence stores are empty');
+$GLOBALS['sheets']=$tables;
+$GLOBALS['cache']=[];
+$liveSection=molavi_domain_price_state_live_section($now);
+check_price_state($liveSection['ok']===true&&$liveSection['total']===2
+    &&$liveSection['by_region']===['R1'=>0,'R2'=>0,'R3'=>1,'R4'=>1]
+    &&$liveSection['by_cause']===['supplier_needs_review'=>1,'photo_missing'=>1]
+    &&$liveSection['generated_at']===$now&&isset($liveSection['baseline'],$liveSection['reconciliation'],$liveSection['pipeline_health']),
+    'live section scans real tables: one R3 photo-missing, one R4 supplier-needs-review');
+$liveAgain=molavi_domain_price_state_live_section($now);
+check_price_state($liveAgain['generated_at']===$liveSection['generated_at'],
+    'live section is cached: second call returns the same generated_at');
+$GLOBALS['cache']=[];
+$liveRecomputed=molavi_domain_price_state_live_section($now+3600);
+check_price_state($liveRecomputed['ok']===true&&$liveRecomputed['generated_at']===$now+3600,
+    'live section recomputes after the cache is cleared');
+$precomputed=['ok'=>true,'total'=>9,'by_region'=>['R1'=>3,'R2'=>3,'R3'=>2,'R4'=>1],'by_cause'=>[],
+    'rows'=>[],'generated_at'=>$now];
+$withPrecomputed=molavi_domain_dashboard_activity($now,[],$tables,
+    ['suppliers'=>['p-green'=>$supplier,'p-nophoto'=>$supplier],'overrides'=>['p-green'=>['provenance'=>'live'],'p-nophoto'=>['provenance'=>'live']]],
+    $precomputed);
+check_price_state($withPrecomputed['price_state']===$precomputed,
+    'dashboard activity uses the precomputed price-state report when supplied');
+$noReport=molavi_domain_dashboard_activity($now,[],null,[],null);
+check_price_state(!array_key_exists('price_state',$noReport),
+    'dashboard activity is unchanged when no tables and no precomputed report are supplied');
 echo 'PRICE_STATE PASS '.($GLOBALS['passed']??0)." FAIL 0\n";
