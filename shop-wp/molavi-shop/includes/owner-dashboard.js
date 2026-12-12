@@ -377,7 +377,11 @@
                 ? Math.max(0,Number(ps.publication_holds_count)) : null;
             const host=String(hostname||'').toLocaleLowerCase('en');
             const environment=host.includes('staging')?'staging':'unknown';
-            return {ok:Boolean(ps&&ps.ok!==false),total,zones,holds,causes,
+            // Honesty: only an explicit ok:true payload carrying
+            // by_region counts as available; anything else renders
+            // «در دسترس نیست», never zeroed counts.
+            const ok=Boolean(ps&&ps.ok===true&&ps.by_region&&typeof ps.by_region==='object');
+            return {ok,total,zones,holds,causes,
                 cap,remaining,admissionsUsed,publicationHolds,
                 globalHold:Boolean(ps?.global_hold),environment,
                 generatedAt:Number(ps?.generated_at)||0};
@@ -395,6 +399,7 @@
                 `${fa(model.total)} کالا · ${fa(model.holds)} نگه‌داشت`+
                 (model.admissionsUsed!==null?` · پذیرش امروز ${fa(model.admissionsUsed)} از ${fa(model.cap)}`:''),
                 'md-matrix-headline'));
+            else summary.append(el('span','در دسترس نیست','md-matrix-headline'));
             panel.appendChild(summary);
             const body=el('div',null,'md-matrix-body');
             panel.appendChild(body);
@@ -404,9 +409,11 @@
             }
             const headerParts=[`${fa(model.total)} کالا`,
                 `${fa(model.holds)} نگه‌داشت قیمت`,
+                // Unknown count stays unknown: never claim the
+                // global hold is off from a missing count.
                 model.publicationHolds!==null
                     ? `${fa(model.publicationHolds)} توقف انتشار سراسری`
-                    : (model.globalHold?'توقف سراسری روشن است':'توقف سراسری خاموش است'),
+                    : 'توقف انتشار سراسری نامشخص',
                 model.admissionsUsed!==null
                     ? `پذیرش امروز ${fa(model.admissionsUsed)} از ${fa(model.cap)}`
                     : 'پذیرش امروز نامشخص'];
@@ -414,13 +421,15 @@
             body.appendChild(el('p',headerParts.join(' · '),'md-matrix-header'));
             // Stacked bar: segment width = zone share; a zero-count
             // zone gets width 0 and no segment text, its card below
-            // still shows the zero.
+            // still shows the zero. Segment text only from ~18%
+            // share up, so labels never clip at phone width; the
+            // zone cards below always carry count + percent.
             const bar=el('div',null,'md-matrix-bar');
             bar.setAttribute('role','img');
             bar.setAttribute('aria-label',model.zones.map(zone=>
                 `${zone.color} ${zone.label}: ${fa(zone.count)} (${fa(zone.pct)}٪)`).join('، '));
             model.zones.forEach(zone=>{
-                const segment=el('span',zone.pct>=8?`${fa(zone.count)} · ${fa(zone.pct)}٪`:'','md-matrix-segment');
+                const segment=el('span',zone.pct>=18?`${fa(zone.count)} · ${fa(zone.pct)}٪`:'','md-matrix-segment');
                 segment.dataset.zone=zone.key;
                 segment.style.width=zone.pct+'%';
                 segment.title=`${zone.color} · ${zone.label}: ${fa(zone.count)} (${fa(zone.pct)}٪)`;
@@ -454,10 +463,10 @@
             }
             body.appendChild(el('h3','تصمیم‌های اجرا شده','md-matrix-subtitle'));
             const decisions=el('ul',null,'md-matrix-pills');
-            ['تازگی ۲۴ ساعته اجرا شده','باند اختلاف ۵٪ اجرا شده','حاشیه ۱۲٪ هشدار اجرا شده',
+            ['پنجره قیمت بازار ۲۴ ساعته اجرا شده','باند اختلاف ۵٪ اجرا شده','حاشیه ۱۲٪ هشدار اجرا شده',
              'بدون عکس بدون انتشار اجرا شده',
              model.environment==='staging'
-                ? 'قرنطینه قیمت نامعتبر · استیجینگ ✓'
+                ? 'قرنطینه قیمت نامعتبر · استیجینگ (بر اساس دامنه)'
                 : 'قرنطینه قیمت نامعتبر · محیط تأیید نشده',
              'پل قیمت بازار اجرا شده','تمدید بدون شاهد ممنوع',
              'قیمت ساخته/تغییر بی‌صدا ممنوع'].forEach(text=>{

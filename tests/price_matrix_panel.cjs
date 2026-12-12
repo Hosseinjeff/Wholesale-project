@@ -69,18 +69,32 @@ check(mixed.environment, 'unknown', 'non-staging host never claimed live');
 // Empty / unavailable payloads degrade honestly.
 check(priceMatrixModel(null, 'staging.molavisale.ir').ok, false, 'null payload not ok');
 check(priceMatrixModel({ ok: false }, 'staging.molavisale.ir').ok, false, 'ok:false not ok');
+// Honesty (judges): availability requires ok===true AND by_region.
+check(priceMatrixModel({ by_region: { R1: 1 } }, 'staging.molavisale.ir').ok, false,
+    'missing ok -> not ok, never zeroed counts');
+check(priceMatrixModel({ ok: true, total: 3 }, 'staging.molavisale.ir').ok, false,
+    'ok:true without by_region -> not ok');
+check(priceMatrixModel({ ok: true, by_region: null }, 'staging.molavisale.ir').ok, false,
+    'ok:true with by_region null -> not ok');
+check(priceMatrixModel({ ok: 'true', by_region: {} }, 'staging.molavisale.ir').ok, false,
+    'ok as string -> not ok (strict true only)');
 const empty = priceMatrixModel({ ok: true, total: 0, by_region: {}, by_cause: {} }, 'staging.molavisale.ir');
 check(empty.zones.map(z => z.pct), [0, 0, 0, 0], 'total 0 -> all pct 0, no NaN');
 
 // Render source checks: decisions + judges copy, textContent-only.
 const view = extractFunction(src, 'priceMatrixView');
-['تازگی ۲۴ ساعته اجرا شده', 'باند اختلاف ۵٪ اجرا شده', 'حاشیه ۱۲٪ هشدار اجرا شده',
- 'بدون عکس بدون انتشار اجرا شده', 'قرنطینه قیمت نامعتبر · استیجینگ ✓',
+['پنجره قیمت بازار ۲۴ ساعته', 'باند اختلاف ۵٪ اجرا شده', 'حاشیه ۱۲٪ هشدار اجرا شده',
+ 'بدون عکس بدون انتشار اجرا شده', 'قرنطینه قیمت نامعتبر · استیجینگ (بر اساس دامنه)',
+ 'توقف انتشار سراسری نامشخص', 'در دسترس نیست',
  'پل قیمت بازار اجرا شده', 'تمدید بدون شاهد ممنوع', 'قیمت ساخته/تغییر بی‌صدا ممنوع',
  'آخرین رأی داوران · ۲۰۲۶-۱۲-۱۲', 'قیمت و اتوپایلوت: سالم با ریسک', 'امنیت: سالم با ریسک',
  'UX/UI: سالم', 'قابلیت اتکا: فلیپ انجام و ثابت شد',
 ].forEach(text => checkTrue(view.includes(text), 'panel copy: ' + text));
 checkTrue(!view.includes('innerHTML'), 'panel render uses textContent only (no innerHTML)');
+checkTrue(!view.includes('توقف سراسری خاموش'), 'unknown holds count never claimed global hold off');
+checkTrue(!view.includes('استیجینگ ✓'), 'quarantine pill makes no checkmark claim');
+checkTrue(!view.includes('تازگی ۲۴ ساعته'), 'old freshness wording replaced by market window');
+checkTrue(view.includes('zone.pct>=18'), 'bar segment label threshold ~18%');
 checkTrue(src.includes("app.append(head,nav,matrixHost,"), 'panel host at top of workbench');
 checkTrue(src.includes('matrixHost.replaceChildren(priceMatrixView(priceState))'),
     'panel fed by activityReport.price_state');
@@ -90,6 +104,32 @@ checkTrue(css.includes('.md-matrix-zones {grid-template-columns:repeat(2,minmax(
     'zone cards 2-col at phone width');
 checkTrue(css.includes('.md-matrix-summary {display:flex;flex-wrap:wrap;'), 'summary wraps');
 checkTrue(/\.md-matrix-summary \{[^}]*min-height:44px/.test(css), 'summary 44px target');
+// Collapse chevron (judges UX blocking): ::after at inline-end,
+// rotates on [open], native marker hidden.
+checkTrue(css.includes('.md-matrix-summary::after'), 'chevron ::after on summary');
+checkTrue(/\.md-matrix-summary::after \{[^}]*margin-inline-start:auto/.test(css),
+    'chevron pushed to inline-end (RTL left)');
+checkTrue(/\.md-matrix-summary::after \{[^}]*transform:rotate\(-45deg\)/.test(css),
+    'chevron points down when closed (RTL logical borders)');
+checkTrue(css.includes('.md-matrix[open] > .md-matrix-summary::after'),
+    'chevron rotates on [open]');
+checkTrue(/\.md-matrix\[open\] > \.md-matrix-summary::after \{transform:rotate\(135deg\);/.test(css),
+    'chevron points up when open');
+checkTrue(css.includes('.md-matrix-summary::-webkit-details-marker {display:none;}'),
+    'native details marker hidden');
+// R4 contrast (judges UX blocking): white segment text >= 4.5:1.
+checkTrue(!css.includes('#8a938c'), 'old low-contrast R4 grey gone');
+const r4 = css.match(/\.md-matrix-segment\[data-zone="R4"\] \{background:(#[0-9a-f]{6});/i);
+checkTrue(r4, 'R4 segment background found');
+if (r4) {
+    const lum = hex => {
+        const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+            .map(x => x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    const ratio = (lum('#ffffff') + 0.05) / (lum(r4[1]) + 0.05);
+    checkTrue(ratio >= 4.5, `R4 white-text contrast ${ratio.toFixed(2)}:1 >= 4.5:1`);
+}
 
 // PHP payload extension is read-only display data.
 checkTrue(php.includes("'admission_cap' => $admissionCap"), 'payload carries admission_cap');
@@ -129,11 +169,36 @@ const segments = panel.find('md-matrix-segment');
 check(segments.length, 4, 'render: 4 bar segments');
 check(segments[0].style.width, '0%', 'render: zero zone segment width 0');
 check(panel.find('md-matrix-zone').length, 4, 'render: 4 zone cards');
-checkTrue(panel.textContent.includes('قرنطینه قیمت نامعتبر · استیجینگ ✓'), 'render: staging pill');
+checkTrue(panel.textContent.includes('قرنطینه قیمت نامعتبر · استیجینگ (بر اساس دامنه)'),
+    'render: staging pill qualified by hostname');
+checkTrue(panel.textContent.includes('پنجره قیمت بازار ۲۴ ساعته'), 'render: market window wording');
 checkTrue(panel.textContent.includes('پذیرش امروز ۵ از ۵'), 'render: admissions 5/5 in header');
 checkTrue(panel.textContent.includes('قیمت فروش نیست'), 'render: cause label');
 const panelLive = priceMatrixView({ ok: true, total: 1, by_region: { R1: 1 }, by_cause: {} });
 check(panelLive.find('md-matrix-segment')[0].style.width, '100%', 'render: single-zone bar full width');
+
+// Honesty renders: unavailable payloads and unknown holds count.
+const panelDown = priceMatrixView({ ok: true, total: 9 });
+checkTrue(panelDown.textContent.includes('در دسترس نیست'), 'render: ok without by_region unavailable');
+check(panelDown.find('md-matrix-zone').length, 0, 'render: unavailable shows no zeroed zone cards');
+const panelNoOk = priceMatrixView({ total: 9, by_region: { R1: 9 } });
+checkTrue(panelNoOk.textContent.includes('در دسترس نیست'), 'render: missing ok unavailable');
+const panelUnknownHolds = priceMatrixView({ ok: true, total: 10, by_region: { R2: 10 },
+    by_cause: {}, publication_holds_count: null, global_hold: false });
+checkTrue(panelUnknownHolds.textContent.includes('توقف انتشار سراسری نامشخص'),
+    'render: null holds count labelled unknown');
+checkTrue(!panelUnknownHolds.textContent.includes('توقف سراسری خاموش'),
+    'render: null holds count never claimed off');
+
+// Bar label threshold: below ~18% no segment text (card still
+// carries count+%); at 18% the label appears.
+const panelThin = priceMatrixView({ ok: true, total: 1000,
+    by_region: { R1: 179, R2: 180, R3: 641, R4: 0 }, by_cause: {} });
+const thinSegments = panelThin.find('md-matrix-segment');
+check(thinSegments[0].textContent, '', 'render: 17.9% segment has no clipped label');
+checkTrue(thinSegments[1].textContent.includes('٪'), 'render: 18% segment label shown');
+checkTrue(panelThin.find('md-matrix-zone')[0].textContent.includes('۱۷٫۹٪'),
+    'render: thin zone card still carries count+%');
 
 if (failures.length) {
     console.log(`FAIL ${failures.length}/${count}`);

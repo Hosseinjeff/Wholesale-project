@@ -335,7 +335,17 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
    the workbench, native tokens, wraps at phone width (360px). */
 #molavi-owner-workflow .md-matrix-host {padding:14px 28px 0;background:var(--md-bg);}
 #molavi-owner-workflow .md-matrix {background:var(--md-paper);border:1px solid var(--md-line);border-radius:11px;overflow:clip;}
-#molavi-owner-workflow .md-matrix-summary {display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;min-height:44px;padding:10px 16px;cursor:pointer;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-matrix-summary {display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;min-height:44px;padding:10px 16px;cursor:pointer;overflow-wrap:anywhere;list-style:none;}
+#molavi-owner-workflow .md-matrix-summary::-webkit-details-marker {display:none;}
+/* Collapse chevron at the inline-end (left in RTL): points down when
+   closed, rotates up when the panel is open. Logical borders put the
+   corner at block-end/inline-end, so in RTL the closed rotation is
+   -45deg and open is 135deg. */
+#molavi-owner-workflow .md-matrix-summary::after {content:"";flex:0 0 auto;margin-inline-start:auto;width:9px;height:9px;border-inline-end:2px solid var(--md-muted);border-block-end:2px solid var(--md-muted);transform:rotate(-45deg);transition:transform .18s ease;}
+#molavi-owner-workflow .md-matrix[open] > .md-matrix-summary::after {transform:rotate(135deg);}
+@media (prefers-reduced-motion:reduce){
+    #molavi-owner-workflow .md-matrix-summary::after {transition:none;}
+}
 #molavi-owner-workflow .md-matrix-title {font-weight:700;color:var(--md-green);}
 #molavi-owner-workflow .md-matrix-headline {color:var(--md-muted);font-size:12px;overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-matrix-body {display:grid;gap:12px;padding:0 16px 16px;min-width:0;}
@@ -346,13 +356,14 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-matrix-segment[data-zone="R1"] {background:#2e7d52;}
 #molavi-owner-workflow .md-matrix-segment[data-zone="R2"] {background:#c99a2e;color:#3d2c05;}
 #molavi-owner-workflow .md-matrix-segment[data-zone="R3"] {background:#b04a3a;}
-#molavi-owner-workflow .md-matrix-segment[data-zone="R4"] {background:#8a938c;}
+/* R4 grey darkened so white segment text clears 4.5:1 (4.78:1). */
+#molavi-owner-workflow .md-matrix-segment[data-zone="R4"] {background:#6b756d;}
 #molavi-owner-workflow .md-matrix-zones {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;}
 #molavi-owner-workflow .md-matrix-zone {display:grid;gap:2px;align-content:start;padding:10px;border:1px solid var(--md-line);border-block-start:3px solid var(--md-line);border-radius:8px;background:#fafbf8;min-width:0;overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-matrix-zone[data-zone="R1"] {border-block-start-color:#2e7d52;}
 #molavi-owner-workflow .md-matrix-zone[data-zone="R2"] {border-block-start-color:#c99a2e;}
 #molavi-owner-workflow .md-matrix-zone[data-zone="R3"] {border-block-start-color:#b04a3a;}
-#molavi-owner-workflow .md-matrix-zone[data-zone="R4"] {border-block-start-color:#8a938c;}
+#molavi-owner-workflow .md-matrix-zone[data-zone="R4"] {border-block-start-color:#6b756d;}
 #molavi-owner-workflow .md-matrix-zone-label {font-size:12px;font-weight:700;}
 #molavi-owner-workflow .md-matrix-zone-count {font-size:16px;}
 #molavi-owner-workflow .md-matrix-zone-meaning {color:var(--md-muted);font-size:11px;line-height:1.6;}
