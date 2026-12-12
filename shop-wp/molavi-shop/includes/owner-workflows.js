@@ -1799,6 +1799,15 @@
                 renderPricing:renderDiscountPolicy,
                 renderSources:sourceReextractionWorkspace,
                 readOfferHistory,
+                readProductHistory: async productId => {
+                    const url=new URL('/pipeline/product-history',config.apiUrl);
+                    url.searchParams.set('product_id',String(productId));
+                    return workflowRequest('GET',undefined,url.href,'');
+                },
+                judgeObservation: async payload => {
+                    const url=new URL('/pipeline/product-history',config.apiUrl);
+                    return workflowRequest('POST',payload,url.href,'');
+                },
                 renderOfferFacts:offer=>reviewFacts(referenceExtractionRows(offer)),
                 renderOfferApproval:fields=>reviewFacts([
                     ['قیمت فروش تأییدشده',amount(fields.sale_price)],

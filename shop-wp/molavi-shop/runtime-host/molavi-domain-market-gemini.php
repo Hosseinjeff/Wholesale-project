@@ -385,6 +385,11 @@ function molavi_domain_market_gemini_store(SQLite3 $db, string $key, array $iden
         if ($stored !== []) {
             molavi_domain_sql($db, 'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=?,candidates_json=? WHERE lookup_key=?',
                 ['ready', $now + MOLAVI_REFERENCE_REFRESH_SECONDS, $now, molavi_domain_json($merged), $key]);
+            // Slice B: lookup history accrual (best-effort, deduped).
+            if (function_exists('molavi_history_record_lookup')) {
+                try { molavi_history_record_lookup($db,(string)$key,'',$merged,(int)$now,(int)$now); }
+                catch (Throwable $e) { /* history is best-effort */ }
+            }
         } else {
             molavi_domain_sql($db, 'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=?,candidates_json=? WHERE lookup_key=?',
                 [(string)($row['state'] ?? 'ready'), $now + MOLAVI_REFERENCE_REFRESH_SECONDS, (int)($row['checked_at'] ?? $now), molavi_domain_json($merged), $key]);

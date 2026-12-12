@@ -8,21 +8,12 @@ function molavi_domain_reference_price_agrees(int $catalog, int $displayed): boo
 }
 
 function molavi_domain_reference_regular_deadline(array $record,int $price,int $now): int {
-    $id=(string)($record['Reference Match ID']??'');
-    if ($id===''||empty($record['Reference Snapshot ID'])||!in_array(($record['Reference Approval State']??''),['owner_approved','approved_compatible','approved_within_margin','approved_auto_adopted'],true)) return 0;
-    static $source=null,$prices=[];
-    if ($source===null) {
-        $source=molavi_domain_reference_active()??[];
-        foreach ($source['rows']??[] as $row) {
-            if (count($row)<17) continue;
-            $entry=molavi_domain_matching_reference($row);
-            $regular = count($row) === 26 ? $row[23] : ($entry['consumer_price'] ?? 0);
-            $prices[$entry['reference_id']]=molavi_domain_positive_price($regular);
-        }
-    }
-    if (!molavi_domain_reference_price_agrees($prices[$id]??0,$price)) return 0;
-    $at=molavi_domain_timestamp($source['last_checked_at']??$source['extracted_at']??null);
-    return $at!==null&&$at<=$now?(int)$at+MOLAVI_REFERENCE_REFRESH_SECONDS:0;
+    // Standing rule (Mohammad, reaffirmed 2026-12-12 Slice B): Rezvan is
+    // a supplier. Its catalog consumer price is supply evidence only --
+    // never a regular price and never the sole confirmation that makes
+    // a sheet regular price current. No deadline is granted here;
+    // regular currency must come from market/manual/offer evidence.
+    return 0;
 }
 
 function molavi_domain_link_check_regular_deadline(array $record,array $offer,int $now,?array $check=null): int {
@@ -80,37 +71,11 @@ function molavi_domain_link_check_regular_deadline(array $record,array $offer,in
 }
 
 function molavi_domain_reference_catalog_regular(array $record,int $now): array {
-    // Step 3b (2026-12-01) — بلک ولف: a kept catalog match whose sheet
-    // Consumer Price was never written. The evidence function below only
-    // ever *deadlines* a sheet price against the catalog — it never takes
-    // an amount from the catalog — so an owner-approved match with an
-    // empty sheet price reads as MISSING even though the catalog row
-    // carries the regular price. This helper returns the active
-    // snapshot's consumer price for the record's Reference Match ID, with
-    // the same guards as molavi_domain_reference_regular_deadline (the
-    // approval must be an owner-approved state, the snapshot must be the
-    // active one and fresh) plus one more: the catalog price must clear
-    // the supplier price, or it is not a functioning regular price.
-    // Returns ['price'=>int,'expires_at'=>int], both 0 when it does not apply.
-    $id=(string)($record['Reference Match ID']??'');
-    if ($id===''||empty($record['Reference Snapshot ID'])||!in_array(($record['Reference Approval State']??''),['owner_approved','approved_compatible','approved_within_margin','approved_auto_adopted'],true)) return ['price'=>0,'expires_at'=>0];
-    static $source=null,$prices=[];
-    if ($source===null) {
-        $source=molavi_domain_reference_active()??[];
-        foreach ($source['rows']??[] as $row) {
-            if (count($row)<17) continue;
-            $entry=molavi_domain_matching_reference($row);
-            $regular = count($row) === 26 ? $row[23] : ($entry['consumer_price'] ?? 0);
-            $prices[$entry['reference_id']]=molavi_domain_positive_price($regular);
-        }
-    }
-    $price=$prices[$id]??0;
-    if ($price<=0) return ['price'=>0,'expires_at'=>0];
-    $sale=molavi_domain_positive_price($record['Sale Price']??null);
-    if ($sale>0&&$price<=$sale) return ['price'=>0,'expires_at'=>0];
-    $at=molavi_domain_timestamp($source['last_checked_at']??$source['extracted_at']??null);
-    $deadline=$at!==null&&$at<=$now?(int)$at+MOLAVI_REFERENCE_REFRESH_SECONDS:0;
-    return ['price'=>$price,'expires_at'=>$deadline];
+    // Slice B standing rule: the Rezvan catalog consumer price never
+    // counts as a regular price (Rezvan = supplier, supply evidence
+    // only). Always missing here; the product needs market/manual
+    // regular evidence instead. Nothing is invented.
+    return ['price'=>0,'expires_at'=>0];
 }
 
 function molavi_domain_regular_price_evidence(array $record,array $offer,?array $market,int $now): array {

@@ -298,8 +298,9 @@ check($single['reason_code'] ?? null, 'single_quote_no_reference', '(h) single-q
 $singleRef = molavi_domain_market_agreement_classify(
     [['url' => 'https://basalam.com/p/3', 'regular_unit_price' => 70000, 'unit_price' => 70000, 'pack_count' => 1]],
     60000.0, 1, 70000, null);
-check($singleRef['outcome'] ?? null, 'agree', '(h) control: single quote + reference within 5% agrees');
-check($singleRef['basis'] ?? null, 'rezvan_crosscheck', '(h) control: single-quote agreement basis is rezvan_crosscheck');
+// Slice B: Rezvan (supplier) never confirms a single regular quote.
+check($singleRef['outcome'] ?? null, 'disagree', '(h) single quote + Rezvan reference still disagrees');
+check($singleRef['reason_code'] ?? null, 'single_quote_no_reference', '(h) reason single_quote_no_reference');
 $agreeing = molavi_domain_market_agreement_classify([
     ['url' => 'https://basalam.com/p/4', 'regular_unit_price' => 100000, 'unit_price' => 100000, 'pack_count' => 1],
     ['url' => 'https://basalam.com/p/5', 'regular_unit_price' => 102000, 'unit_price' => 102000, 'pack_count' => 1],

@@ -887,7 +887,7 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
  * to an invented value, and never fails the caller. A failed compute
  * returns the same unavailable marker the dashboard already renders.
  */
-define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v4');
+define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v5');
 define('MOLAVI_PRICE_STATE_SECTION_TTL', 300); // 5 minutes; failures 60s.
 
 /**
@@ -1034,6 +1034,16 @@ function molavi_domain_price_state_live_section(?int $now = null): array {
         if (!is_array($report)) $report = $unavailable;
     } catch (Throwable $e) {
         $report = $unavailable;
+    }
+    // Slice B: start storing a daily price_state snapshot from now
+    // (once per product per day, INSERT OR IGNORE) so region/cause
+    // history accrues; yesterday is never fabricated. Best-effort.
+    if (($report['ok'] ?? false) && function_exists('molavi_history_record_price_state_daily')
+        && function_exists('molavi_domain_tx')) {
+        try {
+            molavi_domain_tx('reference', static fn(SQLite3 $db) =>
+                molavi_history_record_price_state_daily($db, $report, $now));
+        } catch (Throwable $e) { /* snapshot is best-effort */ }
     }
     if (function_exists('set_transient')) {
         $report['generated_at'] = $report['generated_at'] ?? $now;

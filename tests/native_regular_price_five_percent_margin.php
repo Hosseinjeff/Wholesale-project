@@ -190,12 +190,12 @@ if (!$isFixed) {
 } else {
     $gateCases = [
         // [product, expected eligible, expected reason, label]
-        ['p-49',    true,  '',                       'gate: catalog 4.9% above sheet is eligible'],
-        ['p-49b',   true,  '',                       'gate: catalog 4.9% below sheet is eligible'],
+        ['p-49',    false, 'catalog_not_regular_evidence',                       'gate: catalog 4.9% above sheet is NOT eligible via catalog (Rezvan=supplier)'],
+        ['p-49b',   false, 'catalog_not_regular_evidence',                       'gate: catalog 4.9% below sheet is NOT eligible via catalog (Rezvan=supplier)'],
         ['p-51',    false, 'catalog_price_mismatch', 'gate: catalog 5.1% above sheet is not eligible'],
         ['p-51b',   false, 'catalog_price_mismatch', 'gate: catalog 5.1% below sheet is not eligible'],
-        ['p-exact', true,  '',                       'gate: exact catalog price is eligible'],
-        ['p-bound', true,  '',                       'gate: catalog exactly 5.0% above sheet is eligible'],
+        ['p-exact', false, 'catalog_not_regular_evidence',                       'gate: exact catalog price is NOT eligible via catalog (Rezvan=supplier)'],
+        ['p-bound', false, 'catalog_not_regular_evidence',                       'gate: catalog exactly 5.0% above sheet is NOT eligible via catalog (Rezvan=supplier)'],
         ['p-zero',  false, 'no_consumer_price',      'gate: zero consumer price is not eligible'],
     ];
     foreach ($gateCases as [$pid, $eligible, $reason, $label]) {
@@ -213,12 +213,12 @@ if (!$isFixed) {
 // catalog price yields a future deadline; over 5% yields 0. ---
 $deadlineCases = [
     // [product, sheet price, expect future deadline?, label]
-    ['p-49',    100000, true,  'deadline: catalog 4.9% above sheet gives a future deadline'],
-    ['p-49b',   100000, true,  'deadline: catalog 4.9% below sheet gives a future deadline'],
+    ['p-49',    100000, false,  'deadline: catalog 4.9% above sheet gives NO deadline (Rezvan=supplier, Slice B)'],
+    ['p-49b',   100000, false,  'deadline: catalog 4.9% below sheet gives NO deadline (Slice B)'],
     ['p-51',    100000, false, 'deadline: catalog 5.1% above sheet gives no deadline (0)'],
     ['p-51b',   100000, false, 'deadline: catalog 5.1% below sheet gives no deadline (0)'],
-    ['p-exact', 100000, true,  'deadline: exact catalog price gives a future deadline'],
-    ['p-bound', 100000, true,  'deadline: catalog exactly 5.0% above sheet gives a future deadline'],
+    ['p-exact', 100000, false,  'deadline: exact catalog price gives NO deadline (Slice B)'],
+    ['p-bound', 100000, false,  'deadline: catalog exactly 5.0% above sheet gives NO deadline (Slice B)'],
 ];
 foreach ($deadlineCases as [$pid, $sheetPrice, $future, $label]) {
     $dl = molavi_domain_reference_regular_deadline(record_for_5pct($pid, $sheetRecords), $sheetPrice, $nowInt);

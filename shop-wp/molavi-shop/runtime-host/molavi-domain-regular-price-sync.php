@@ -128,6 +128,25 @@ function molavi_domain_regular_price_sync_decide(array $input): array {
     // loses the manual provenance line on the next load.
     $ledgerOwner = $ledger && (string)($ledger['regular_price_source'] ?? '') === 'owner'
         && (int)($ledger['regular_price'] ?? 0) === $sheet;
+    // Standing rule (Slice B, 2026-12-12): Rezvan is a supplier; the
+    // catalog consumer price is supply evidence only -- never a
+    // regular price, never written to the sheet as one, and never the
+    // confirmation that keeps a regular price current. The catalogue
+    // input is therefore ignored for the regular decision below
+    // (kept in the ledger as evidence). A sheet price the system
+    // itself previously wrote from the catalogue is legacy: it gets
+    // no deadline and is not laundered into a human price.
+    $catalogueEvidence = $catalogue;
+    $catalogue = 0;
+    $legacyCatalogueSheet = $sheet > 0 && $ledger
+        && (string)($ledger['sheet_price_source'] ?? '') === 'catalogue'
+        && (int)($ledger['sheet_price'] ?? 0) === $sheet
+        && $sheet !== $offer && !$ledgerOwner;
+    if ($legacyCatalogueSheet) {
+        return ['action' => 'catalogue_legacy_expired', 'price' => 0, 'source' => '',
+            'deadline' => 0, 'write_sheet' => false, 'sheet_price' => $sheet,
+            'reason' => 'catalogue_price_is_supply_evidence_not_regular'];
+    }
     $catDeadline = $checkedAt > 0 ? (int)($checkedAt + MOLAVI_REFERENCE_REFRESH_SECONDS) : 0;
     $fresh = MOLAVI_REGULAR_PRICE_SYNC_FRESH_DAYS * 86400;
     // No price anywhere: leave alone, never invent one.
@@ -246,6 +265,9 @@ function molavi_domain_regular_price_sync_deadline(array $record, int $price, in
     $row = molavi_domain_regular_price_sync_row($id);
     if (!$row) return 0;
     if ((int)($row['regular_price'] ?? 0) !== $price) return 0;
+    // Slice B: a catalogue-sourced ledger row is Rezvan supply
+    // evidence, never regular-price currency.
+    if ((string)($row['regular_price_source'] ?? '') === 'catalogue') return 0;
     $deadline = (float)($row['regular_price_deadline'] ?? 0);
     return $deadline > $now ? (int)$deadline : 0;
 }

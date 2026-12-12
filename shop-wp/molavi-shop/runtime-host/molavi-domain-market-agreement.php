@@ -80,7 +80,7 @@ function molavi_domain_market_agreement_reason_label(string $code): string {
         'agreement'=>'نقل‌قول‌های بازار با قیمت تأمین‌کننده همخوان است',
         'rezvan_crosscheck'=>'یک نقل‌قول با مرجع رضوان همخوان است',
         'quotes_disagree'=>'نقل‌قول‌های بازار با هم اختلاف دارند',
-        'single_quote_no_reference'=>'فقط یک نقل‌قول هست و مرجع ندارد',
+        'single_quote_no_reference'=>'فقط یک نقل‌قول هست؛ برای تأیید، نقل‌قول مستقل دوم یا انتخاب مالک لازم است (رضوان تأمین‌کننده است و قیمت عادی را تأیید نمی‌کند)',
         'rezvan_mismatch'=>'یک نقل‌قول با مرجع تطبیق داده نشد',
         'spread_too_thin'=>'اختلاف ضمنی کمتر از ۱۲٪ است؛ تخفیف‌پذیر نیست',
         'spread_too_wide'=>'اختلاف ضمنی بیشتر از ۶۰٪ است؛ قیمت احتمالاً قدیمی است',
@@ -155,20 +155,16 @@ function molavi_domain_market_agreement_classify(array $quotes, float $salePrice
         $pick = $priced[intdiv($count, 2)];
         $basis = 'agreement';
     } else {
-        // Exactly one quote: it only counts when the Rezvan reference backs it.
-        $ref = (int)($referencePrice ?? 0);
-        if ($ref <= 0) {
-            return ['outcome'=>'disagree', 'reason_code'=>'single_quote_no_reference', 'basis'=>'', 'quote'=>null,
-                'quote_pack_price'=>null, 'implied_spread'=>null, 'quote_count'=>1];
-        }
-        $perUnitRef = $ref / $pack;
-        $diff = $perUnitRef > 0 ? abs($units[0] - $perUnitRef) / $perUnitRef : 1.0;
-        if ($diff > MOLAVI_MARKET_AGREEMENT_REFERENCE_MARGIN) {
-            return ['outcome'=>'disagree', 'reason_code'=>'rezvan_mismatch', 'basis'=>'', 'quote'=>null,
-                'quote_pack_price'=>null, 'implied_spread'=>null, 'quote_count'=>1];
-        }
-        $pick = $priced[0];
-        $basis = 'rezvan_crosscheck';
+        // Exactly one quote. Standing rule (Slice B, 2026-12-12): the
+        // Rezvan catalog is a supplier -- its consumer price is supply
+        // evidence only and must never be the sole market confirmation
+        // that makes a single regular quote adoptable. A single quote
+        // therefore never agrees here, whatever the reference says;
+        // it needs a second independent quote or an owner pick.
+        // $referencePrice stays in the signature for callers and is
+        // deliberately not consulted.
+        return ['outcome'=>'disagree', 'reason_code'=>'single_quote_no_reference', 'basis'=>'', 'quote'=>null,
+            'quote_pack_price'=>null, 'implied_spread'=>null, 'quote_count'=>1];
     }
     if ($pinnedUrl !== null && $pinnedUrl !== '') {
         foreach ($priced as $quote) {

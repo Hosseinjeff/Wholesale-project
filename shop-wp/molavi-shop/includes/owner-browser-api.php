@@ -275,6 +275,91 @@ function molavi_owner_workflow_proxy_ajax(): void {
         wp_send_json($report);
         return;
     }
+    if ($path==='/pipeline/product-history' && in_array($method,['GET','POST'],true)) {
+        // Slice B: per-product decision history + admin judgment loop.
+        // Owner + proxy nonce already verified above; a judgment POST
+        // additionally needs the per-observation nonce issued with the
+        // timeline, so a forwarded link can never judge.
+        nocache_headers();
+        if (!function_exists('molavi_history_live_product')
+            || !get_option('molavi_state_active',false)) {
+            wp_send_json(['ok'=>false,'error'=>'history_unavailable'],503);
+            return;
+        }
+        try {
+            if ($method==='GET') {
+                $raw=isset($_POST['query'])&&is_string($_POST['query'])?wp_unslash($_POST['query']):'';
+                parse_str(ltrim(substr($raw,0,512),'?'),$query);
+                $productId=is_string($query['product_id']??null)
+                    ? sanitize_text_field($query['product_id']) : '';
+                if ($productId===''||strlen($productId)>128) {
+                    wp_send_json(['ok'=>false,'error'=>'invalid_query'],400); return;
+                }
+                $history=molavi_history_live_product($productId,(int)time());
+                foreach ($history['observations'] as &$obs) {
+                    $obs['judgment_nonce']=wp_create_nonce(
+                        'molavi_price_judgment:'.$obs['obs_key']);
+                }
+                unset($obs);
+                wp_send_json($history);
+                return;
+            }
+            $raw=is_string($_POST['payload']??null)?wp_unslash($_POST['payload']):'';
+            $payload=strlen($raw)<=8000?json_decode($raw,true):null;
+            if (!is_array($payload)) { wp_send_json(['ok'=>false,'error'=>'invalid_body'],400); return; }
+            $obsKey=is_string($payload['observation_key']??null)?$payload['observation_key']:'';
+            $judgeNonce=is_string($payload['judgment_nonce']??null)?$payload['judgment_nonce']:'';
+            if (!preg_match('/^[a-f0-9]{64}$/D',$obsKey)
+                || !wp_verify_nonce($judgeNonce,'molavi_price_judgment:'.$obsKey)) {
+                wp_send_json(['ok'=>false,'error'=>'invalid_judgment_nonce'],403); return;
+            }
+            $user=wp_get_current_user();
+            $input=[
+                'observation_key'=>$obsKey,
+                'product_id'=>sanitize_text_field((string)($payload['product_id']??'')),
+                'kind'=>sanitize_key((string)($payload['kind']??'')),
+                'source_id'=>sanitize_text_field((string)($payload['source_id']??'')),
+                'source_label'=>sanitize_text_field((string)($payload['source_label']??'')),
+                'method'=>sanitize_key((string)($payload['method']??'')),
+                'observed_at'=>(int)($payload['observed_at']??0),
+                'value'=>(int)($payload['value']??0),
+                'url'=>esc_url_raw((string)($payload['url']??'')),
+                'action'=>sanitize_key((string)($payload['action']??'')),
+                'reason_code'=>sanitize_key((string)($payload['reason_code']??'')),
+                'reason_text'=>sanitize_text_field((string)($payload['reason_text']??'')),
+                'scope'=>sanitize_key((string)($payload['scope']??'product')),
+                'corrected_value'=>isset($payload['corrected_value'])?(int)$payload['corrected_value']:null,
+                'corrected_kind'=>sanitize_key((string)($payload['corrected_kind']??'')),
+                'actor_user_id'=>get_current_user_id(),
+                'actor_label'=>$user ? (string)$user->display_name : '',
+                'supersedes_judgment_id'=>isset($payload['supersedes_judgment_id'])
+                    ? (int)$payload['supersedes_judgment_id'] : null,
+                'idempotency_key'=>sanitize_text_field((string)($payload['idempotency_key']??'')),
+            ];
+            if ($input['product_id']==='') { wp_send_json(['ok'=>false,'error'=>'invalid_body'],400); return; }
+            $result=molavi_domain_tx('reference',static fn(SQLite3 $db)=>
+                molavi_history_record_judgment($db,$input,(int)time()));
+            if (empty($result['ok'])) {
+                wp_send_json(['ok'=>false,'error'=>(string)($result['error']??'judgment_failed')],400);
+                return;
+            }
+            molavi_owner_dashboard_cache_clear();
+            $history=molavi_history_live_product($input['product_id'],(int)time());
+            foreach ($history['observations'] as &$obs) {
+                $obs['judgment_nonce']=wp_create_nonce('molavi_price_judgment:'.$obs['obs_key']);
+            }
+            unset($obs);
+            wp_send_json(['ok'=>true,'judgment'=>$result['judgment'],
+                'already_done'=>!empty($result['already_done']),'history'=>$history,
+                'receipt_fa'=>'ثبت شد: '.(molavi_history_actions()[$input['action']]??$input['action'])
+                    .' — '.$input['source_label']
+                    .'. قیمت منتشرشده مستقیم عوض نشد؛ تأیید ساعت تازگی را ریست نمی‌کند.']);
+            return;
+        } catch (Throwable $error) {
+            wp_send_json(['ok'=>false,'error'=>'history_unavailable'],503);
+            return;
+        }
+    }
     if ($path==='/pipeline/dashboard-bootstrap' && $method==='GET') {
         $raw=isset($_POST['query'])&&is_string($_POST['query'])?wp_unslash($_POST['query']):'';
         parse_str(ltrim(substr($raw,0,512),'?'),$query);

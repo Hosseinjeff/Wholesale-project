@@ -1890,18 +1890,14 @@ function molavi_domain_autopilot_rule_market(array $settings,array $tables,float
         if(count($priced)>=2&&$spread<=$band) {
             $pick=$recommended;$confidence=1-$spread;$basis='agreement';
         } elseif(count($priced)===1) {
-            // Rezvan cross-check: the evidence with no market source carries
-            // the reference (raw) regular price, pack basis; divide by pack.
-            $ref=molavi_domain_regular_price_evidence($record,$offersById[$offer]??[],null,(int)$now);
-            $pack=max(1,(int)($identity['pack_count']??1));
-            if($ref['state']==='current'&&$ref['amount']>0) {
-                $perUnit=$ref['amount']/$pack;
-                $diff=$perUnit>0?abs($units[0]-$perUnit)/$perUnit:1.0;
-                if($diff<=$margin) { $pick=$recommended;$confidence=1-$diff;$basis='rezvan_crosscheck'; }
-                elseif(!$pickSettles) $hold('فقط یک نقل‌قول هست و با مرجع تطبیق داده نشد.',
-                    $margin/max($diff,$margin));
-            } elseif(!$pickSettles) $hold('فقط یک نقل‌قول هست و با مرجع تطبیق داده نشد.',0.5);
-            if(!$pick)continue;
+            // Standing rule (Slice B, 2026-12-12): Rezvan is a supplier;
+            // its catalog consumer price must never be the sole market
+            // confirmation for a single regular quote. No pick here --
+            // the product waits for a second independent quote or an
+            // owner pick (pickSettles above already covers a standing
+            // owner pick). Published prices are untouched.
+            if(!$pickSettles) $hold('فقط یک نقل‌قول بازار هست؛ تأیید آن با مرجع رضوان ممکن نیست (رضوان تأمین‌کننده است). نقل‌قول مستقل دوم یا انتخاب مالک لازم است.',0.5);
+            continue;
         } else {
             if(!$pickSettles)$hold('نقل‌قول‌ها '.round($spread*100,1).'٪ با هم اختلاف دارند (سقف '.round($band*100,1).'٪).',
                 $band/max($spread,$band));

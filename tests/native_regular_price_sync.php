@@ -148,34 +148,35 @@ $offerAt = (float)($nowInt - 2 * 86400);
 // (a) offer-derived sheet price differs from the catalogue -> catalogue wins.
 $d = decide(['sheet_price' => 100000, 'catalogue_price' => 120000, 'catalogue_updated_at' => $freshAt,
     'snapshot_checked_at' => $freshAt, 'offer_price' => 100000, 'offer_imported_at' => $offerAt]);
-cmp_check($d['action'], 'catalogue_wins', '(a) catalogue wins over offer-derived sheet price');
-cmp_check($d['price'], 120000, '(a) catalogue price 120000');
-cmp_true($d['write_sheet'], '(a) catalogue price written to the sheet');
-cmp_check($d['sheet_price'], 120000, '(a) sheet price becomes 120000');
+// Slice B: Rezvan catalog is supply evidence, never regular.
+cmp_check($d['action'], 'sheet_only', '(a) catalogue ignored; offer sheet price stands');
+cmp_check($d['price'], 100000, '(a) sheet price 100000, not catalogue 120000');
+cmp_false($d['write_sheet'], '(a) catalogue price NOT written to the sheet');
+cmp_check($d['sheet_price'], 100000, '(a) sheet price stays 100000');
 // (b) human sheet price, system's last write newer than the catalogue -> human wins.
 $d = decide(['sheet_price' => 110000, 'catalogue_price' => 100000, 'catalogue_updated_at' => $oldAt,
     'snapshot_checked_at' => $freshAt, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
     'ledger' => ['sheet_price' => 100000, 'sheet_price_source' => 'offer', 'sheet_written_at' => $freshAt,
         'catalogue_price' => 100000, 'regular_price_deadline' => 0, 'human_observed_at' => null]]);
-cmp_check($d['action'], 'human_wins', '(b) newer human sheet price wins');
+cmp_check($d['action'], 'sheet_only', '(b) human sheet price wins (catalogue ignored)');
 cmp_check($d['price'], 110000, '(b) human price 110000');
 cmp_false($d['write_sheet'], '(b) human price is NOT written to the sheet (already there)');
-cmp_check($d['reason'], 'human_newer', '(b) reason human_newer');
+cmp_check($d['reason'], 'sheet_only_human', '(b) reason sheet_only_human');
 // (c) human sheet price, catalogue update newer than the system's last write -> catalogue wins.
 $d = decide(['sheet_price' => 110000, 'catalogue_price' => 100000, 'catalogue_updated_at' => $freshAt,
     'snapshot_checked_at' => $freshAt, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
     'ledger' => ['sheet_price' => 100000, 'sheet_price_source' => 'offer', 'sheet_written_at' => $oldAt,
         'catalogue_price' => 100000, 'regular_price_deadline' => 0, 'human_observed_at' => null]]);
-cmp_check($d['action'], 'catalogue_wins', '(c) stale human price does NOT overwrite the catalogue');
-cmp_check($d['price'], 100000, '(c) catalogue price 100000');
-cmp_true($d['write_sheet'], '(c) catalogue price written to the sheet');
-cmp_check($d['reason'], 'human_not_proven_newer', '(c) reason human_not_proven_newer');
+cmp_check($d['action'], 'sheet_only', '(c) human price stands; catalogue never overwrites');
+cmp_check($d['price'], 110000, '(c) human price 110000');
+cmp_false($d['write_sheet'], '(c) catalogue price NOT written to the sheet');
+cmp_check($d['reason'], 'sheet_only_human', '(c) reason sheet_only_human');
 // (d) catalogue only.
 $d = decide(['sheet_price' => 0, 'catalogue_price' => 100000, 'catalogue_updated_at' => $freshAt,
     'snapshot_checked_at' => $freshAt]);
-cmp_check($d['action'], 'catalogue_only', '(d) catalogue-only price synced to the sheet');
-cmp_check($d['price'], 100000, '(d) catalogue price 100000');
-cmp_true($d['write_sheet'], '(d) catalogue price written to the sheet');
+cmp_check($d['action'], 'no_price', '(d) catalogue-only is NOT a regular price');
+cmp_check($d['price'], 0, '(d) no regular price invented from catalogue');
+cmp_false($d['write_sheet'], '(d) catalogue price NOT written to the sheet');
 // (e) sheet only, offer-derived.
 $d = decide(['sheet_price' => 100000, 'catalogue_price' => 0, 'offer_price' => 100000, 'offer_imported_at' => $offerAt]);
 cmp_check($d['action'], 'sheet_only', '(e) sheet-only offer price is the regular price');
@@ -194,23 +195,23 @@ cmp_false($d['write_sheet'], '(g) nothing written');
 // (h) both agree.
 $d = decide(['sheet_price' => 100000, 'catalogue_price' => 100000, 'catalogue_updated_at' => $freshAt,
     'snapshot_checked_at' => $freshAt, 'offer_price' => 100000, 'offer_imported_at' => $offerAt]);
-cmp_check($d['action'], 'in_sync', '(h) agreeing prices are in sync');
+cmp_check($d['action'], 'sheet_only', '(h) sheet/offer price stands; catalogue agreement grants nothing');
 cmp_false($d['write_sheet'], '(h) nothing written');
 // (i) known human price, catalogue unchanged -> human retained.
 $d = decide(['sheet_price' => 110000, 'catalogue_price' => 100000, 'catalogue_updated_at' => $oldAt,
     'snapshot_checked_at' => $freshAt, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
     'ledger' => ['sheet_price' => 110000, 'sheet_price_source' => 'human', 'sheet_written_at' => $oldAt,
         'catalogue_price' => 100000, 'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
-cmp_check($d['action'], 'human_retained', '(i) known human price retained while catalogue unchanged');
+cmp_check($d['action'], 'sheet_only', '(i) known human price retained');
 cmp_check($d['price'], 110000, '(i) human price 110000');
 // (j) known human price, catalogue price CHANGED -> catalogue wins.
 $d = decide(['sheet_price' => 110000, 'catalogue_price' => 105000, 'catalogue_updated_at' => $freshAt,
     'snapshot_checked_at' => $freshAt, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
     'ledger' => ['sheet_price' => 110000, 'sheet_price_source' => 'human', 'sheet_written_at' => $oldAt,
         'catalogue_price' => 100000, 'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
-cmp_check($d['action'], 'catalogue_wins', '(j) fresh catalogue price beats a known human price');
-cmp_check($d['price'], 105000, '(j) new catalogue price 105000');
-cmp_check($d['reason'], 'catalogue_price_changed', '(j) reason catalogue_price_changed');
+cmp_check($d['action'], 'sheet_only', '(j) catalogue change never beats a human price');
+cmp_check($d['price'], 110000, '(j) human price 110000 stands');
+cmp_check($d['reason'], 'sheet_only_human', '(j) reason sheet_only_human');
 // (r) sheet-only human price, ledger source 'owner' -> the owner
 // provenance is kept while the manual price is still current.
 $d = decide(['sheet_price' => 110000, 'catalogue_price' => 0, 'offer_price' => 100000, 'offer_imported_at' => $offerAt,
@@ -235,8 +236,8 @@ $d = decide(['sheet_price' => 110000, 'catalogue_price' => 100000, 'catalogue_up
     'ledger' => ['sheet_price' => 110000, 'sheet_price_source' => 'human', 'sheet_written_at' => $oldAt,
         'catalogue_price' => 100000, 'regular_price' => 110000, 'regular_price_source' => 'owner',
         'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
-cmp_check($d['action'], 'human_retained', '(t) known owner price retained while catalogue unchanged');
-cmp_check($d['source'], 'owner', '(t) ledger source owner is kept on human_retained');
+cmp_check($d['action'], 'sheet_only', '(t) known owner price retained');
+cmp_check($d['source'], 'owner', '(t) ledger source owner is kept');
 cmp_check($d['price'], 110000, '(t) human price 110000');
 // (u) ledger source 'owner' but the sheet price changed -> the manual
 // price is superseded; the new human price wins as 'sheet', not 'owner'.
@@ -245,7 +246,7 @@ $d = decide(['sheet_price' => 125000, 'catalogue_price' => 100000, 'catalogue_up
     'ledger' => ['sheet_price' => 110000, 'sheet_price_source' => 'human', 'sheet_written_at' => $freshAt,
         'catalogue_price' => 100000, 'regular_price' => 110000, 'regular_price_source' => 'owner',
         'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
-cmp_check($d['action'], 'human_wins', '(u) changed sheet price wins as a new human price');
+cmp_check($d['action'], 'sheet_only', '(u) changed sheet price wins as a new human price');
 cmp_check($d['source'], 'sheet', '(u) superseded owner provenance is NOT carried to the new price');
 cmp_check($d['price'], 125000, '(u) new human price 125000');
 // (v) known human price with ledger source 'owner', catalogue price
@@ -256,9 +257,9 @@ $d = decide(['sheet_price' => 110000, 'catalogue_price' => 105000, 'catalogue_up
     'ledger' => ['sheet_price' => 110000, 'sheet_price_source' => 'human', 'sheet_written_at' => $oldAt,
         'catalogue_price' => 100000, 'regular_price' => 110000, 'regular_price_source' => 'owner',
         'regular_price_deadline' => $nowInt + 7 * 86400, 'human_observed_at' => $oldAt]]);
-cmp_check($d['action'], 'catalogue_wins', '(v) fresh catalogue price beats a known owner price');
-cmp_check($d['source'], 'catalogue', '(v) catalogue source replaces owner when the catalogue changes');
-cmp_check($d['price'], 105000, '(v) new catalogue price 105000');
+cmp_check($d['action'], 'sheet_only', '(v) catalogue change never beats a known owner price');
+cmp_check($d['source'], 'owner', '(v) owner source kept');
+cmp_check($d['price'], 110000, '(v) owner price 110000 stands');
 // (w) sheet-only offer price with NO import timestamp -> fail closed
 // (slice 3b, live guard): no fresh deadline, undated reason. The
 // price is recorded but not current until a dated source confirms it.
@@ -383,8 +384,8 @@ cmp_true($dry['dry_run'], '(k) dry-run flag');
 cmp_check($dry['scanned'], 7, '(k) dry-run scanned 7 products');
 cmp_check($dry['written'], 0, '(k) dry-run writes 0');
 cmp_check($dry['sheet_written'], 0, '(k) dry-run sheet writes 0');
-cmp_check($dry['actions'], ['catalogue_wins' => 2, 'human_wins' => 1, 'catalogue_only' => 1, 'sheet_only' => 1, 'no_price' => 1, 'in_sync' => 1],
-    '(k) dry-run actions: 2 catalogue_wins (p1,p3), 1 human_wins (p2), 1 catalogue_only (p4), 1 sheet_only (p5), 1 no_price (p6), 1 in_sync (p7)');
+cmp_check($dry['actions'], ['sheet_only' => 5, 'no_price' => 2],
+    '(k) dry-run actions: 5 sheet_only, 2 no_price (p4 catalogue-only is not regular, p6 none)');
 cmp_check(sheet_consumer('p1'), 100000, '(k) dry-run: p1 sheet unchanged');
 cmp_check(sheet_consumer('p3'), 110000, '(k) dry-run: p3 sheet unchanged');
 cmp_check(db_count('pipeline', 'SELECT COUNT(*) n FROM regular_price_sync_state'), 2, '(k) dry-run: ledger still only the 2 seeded rows');
@@ -394,35 +395,35 @@ cmp_check(db_count('pipeline', "SELECT COUNT(*) n FROM jobs WHERE id LIKE 'publi
 reset_state();
 $cap = molavi_domain_regular_price_sync_tick($nowInt, $isoNow, false, 2);
 cmp_check($cap['written'], 2, '(l) cap 2 writes 2');
-cmp_check($cap['over_cap'], 4, '(l) cap 2 leaves 4 over cap (p3,p4,p5,p7)');
-cmp_check($cap['sheet_written'], 1, '(l) cap 2 sheet-writes 1 (p1 only; p2 is a ledger-only human win)');
-cmp_check(sheet_consumer('p1'), 120000, '(l) p1 sheet written to 120000 under the cap');
+cmp_check($cap['over_cap'], 3, '(l) cap 2 leaves 3 over cap (p3,p5,p7)');
+cmp_check($cap['sheet_written'], 0, '(l) cap 2 sheet-writes 0 (catalogue never written)');
+cmp_check(sheet_consumer('p1'), 100000, '(l) p1 sheet unchanged under the cap');
 cmp_check(sheet_consumer('p3'), 110000, '(l) p3 sheet NOT written under the cap (over cap)');
 
 // --- (m) live tick: full sync ---
 reset_state();
 $tick = molavi_domain_regular_price_sync_tick($nowInt, $isoNow, false);
 cmp_check($tick['scanned'], 7, '(m) live tick scanned 7');
-cmp_check($tick['written'], 6, '(m) live tick writes 6 (all but p6 no_price)');
+cmp_check($tick['written'], 5, '(m) live tick writes 5 (p4 catalogue-only + p6 no_price skipped)');
 cmp_check($tick['over_cap'], 0, '(m) live tick over cap 0');
-cmp_check($tick['sheet_written'], 3, '(m) live tick sheet-writes 3 (p1, p3, p4)');
+cmp_check($tick['sheet_written'], 0, '(m) live tick sheet-writes 0 (catalogue never written)');
 cmp_check($tick['sheet_failures'], [], '(m) live tick sheet failures none');
-cmp_check($tick['actions'], ['catalogue_wins' => 2, 'human_wins' => 1, 'catalogue_only' => 1, 'sheet_only' => 1, 'no_price' => 1, 'in_sync' => 1],
+cmp_check($tick['actions'], ['sheet_only' => 5, 'no_price' => 2],
     '(m) live tick actions match the dry-run');
 // Sheet values after the sync.
-cmp_check(sheet_consumer('p1'), 120000, '(m) p1 sheet now 120000 (catalogue wins)');
+cmp_check(sheet_consumer('p1'), 100000, '(m) p1 sheet stays 100000 (catalogue ignored)');
 cmp_check(sheet_consumer('p2'), 110000, '(m) p2 sheet stays 110000 (human wins, not overwritten)');
-cmp_check(sheet_consumer('p3'), 100000, '(m) p3 sheet now 100000 (stale human price overwritten by catalogue)');
-cmp_check(sheet_consumer('p4'), 100000, '(m) p4 sheet now 100000 (catalogue-only synced in)');
+cmp_check(sheet_consumer('p3'), 110000, '(m) p3 sheet stays 110000 (human price stands)');
+cmp_check(sheet_consumer('p4'), 0, '(m) p4 sheet stays empty (catalogue-only not regular)');
 cmp_check(sheet_consumer('p5'), 100000, '(m) p5 sheet stays 100000 (sheet-only, nothing to write)');
 cmp_check(sheet_consumer('p6'), 0, '(m) p6 sheet stays empty (no price invented)');
-cmp_check(sheet_consumer('p7'), 100000, '(m) p7 sheet stays 100000 (in sync)');
+cmp_check(sheet_consumer('p7'), 100000, '(m) p7 sheet stays 100000');
 // Ledger rows after the sync.
-cmp_check(db_count('pipeline', 'SELECT COUNT(*) n FROM regular_price_sync_state'), 6, '(m) ledger has 6 rows (all but p6)');
+cmp_check(db_count('pipeline', 'SELECT COUNT(*) n FROM regular_price_sync_state'), 5, '(m) ledger has 5 rows (all but p4/p6 no_price)');
 $ledP1 = db_row('pipeline', 'SELECT * FROM regular_price_sync_state WHERE product_id=?', ['p1']);
-cmp_check((int)($ledP1['regular_price'] ?? 0), 120000, '(m) p1 ledger regular price 120000');
-cmp_check($ledP1['regular_price_source'] ?? null, 'catalogue', '(m) p1 ledger source catalogue');
-cmp_check($ledP1['sheet_price_source'] ?? null, 'catalogue', '(m) p1 ledger sheet source catalogue');
+cmp_check((int)($ledP1['regular_price'] ?? 0), 100000, '(m) p1 ledger regular price 100000 (sheet/offer)');
+cmp_check($ledP1['regular_price_source'] ?? null, 'sheet', '(m) p1 ledger source sheet');
+cmp_check($ledP1['sheet_price_source'] ?? null, 'offer', '(m) p1 ledger sheet source offer');
 $ledP2 = db_row('pipeline', 'SELECT * FROM regular_price_sync_state WHERE product_id=?', ['p2']);
 cmp_check((int)($ledP2['regular_price'] ?? 0), 110000, '(m) p2 ledger regular price 110000 (human)');
 cmp_check($ledP2['regular_price_source'] ?? null, 'sheet', '(m) p2 ledger source sheet');
@@ -432,17 +433,17 @@ cmp_check((int)($ledP2['sheet_price'] ?? 0), 110000, '(m) p2 ledger sheet price 
 $ledP6 = db_row('pipeline', 'SELECT * FROM regular_price_sync_state WHERE product_id=?', ['p6']);
 cmp_null($ledP6, '(m) p6 has NO ledger row (no price anywhere)');
 // Projection triggered so WooCommerce picks the new regular price up.
-cmp_check(db_count('pipeline', "SELECT COUNT(*) n FROM jobs WHERE id LIKE 'publish:sheet-change:%'"), 1, '(m) one projection job queued');
-cmp_true($tick['publish_job'] !== null, '(m) tick reports the projection job id');
+cmp_check(db_count('pipeline', "SELECT COUNT(*) n FROM jobs WHERE id LIKE 'publish:sheet-change:%'"), 0, '(m) no sheet write, no projection job');
+cmp_true($tick['publish_job'] === null, '(m) tick reports no projection job');
 
 // --- (n) second tick is idempotent ---
 $tick2 = molavi_domain_regular_price_sync_tick($nowInt, $isoNow, false);
 cmp_check($tick2['written'], 0, '(n) second tick writes 0');
 cmp_check($tick2['sheet_written'], 0, '(n) second tick sheet-writes 0');
 cmp_check($tick2['over_cap'], 0, '(n) second tick over cap 0');
-cmp_check($tick2['actions'], ['human_retained' => 1, 'in_sync' => 4, 'sheet_only' => 1, 'no_price' => 1],
-    '(n) second tick actions: p2 human_retained, p1/p3/p4/p7 in_sync, p5 sheet_only (no catalogue price), p6 no_price');
-cmp_check(sheet_consumer('p1'), 120000, '(n) p1 sheet still 120000 after second tick');
+cmp_check($tick2['actions'], ['sheet_only' => 5, 'no_price' => 2],
+    '(n) second tick actions: 5 sheet_only, 2 no_price');
+cmp_check(sheet_consumer('p1'), 100000, '(n) p1 sheet still 100000 after second tick');
 cmp_check(sheet_consumer('p2'), 110000, '(n) p2 sheet still 110000 after second tick');
 
 // --- (o) evidence: synced prices count as CURRENT via the sync deadline ---

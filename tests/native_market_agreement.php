@@ -107,10 +107,12 @@ check_agreement(molavi_domain_market_agreement_classify(
     'quotes 50% apart disagree');
 check_agreement(molavi_domain_market_agreement_classify([], 120000, 1, null, null)['outcome'] === 'no_quotes',
     'no quotes means no agreement');
-check_agreement(molavi_domain_market_agreement_classify([$q(195000)], 120000, 1, 200000, null)['basis'] === 'rezvan_crosscheck',
-    'single quote backed by the Rezvan reference agrees');
-check_agreement(molavi_domain_market_agreement_classify([$q(195000)], 120000, 1, 180000, null)['reason_code'] === 'rezvan_mismatch',
-    'single quote 8% from the reference does not agree');
+// Slice B standing rule: Rezvan is a supplier; its catalog price
+// never confirms a single regular quote, however close it is.
+check_agreement(molavi_domain_market_agreement_classify([$q(195000)], 120000, 1, 200000, null)['reason_code'] === 'single_quote_no_reference',
+    'single quote backed only by Rezvan does NOT agree');
+check_agreement(molavi_domain_market_agreement_classify([$q(195000)], 120000, 1, 195000, null)['outcome'] === 'disagree',
+    'single quote identical to Rezvan price still does not agree');
 check_agreement(molavi_domain_market_agreement_classify([$q(195000)], 120000, 1, 0, null)['reason_code'] === 'single_quote_no_reference',
     'single quote without a reference does not agree');
 check_agreement(molavi_domain_market_agreement_classify([$q(10000, 1)], 84000, 12, null, null)['outcome'] === 'no_quotes',
@@ -180,12 +182,12 @@ molavi_domain_market_agreement_tick($now, $iso);
 for ($i = 0; $i < 12; $i++) molavi_domain_market_agreement_run_one($now, $iso);
 check_agreement(molavi_domain_market_agreement_run_one($now, $iso) === null, 'nothing due after one pass: 24h cadence holds');
 $lists = molavi_domain_market_agreement_lists();
-check_agreement($lists['counts'] === ['total'=>10, 'verified'=>3, 'disagree'=>4, 'no_quotes'=>2, 'chain_limit'=>1, 'pending'=>0],
-    'report counts: 3 verified, 4 disagree, 2 no quotes, 1 chain-limit');
-check_agreement(array_column($lists['verified'], 'product_id') === ['agree-a', 'single-e', 'stale-k'],
+check_agreement($lists['counts'] === ['total'=>10, 'verified'=>2, 'disagree'=>5, 'no_quotes'=>2, 'chain_limit'=>1, 'pending'=>0],
+    'report counts: 2 verified, 5 disagree, 2 no quotes, 1 chain-limit (single-e held: Rezvan never confirms)');
+check_agreement(array_column($lists['verified'], 'product_id') === ['agree-a', 'stale-k'],
     'verified list is exactly the agreeing products');
 $disagreeById = array_column($lists['disagree'], 'reason_code', 'product_id');
-check_agreement($disagreeById === ['disagree-m'=>'quotes_disagree', 'single-f'=>'single_quote_no_reference',
+check_agreement($disagreeById === ['disagree-m'=>'quotes_disagree', 'single-e'=>'single_quote_no_reference', 'single-f'=>'single_quote_no_reference',
     'thin-b'=>'spread_too_thin', 'wide-c'=>'spread_too_wide'],
     'disagree rows carry the right reason codes');
 $noQuotesById = array_column($lists['no_quotes'], 'reason_code', 'product_id');
@@ -211,9 +213,8 @@ foreach (['thin-b', 'wide-c', 'single-f', 'disagree-m', 'noquotes-d', 'stale-l',
     check_agreement($row !== null && $row['method'] === 'source' && $row['verified_at'] === $old,
         $id.' stays held: no evidence written, old source stamp untouched');
 }
-$singleE = $lists['verified'][1];
-check_agreement($singleE['basis'] === 'rezvan_crosscheck' && abs($singleE['implied_spread'] - (195000 - 120000) / 195000) < 1e-9,
-    'single-quote agreement records the Rezvan basis and implied spread');
+check_agreement(!in_array('single-e', array_column($lists['verified'], 'product_id'), true),
+    'single-e not verified: Rezvan cross-check removed (Slice B)');
 
 // --- verify_price: the $method parameter, manual default unchanged ---
 $verifyRevision = hash('sha256', 'verify-x');
@@ -284,8 +285,8 @@ $GLOBALS['options']['molavi_state_active'] = true;
 $GLOBALS['options']['molavi_native_routes_v1'] = ['GET /pipeline/market-agreement'];
 $dispatched = molavi_domain_dispatch('GET', '/pipeline/market-agreement', [], null, 'wp:7');
 check_agreement($dispatched['status'] === 200 && ($dispatched['body']['ok'] ?? false)
-    && ($dispatched['body']['counts']['verified'] ?? 0) === 3
-    && count($dispatched['body']['verified'] ?? []) === 3,
+    && ($dispatched['body']['counts']['verified'] ?? 0) === 2
+    && count($dispatched['body']['verified'] ?? []) === 2,
     'gateway dispatch serves the simple report to the owner');
 $single = molavi_domain_dispatch('GET', '/pipeline/market-agreement', ['product_id'=>'chain-g'], null, 'wp:7');
 check_agreement($single['status'] === 200 && ($single['body']['check']['outcome'] ?? '') === 'chain_limit'

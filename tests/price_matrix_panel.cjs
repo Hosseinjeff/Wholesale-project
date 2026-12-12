@@ -447,7 +447,7 @@ checkTrue((src.match(/exitMatrixForManualFilter\(\);/g) || []).length >= 6,
 // PHP payload: per-cause distances + transient bump.
 checkTrue(php.includes("'binding_distance' =>"), 'payload rows carry binding_distance');
 checkTrue(php.includes("'causes' => $causes"), 'payload rows carry cause distances');
-checkTrue(php.includes('molavi_price_state_section_v4'), 'transient bumped so new fields show');
+checkTrue(php.includes('molavi_price_state_section_v5'), 'transient bumped so new fields show');
 
 
 // ---- Slice A judge fixes: SEC1 allowlist, REL3 unavailable, labels ----

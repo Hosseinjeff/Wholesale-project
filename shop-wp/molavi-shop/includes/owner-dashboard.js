@@ -2086,6 +2086,185 @@
             return flow;
         }
 
+        // Slice B: per-product decision history + admin judgment loop.
+        // Pure sparkline geometry (harness-extractable): chronological
+        // points -> SVG polyline coordinates, tombstones kept visible.
+        function historySparklinePoints(points,width,height) {
+            const rows=(Array.isArray(points)?points:[])
+                .filter(point=>Number(point.value)>0&&Number(point.at)>0)
+                .slice().sort((a,b)=>a.at-b.at);
+            if (!rows.length) return [];
+            const minAt=Math.min(...rows.map(point=>point.at));
+            const maxAt=Math.max(...rows.map(point=>point.at));
+            const minValue=Math.min(...rows.map(point=>point.value));
+            const maxValue=Math.max(...rows.map(point=>point.value));
+            const pad=4;
+            return rows.map(point=>({
+                x:pad+(maxAt===minAt?(width-2*pad)/2
+                    :(point.at-minAt)/(maxAt-minAt)*(width-2*pad)),
+                y:maxValue===minValue?height/2
+                    :pad+(1-(point.value-minValue)/(maxValue-minValue))*(height-2*pad),
+                value:point.value,at:point.at,tombstoned:Boolean(point.tombstoned)
+            }));
+        }
+        function decisionHistorySection(product) {
+            const details=el('details',null,'md-history');
+            const summary=el('summary','سابقهٔ تصمیم و قیمت — چرا این قیمت؟','md-history-summary');
+            details.append(summary);
+            const host=el('div',null,'md-history-host');
+            details.append(host);
+            let loaded=false;
+            details.addEventListener('toggle',async()=>{
+                if (!details.open||loaded) return;
+                loaded=true;
+                if (!hooks.readProductHistory||!product.product_id) {
+                    host.append(el('p','سابقهٔ این کالا در دسترس نیست.','md-history-note'));
+                    return;
+                }
+                host.append(el('p','در حال خواندن سابقه…','md-history-note'));
+                try {
+                    const history=await hooks.readProductHistory(product.product_id);
+                    renderDecisionHistory(host,history,product);
+                } catch (error) {
+                    loaded=false;
+                    host.replaceChildren(el('p','خواندن سابقه ناموفق بود؛ دوباره باز کنید.','md-history-note'));
+                }
+            });
+            return details;
+        }
+        function renderDecisionHistory(host,history,product) {
+            host.replaceChildren();
+            const kindLabels={supplier:'قیمت تأمین‌کننده',consumer:'قیمت مصرف‌کننده',regular:'قیمت عادی بازار'};
+            const bandLabels={strong:'وزن قوی',medium:'وزن متوسط',weak:'وزن ضعیف',
+                very_weak:'وزن خیلی ضعیف',ineligible:'شمرده نمی‌شود'};
+            const why=history.why||{};
+            Object.keys(kindLabels).forEach(kind=>{
+                if (!why[kind]) return;
+                host.append(el('p',`چرا این قیمت (${kindLabels[kind]}): ${why[kind].text_fa||''}`,'md-history-why'));
+            });
+            (history.gaps_fa||[]).forEach(gap=>host.append(el('p',gap,'md-history-gap')));
+            if (history.note_fa) host.append(el('p',history.note_fa,'md-history-note'));
+            const aggregate=history.aggregate||{};
+            (aggregate.sources_moved||[]).forEach(moved=>{
+                host.append(el('p',`${moved.explanation_fa} (${fa(moved.judgments)} قضاوت)`,'md-history-note'));
+            });
+            Object.entries(history.sparkline||{}).forEach(([kind,points])=>{
+                const coords=historySparklinePoints(points,280,56);
+                if (coords.length<2) return;
+                const wrap=el('div',null,'md-history-spark');
+                wrap.append(el('span',kindLabels[kind]||kind,'md-history-spark-label'));
+                const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+                svg.setAttribute('viewBox','0 0 280 56');
+                svg.setAttribute('role','img');
+                svg.setAttribute('aria-label',`نمودار سازگاری ${kindLabels[kind]||kind}`);
+                const line=document.createElementNS('http://www.w3.org/2000/svg','polyline');
+                line.setAttribute('points',coords.map(point=>`${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' '));
+                line.setAttribute('fill','none');line.setAttribute('stroke','currentColor');
+                svg.append(line);
+                coords.forEach(point=>{
+                    const dot=document.createElementNS('http://www.w3.org/2000/svg','circle');
+                    dot.setAttribute('cx',point.x.toFixed(1));dot.setAttribute('cy',point.y.toFixed(1));
+                    dot.setAttribute('r','3');
+                    if (point.tombstoned) dot.setAttribute('class','md-history-dot-tombstoned');
+                    svg.append(dot);
+                });
+                wrap.append(svg);
+                host.append(wrap);
+            });
+            const list=el('ul',null,'md-history-obs');
+            (history.observations||[]).slice().reverse().forEach(obs=>{
+                const row=el('li',null,'md-history-row'+(obs.tombstoned?' md-history-tombstoned':''));
+                const weight=obs.weight||{};
+                const when=obs.observed_at?localDateTime.format(obs.observed_at*1000):'';
+                row.append(
+                    el('span',when,'md-history-when'),
+                    el('span',kindLabels[obs.kind]||obs.kind,'md-history-kind'),
+                    el('strong',`${fa(obs.value)} تومان/واحد`,'md-history-value'),
+                    el('span',obs.source_label||obs.source_id,'md-history-source'),
+                    el('small',`${bandLabels[weight.band]||''} · W=${fa(Math.round((weight.W||0)*100))}٪ `+
+                        `(منبع ${fa(Math.round((weight.S||0)*100))}٪ × استخراج ${fa(Math.round((weight.X||0)*100))}٪ × `+
+                        `تازگی ${fa(Math.round((weight.A||0)*100))}٪ × سازگاری ${fa(Math.round((weight.C||0)*100))}٪) · `+
+                        `${fa(obs.age_days)} روز پیش`,'md-history-weights'));
+                if (weight.gate_reason) row.append(el('span',weight.gate_reason,'md-history-gate'));
+                if (obs.candidate) row.append(el('span','جست‌وجو — تأییدنشده','md-history-gate'));
+                if (obs.owner_confirmed) row.append(el('span','تأییدشده با قضاوت تو','md-history-confirmed'));
+                if (obs.tombstoned) row.append(el('span','کنار گذاشته‌شده با قضاوت تو (اصل مشاهده حذف نشده)','md-history-gate'));
+                const url=httpsUrl(obs.url);
+                if (url) {
+                    const link=el('a','منبع','md-link');link.href=url;
+                    link.target='_blank';link.rel='noopener noreferrer';row.append(link);
+                }
+                (obs.judgments||[]).forEach(judgment=>{
+                    row.append(el('small',
+                        `قضاوت: ${judgment.action_fa} · ${judgment.actor_label||'مالک'} · `+
+                        `${judgment.created_at?localDateTime.format(judgment.created_at*1000):''}`+
+                        `${judgment.reason_text?` · ${judgment.reason_text}`:''}`,'md-history-judgment'));
+                });
+                if (hooks.judgeObservation&&obs.judgment_nonce) {
+                    const actions=el('div',null,'md-history-actions');
+                    const status=el('p','','md-history-status');
+                    status.setAttribute('role','status');
+                    const reason=el('select',null,'md-history-reason');
+                    reason.setAttribute('aria-label','دلیل قضاوت');
+                    [['pack_error','اشتباه بسته‌بندی'],['stale_price','قیمت قدیمی'],
+                     ['wrong_variant','گونهٔ اشتباه'],['suspicious_source','منبع مشکوک'],
+                     ['other','دیگر']].forEach(([value,label])=>{
+                        const option=el('option',label);option.value=value;reason.append(option);
+                    });
+                    const corrected=el('input',null,'md-history-corrected');
+                    corrected.type='number';corrected.min='1';corrected.inputMode='numeric';
+                    corrected.placeholder='مقدار درست (تومان/واحد)';
+                    corrected.setAttribute('aria-label','مقدار اصلاح دستی');
+                    const judge=async(action,control)=>{
+                        if (action==='manual_correction'&&!(Number(corrected.value)>0)) {
+                            status.textContent='مقدار درست را وارد کنید.';return;
+                        }
+                        if (action!=='confirm'&&!window.confirm(
+                            `${kindLabels[obs.kind]||obs.kind} ${fa(obs.value)} تومان از ${obs.source_label} — ثبت شود؟ قیمت منتشرشده مستقیم عوض نمی‌شود.`)) return;
+                        control.disabled=true;status.textContent='در حال ثبت قضاوت…';
+                        try {
+                            const result=await hooks.judgeObservation({
+                                observation_key:obs.obs_key,judgment_nonce:obs.judgment_nonce,
+                                product_id:product.product_id,kind:obs.kind,
+                                source_id:obs.source_id,source_label:obs.source_label,
+                                method:obs.method,observed_at:obs.observed_at,
+                                value:obs.value,url:obs.url||'',action,
+                                reason_code:action==='manual_correction'?'':reason.value,
+                                reason_text:'',scope:'product',
+                                corrected_value:action==='manual_correction'?Number(corrected.value):null,
+                                corrected_kind:obs.kind,
+                                idempotency_key:`${obs.obs_key}:${action}:${Date.now()}`});
+                            status.textContent=result.receipt_fa||'ثبت شد.';
+                            if (result.history) renderDecisionHistory(host,result.history,product);
+                        } catch (error) {
+                            status.textContent='ثبت قضاوت ناموفق بود.';
+                            control.disabled=false;
+                        }
+                    };
+                    [['confirm','تأیید'],['wrong_price','قیمت غلط'],
+                     ['wrong_extraction','استخراج غلط'],['untrusted_source','منبع ناموثق'],
+                     ['manual_correction','اصلاح دستی']].forEach(([action,label])=>{
+                        actions.append(button(label,event=>judge(action,event.currentTarget),'md-button md-history-judge'));
+                    });
+                    actions.append(reason,corrected,status);
+                    row.append(actions);
+                }
+                list.append(row);
+            });
+            host.append(list);
+            const decisions=history.decisions||[];
+            if (decisions.length) {
+                host.append(el('h4','نشان‌های تصمیم','md-history-subtitle'));
+                const decisionList=el('ul',null,'md-history-decisions');
+                decisions.slice().reverse().slice(0,30).forEach(decision=>{
+                    decisionList.append(el('li',
+                        `${decision.at?localDateTime.format(decision.at*1000):''} · ${decision.actor} · ${decision.summary_fa}`+
+                        `${decision.provenance==='legacy'?' · منشأ نامشخص (پیش از ثبت منشأ)':''}`,
+                        'md-history-decision'));
+                });
+                host.append(decisionList);
+            }
+        }
         function productCard(product,selectionChanged=null) {
             const card=el('article',null,'md-product-card');card.dataset.productKey=product.key;
             const header=el('header',null,'md-card-header');
@@ -2464,6 +2643,7 @@
             });
             detailsGroup.append(tabBar,panelHost);card.append(detailsGroup);
             if(state.active===product.key&&detailsMap.has(state.section))activate(state.section,false);
+            if (product.product_id) card.append(decisionHistorySection(product));
             const technical=el('details',null,'md-identifiers');technical.append(el('summary','شناسه‌ها و سابقهٔ داده'));
             technical.append(facts([['شناسهٔ کالا',product.product_id||'هنوز ساخته نشده'],['شناسهٔ پیشنهاد',record.latest_offer_id||source.offer_id],
                 ['وضعیت ثبت‌شده',model.readable(record.status)],['آخرین خواندن',model.formatDate(model.data.product_status?.generated_at)]]));

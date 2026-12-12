@@ -274,9 +274,12 @@ function molavi_domain_auto_verify_check(array $record, array $offer, int $now):
         $checkedAt = molavi_domain_timestamp($active['last_checked_at'] ?? $active['extracted_at'] ?? null);
         if ($checkedAt === null || $checkedAt > $now || $checkedAt + MOLAVI_REFERENCE_REFRESH_SECONDS <= $now)
             return ['ok' => false, 'reason' => 'catalog_stale', 'supply_price' => $supply];
-        // Authoritative expiry: the catalog deadline must be in the future.
+        // Slice B standing rule: Rezvan is a supplier; the catalog
+        // consumer price never confirms a regular price, so the
+        // catalog leg can never satisfy the regular leg. Supply
+        // corroboration below still uses the supply price only.
         $deadline = molavi_domain_reference_regular_deadline($record, $consumer, $now);
-        if ($deadline <= $now) return ['ok' => false, 'reason' => 'regular_price_expired', 'supply_price' => $supply];
+        if ($deadline <= $now) return ['ok' => false, 'reason' => 'catalog_not_regular_evidence', 'supply_price' => $supply];
         return ['ok' => true, 'reason' => '', 'catalog' => $catalog, 'consumer' => $consumer,
             'reference_id' => (string)$match['reference_id'], 'snapshot_id' => (string)($active['snapshot_id'] ?? ''),
             'match_id' => $id . ':catalog', 'decision_id' => (string)($match['decision_id'] ?? ''),

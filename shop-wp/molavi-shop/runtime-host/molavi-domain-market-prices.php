@@ -990,9 +990,22 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
                 'checked'=>(int)($row['checked_at'] ?? 0),'quotes'=>molavi_domain_json(array_values($stored))];
         }
     }
-    molavi_domain_tx('reference',static fn(SQLite3 $db)=>molavi_domain_sql($db,
+    molavi_domain_tx('reference',static function(SQLite3 $db)use($update,$pinned,$row,$now){
+        molavi_domain_sql($db,
         'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=?,candidates_json=?,selected_url=? WHERE lookup_key=? AND attempted_at=?',
-        [$update['state'],$update['next'],$update['checked'],$update['quotes'],$pinned,$row['lookup_key'],$now]));
+        [$update['state'],$update['next'],$update['checked'],$update['quotes'],$pinned,$row['lookup_key'],$now]);
+        // Slice B: append lookup quotes to history before they are
+        // overwritten next check (dedup per listing+price+day).
+        if (function_exists('molavi_history_record_lookup')) {
+            try {
+                $candidates=molavi_domain_decode($update['quotes']??'[]',[]);
+                if (is_array($candidates)&&$candidates!==[]) {
+                    molavi_history_record_lookup($db,(string)$row['lookup_key'],'',
+                        $candidates,(int)$update['checked'],(int)$now);
+                }
+            } catch (Throwable $e) { /* history is best-effort */ }
+        }
+    });
 }
 
 /**

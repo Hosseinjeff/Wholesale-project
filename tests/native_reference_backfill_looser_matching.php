@@ -308,8 +308,9 @@ check($evidenceTier1['amount'], 150000, 'evidence: current amount is the sheet c
  * so the evidence is current with the catalog amount — it no longer waits
  * for the regular-price sync to write the catalog price to the sheet. */
 $evidenceExact = molavi_domain_regular_price_evidence($byId('p_exact_name'), $offerById('offer-ex'), null, time());
-check($evidenceExact['state'], 'current', 'evidence: exact-name match without a sheet price is current via the owner-approved catalog price (Step 3b)');
-check($evidenceExact['amount'], 300000, 'evidence: current amount is the catalog price');
+// Slice B: Rezvan catalog price is supply evidence, never regular.
+check($evidenceExact['state'], 'missing', 'evidence: exact-name match without a sheet price stays missing (catalog is not regular)');
+check($evidenceExact['amount'], 0, 'evidence: no amount invented from the catalog');
 
 /* --- Idempotency: a second write run matches nothing new, but re-surfaces the candidate --- */
 $again = molavi_domain_reference_api(['action' => 'backfill_reference_matches', 'dry_run' => false], 'wp:7');

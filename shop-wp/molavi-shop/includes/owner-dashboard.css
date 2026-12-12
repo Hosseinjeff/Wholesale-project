@@ -414,3 +414,24 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     #molavi-owner-workflow .md-matrix-chip-clear {width:100%;}
     #molavi-owner-workflow .md-matrix-cause-track {grid-column:1 / -1;order:3;}
 }
+/* Slice B decision history + judgment (2026-12-12) */
+#molavi-owner-workflow .md-history{border-top:1px solid var(--md-line);min-width:0;}
+#molavi-owner-workflow .md-history-summary{min-height:44px;display:flex;align-items:center;padding:8px 12px;cursor:pointer;font-weight:700;font-size:12px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-history-host{padding:0 12px 12px;display:grid;gap:8px;min-width:0;}
+#molavi-owner-workflow .md-history-why,#molavi-owner-workflow .md-history-gap,#molavi-owner-workflow .md-history-note{margin:0;font-size:12px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-history-gap{color:var(--md-muted);}
+#molavi-owner-workflow .md-history-spark{display:grid;gap:2px;min-width:0;color:var(--md-accent,#2f6f4f);}
+#molavi-owner-workflow .md-history-spark svg{width:100%;max-width:320px;height:56px;}
+#molavi-owner-workflow .md-history-dot-tombstoned{fill:none;stroke:#b3261e;stroke-width:2;}
+#molavi-owner-workflow .md-history-obs,#molavi-owner-workflow .md-history-decisions{list-style:none;margin:0;padding:0;display:grid;gap:8px;min-width:0;}
+#molavi-owner-workflow .md-history-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;font-size:12px;min-width:0;overflow-wrap:anywhere;border:1px solid var(--md-line);border-radius:8px;padding:8px;}
+#molavi-owner-workflow .md-history-tombstoned{opacity:.65;}
+#molavi-owner-workflow .md-history-tombstoned .md-history-value{text-decoration:line-through;}
+#molavi-owner-workflow .md-history-when,#molavi-owner-workflow .md-history-source,#molavi-owner-workflow .md-history-weights{color:var(--md-muted);font-size:11px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-history-gate{color:#8c3527;font-size:11px;font-weight:700;}
+#molavi-owner-workflow .md-history-confirmed{color:#2f6f4f;font-size:11px;font-weight:700;}
+#molavi-owner-workflow .md-history-actions{display:flex;flex-wrap:wrap;gap:6px;width:100%;min-width:0;}
+#molavi-owner-workflow .md-history-judge{min-height:44px;min-width:44px;}
+#molavi-owner-workflow .md-history-reason,#molavi-owner-workflow .md-history-corrected{min-height:44px;max-width:100%;}
+#molavi-owner-workflow .md-history-status{margin:0;width:100%;font-size:12px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-history-decision{font-size:11px;color:var(--md-muted);overflow-wrap:anywhere;}
