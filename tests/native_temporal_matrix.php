@@ -21,9 +21,15 @@ check_temporal(molavi_temporal_source_prior('market', 'unknown-shop.example') <=
     'unknown market domain starts low');
 check_temporal(molavi_temporal_source_prior('market', 'basalam.com') > molavi_temporal_source_prior('market', 'unknown-shop.example'),
     'known retailer prior above unknown domain');
-check_temporal(molavi_temporal_source_prior('market', 'basalam.com', 'snippet')
-    < molavi_temporal_source_prior('market', 'basalam.com'),
-    'snippet from known domain still discounted');
+// Slice 3 identity prior: who the source is, not how it was read —
+// the snippet discount lives only in extraction confidence.
+check_temporal(molavi_temporal_source_prior('market', 'basalam.com', 'snippet') === 0.60
+    && molavi_temporal_source_prior('market', 'torob.com', 'snippet') === 0.60
+    && molavi_temporal_source_prior('market', 'unknown-shop.example', 'snippet') === 0.30
+    && molavi_temporal_source_prior('reference', 'rezvanpakhsh.com') === 0.50,
+    'identity prior per source, snippet discount not double-counted');
+check_temporal(molavi_temporal_extraction_confidence('snippet', null) === 0.45,
+    'snippet discount lives in extraction method_base');
 check_temporal(molavi_temporal_source_prior('manual', 'owner') >= 0.90, 'owner manual prior high');
 
 // 2 — Credibility learns gradually, capped.
@@ -203,6 +209,11 @@ if (class_exists('SQLite3')) {
              'method' => 'snippet', 'created_at' => $now],
             ['id' => 5, 'action' => 'undo', 'supersedes_judgment_id' => 4,
              'created_at' => $now],
+            // Slice 2.1: second refutation so the learned move clears
+            // the 0.03 'moved' threshold under the anchored formula
+            // (one refutation: 0.25 -> 0.233, delta 0.017, not moved).
+            ['id' => 6, 'action' => 'wrong_price', 'source_id' => 'bad.example',
+             'method' => 'snippet', 'created_at' => $now],
         ],
         'tracked' => [['product_id' => 'p9', 'url' => 'https://picked.example/x',
             'matched_by' => 'owner', 'matched_at' => $now]],
@@ -293,10 +304,10 @@ if (class_exists('SQLite3')) {
         if ($sourceRow['source_id'] === 'torob.com') $torob = $sourceRow;
         if ($sourceRow['source_id'] === 'basalam.com') $basalam = $sourceRow;
     }
-    check_temporal($torob !== null && $torob['prior'] === 0.25
-        && $torob['credibility'] === round(molavi_temporal_credibility(0.25, 0, 2), 3)
+    check_temporal($torob !== null && $torob['prior'] === 0.60
+        && $torob['credibility'] === round(molavi_temporal_credibility(0.60, 0, 2), 3)
         && $torob['credibility'] < $torob['prior'],
-        'source prior and learned credibility paired per source_id');
+        'source identity prior and learned credibility paired per source_id');
     check_temporal($torob !== null && $basalam !== null
         && (float)$torob['extraction_multiplier'] === 1.0
         && (float)$basalam['extraction_multiplier'] === 1.0,
@@ -306,4 +317,53 @@ if (class_exists('SQLite3')) {
         'no method-only extraction counters persisted');
     $db->close();
 }
+// 13 — Slice 3 admission gate: fail-closed only, owner acceptance
+// beats it (14-day, signature-bound), never admits by itself.
+$kind = static fn(float $strength, string $level = 'high', int $obs = 3) => [
+    'strength' => $strength, 'total_weight' => $strength, 'agreement' => 0.9,
+    'level' => $level, 'observations' => $obs, 'sources' => 1,
+    'latest_at' => $now - 86400];
+$strong = ['kinds' => ['supplier' => $kind(0.31), 'regular' => $kind(0.53)]];
+check_temporal(molavi_temporal_admission_gate($strong, $now)['hold'] === false,
+    'gate passes strong supplier+regular evidence');
+check_temporal(molavi_temporal_admission_gate(null, $now)['hold'] === true
+    && molavi_temporal_admission_gate(['kinds' => []], $now)['hold'] === true,
+    'gate holds missing temporal evidence (fail-closed)');
+$weakSupplier = ['kinds' => ['supplier' => $kind(0.03), 'regular' => $kind(0.53)]];
+$weakGate = molavi_temporal_admission_gate($weakSupplier, $now);
+check_temporal($weakGate['hold'] === true
+    && in_array('supplier_weak', $weakGate['reasons'], true)
+    && str_contains($weakGate['reason_fa'], 'شواهد زمانی'),
+    'gate holds weak supplier evidence with weights shown');
+// Lone fresh torob snippet under identity prior: learned 0.328 x
+// extraction 0.45 = 0.148 < 0.15 threshold — the identity raise is
+// compensated, snippet-only regular evidence still holds.
+$loneSnippet = ['kinds' => ['supplier' => $kind(0.31),
+    'regular' => $kind(round(molavi_temporal_credibility(0.60, 1.5, 15) * 0.45, 3), 'single', 1)]];
+check_temporal(molavi_temporal_admission_gate($loneSnippet, $now)['hold'] === true,
+    'gate holds lone torob snippet regular evidence at compensated threshold');
+$inconsistent = ['kinds' => ['supplier' => $kind(0.31),
+    'regular' => $kind(0.40, 'low'), 'consumer' => $kind(0.02, 'low')]];
+check_temporal(molavi_temporal_admission_gate($inconsistent, $now)['hold'] === true,
+    'gate holds low-consistency regular evidence');
+// Fresh channel consumer claim is regular evidence (weighted as a
+// channel claim) when no market regular kind exists.
+$consumerClaim = ['kinds' => ['supplier' => $kind(0.31),
+    'consumer' => $kind(0.21, 'single', 1)]];
+check_temporal(molavi_temporal_admission_gate($consumerClaim, $now)['hold'] === false,
+    'gate passes fresh consumer-claim regular evidence');
+// Owner acceptance beats the gate only while fresh + same signature.
+$acceptance = ['accepted_at' => $now - 86400, 'signature' => 'sig-a'];
+check_temporal(molavi_temporal_admission_gate($weakSupplier, $now, $acceptance, 'sig-a')['hold'] === false
+    && molavi_temporal_admission_gate($weakSupplier, $now, $acceptance, 'sig-b')['hold'] === true
+    && molavi_temporal_admission_gate($weakSupplier, $now + 15 * 86400, $acceptance, 'sig-a')['hold'] === true,
+    'owner acceptance beats gate 14 days, signature-bound, then re-arms');
+// Rezvan never regular, however the observation arrives.
+$rezvanObs = molavi_temporal_from_quotes('p1', [
+    ['merchant' => 'رضوان', 'provider' => 'serper', 'url' => 'https://rezvanpakhsh.com/p/1',
+     'regular_unit_price' => 50000, 'pack_count' => 1, 'verified' => 'page',
+     'verification_status' => 'verified', 'verified_at' => $now]], $now);
+check_temporal($rezvanObs !== [] && $rezvanObs[0]['kind'] === 'supplier'
+    && $rezvanObs[0]['prior'] === 0.50,
+    'rezvan observation forced supplier-kind, never regular');
 echo 'TEMPORAL PASS ' . ($GLOBALS['passed'] ?? 0) . " FAIL 0\n";

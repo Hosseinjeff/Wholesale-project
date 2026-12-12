@@ -28,10 +28,20 @@ defined('ABSPATH') || exit;
  * supplier_price_evidence_history) and the persisted credibility /
  * extraction learning loop (see slice-2 section below).
  *
- * Advisory + display only: it admits nothing, publishes
- * nothing, changes no price, and never loosens a gate. Low total
- * weight or low consistency only adds an owner-review flag
- * (fail-closed). Deterministic rules decide; AI stays advisory.
+ * Slice 3 (2026-12-12, Mohammad god-permission decision): the
+ * weights enter the admission decision as ONE additional fail-closed
+ * arm (gA arm 11, molavi_temporal_admission_gate below). It can only
+ * hold + flag for owner review — it never admits, publishes, raises
+ * a price, or loosens any existing gate; owner manual acceptance
+ * (14-day, price-signature bound) beats it. Identity prior per
+ * source replaces the min-observed/snippet prior: the snippet
+ * discount lives only in extraction method_base (0.45), where it
+ * already was — counting it in the prior too double-discounted
+ * known retailers (basalam/torob/digikala all reported prior 0.25).
+ * The identity raise is compensated in the gate threshold
+ * (regular strength >= 0.15, vs the 0.10 min-observed reference:
+ * a lone fresh torob snippet weighs 0.148 and still holds).
+ * Deterministic rules decide; AI stays advisory.
  * Design: goals/molavisale-price-management-package/hidden_files/
  * temporal-price-matrix-design-2026-12-12.md
  */
@@ -43,8 +53,20 @@ function molavi_temporal_thresholds(): array {
         'outlier_band' => 0.10,
         'jump_band' => 0.10,
         'known_retailers' => ['basalam.com', 'digikala.com', 'torob.com'],
+        // Rezvan Pakhsh is a SUPPLIER (reference catalog), never a
+        // regular-price retailer — its observations are forced to
+        // supplier kind in molavi_temporal_obs.
+        'reference_domains' => ['rezvanpakhsh.com'],
         'prior' => ['owner' => 0.95, 'retailer' => 0.60, 'channel' => 0.45,
-            'reference' => 0.50, 'unknown_domain' => 0.30, 'snippet' => 0.25],
+            'reference' => 0.50, 'unknown_domain' => 0.30],
+        // Slice 3 admission gate thresholds (simulated on staging
+        // 2026-12-12, 177 products: see step-3 report). Supplier
+        // channel prior is unchanged by the identity-prior switch;
+        // the regular threshold carries the compensation for the
+        // identity raise (0.15 vs 0.10 min-observed reference).
+        'gate_supplier_strength' => 0.05,
+        'gate_regular_strength' => 0.15,
+        'gate_acceptance_days' => 14,
         'method_base' => ['human' => 1.00, 'structured_api' => 0.90,
             'page_read' => 0.75, 'listing_fetch' => 0.70,
             'model_text' => 0.55, 'snippet' => 0.45, 'event' => 0.80],
@@ -56,18 +78,39 @@ function molavi_temporal_domain(?string $url): string {
     return str_starts_with($host, 'www.') ? substr($host, 4) : $host;
 }
 
-/** Prior credibility by source type; unknown sources start low. */
+/**
+ * Identity prior per source (slice 3 decision, 2026-12-12): the
+ * prior expresses WHO the source is; how the value was read is the
+ * extraction weight's job (method_base snippet 0.45). The old
+ * snippet-discounted prior double-counted the snippet and erased
+ * retailer identity (any snippet observation dragged basalam/torob/
+ * digikala to prior 0.25). $method is accepted for caller
+ * compatibility and deliberately ignored. Unknown sources still
+ * start low — discovery is not credibility.
+ */
 function molavi_temporal_source_prior(string $sourceType, string $sourceId, string $method = ''): float {
     $t = molavi_temporal_thresholds();
-    if ($sourceType === 'manual') return $t['prior']['owner'];
-    if ($sourceType === 'channel') return $t['prior']['channel'];
-    if ($sourceType === 'reference') return $t['prior']['reference'];
+    if ($sourceType === 'manual' || $sourceId === 'owner') return $t['prior']['owner'];
+    if ($sourceType === 'channel' || str_starts_with($sourceId, '@')) return $t['prior']['channel'];
     foreach ($t['known_retailers'] as $domain) {
         if ($sourceId === $domain || str_ends_with($sourceId, '.' . $domain)) {
-            return $method === 'snippet' ? $t['prior']['snippet'] : $t['prior']['retailer'];
+            return $t['prior']['retailer'];
         }
     }
-    return $method === 'snippet' ? $t['prior']['snippet'] : $t['prior']['unknown_domain'];
+    foreach ($t['reference_domains'] as $domain) {
+        if ($sourceId === $domain || str_ends_with($sourceId, '.' . $domain)) {
+            return $t['prior']['reference'];
+        }
+    }
+    if ($sourceType === 'reference') return $t['prior']['reference'];
+    return $t['prior']['unknown_domain'];
+}
+
+function molavi_temporal_is_reference_domain(string $sourceId): bool {
+    foreach (molavi_temporal_thresholds()['reference_domains'] as $domain) {
+        if ($sourceId === $domain || str_ends_with($sourceId, '.' . $domain)) return true;
+    }
+    return false;
 }
 
 /**
@@ -125,6 +168,13 @@ function molavi_temporal_obs(array $o, int $now): ?array {
     $sourceType = (string)($o['source_type'] ?? 'market');
     $sourceId = trim((string)($o['source_id'] ?? ''));
     if ($sourceId === '') $sourceId = $sourceType;
+    // Hard rule, enforced at the observation choke point (slice 3):
+    // Rezvan is a supplier, never regular — however the observation
+    // arrived (catalog match, market quote, tracked source).
+    if (molavi_temporal_is_reference_domain($sourceId)) {
+        $kind = 'supplier';
+        $sourceType = 'reference';
+    }
     $method = (string)($o['method'] ?? 'listing_fetch');
     $prior = molavi_temporal_source_prior($sourceType, $sourceId, $method);
     $confirmations = max(0.0, (float)($o['confirmations'] ?? 0));
@@ -390,6 +440,109 @@ function molavi_temporal_consistency(array $obs, int $now): array {
 }
 
 /**
+ * Slice 3 admission gate (fail-closed, deterministic). Given one
+ * product's temporal summary (by_product entry, or null when the
+ * product has no temporal evidence at all), decide whether the
+ * temporal evidence is too weak for AUTONOMOUS admission:
+ *  - supplier kind missing, strength < gate_supplier_strength, or
+ *    low consistency (agreement < 0.5 over >= 2 observations);
+ *  - regular evidence missing, or neither the regular kind nor the
+ *    consumer kind (the channel's consumer-price claim IS regular
+ *    evidence in this system, weighted as a channel claim) reaches
+ *    gate_regular_strength with non-low consistency.
+ * Lone-jump alone does NOT hold: simulated on staging it fires on
+ * 40/164 supplier and 22/60 regular timelines (normal price
+ * movement); the conflict system and the 5% band own that signal.
+ * The gate only ever holds + flags for owner review. It never
+ * admits, publishes, raises a price, or loosens another gate.
+ * Owner manual acceptance beats it: $acceptance is the stored
+ * acceptance row (accepted_at, signature, weights shown to the
+ * owner); it applies only while fresh (gate_acceptance_days, the
+ * standing 14-day reset) AND while the price signature it was
+ * given for still matches — a price change needs fresh evidence
+ * or a fresh acceptance, never a stale blanket waiver.
+ */
+function molavi_temporal_admission_gate(?array $summary, int $now,
+    ?array $acceptance = null, string $signature = ''): array {
+    $t = molavi_temporal_thresholds();
+    $kindDetail = static function (?array $c) use ($now): ?array {
+        if (!is_array($c)) return null;
+        return ['strength' => (float)($c['strength'] ?? 0),
+            'total_weight' => (float)($c['total_weight'] ?? 0),
+            'agreement' => (float)($c['agreement'] ?? 0),
+            'level' => (string)($c['level'] ?? 'single'),
+            'observations' => (int)($c['observations'] ?? 0),
+            'sources' => (int)($c['sources'] ?? 0),
+            'latest_age_days' => isset($c['latest_at']) && $c['latest_at']
+                ? round(max(0, $now - (int)$c['latest_at']) / 86400, 1) : null];
+    };
+    $kinds = is_array($summary['kinds'] ?? null) ? $summary['kinds'] : [];
+    $supplier = $kindDetail($kinds['supplier'] ?? null);
+    $regular = $kindDetail($kinds['regular'] ?? null);
+    $consumer = $kindDetail($kinds['consumer'] ?? null);
+    $reasons = [];
+    if ($supplier === null) {
+        $reasons[] = 'supplier_missing';
+    } elseif ($supplier['strength'] < $t['gate_supplier_strength']) {
+        $reasons[] = 'supplier_weak';
+    } elseif ($supplier['level'] === 'low') {
+        $reasons[] = 'supplier_inconsistent';
+    }
+    $regularCandidates = array_filter(['regular' => $regular, 'consumer' => $consumer]);
+    $regularPass = false;
+    foreach ($regularCandidates as $c) {
+        if ($c['strength'] >= $t['gate_regular_strength'] && $c['level'] !== 'low') {
+            $regularPass = true;
+            break;
+        }
+    }
+    if (!$regularPass) {
+        if ($regularCandidates === []) {
+            $reasons[] = 'regular_missing';
+        } else {
+            $strongest = null; $strongestName = 'regular';
+            foreach ($regularCandidates as $name => $c) {
+                if ($strongest === null || $c['strength'] > $strongest['strength']) {
+                    $strongest = $c; $strongestName = $name;
+                }
+            }
+            $reasons[] = $strongest['strength'] < $t['gate_regular_strength']
+                ? $strongestName . '_weak' : $strongestName . '_inconsistent';
+        }
+    }
+    $accepted = false; $acceptanceAgeDays = null;
+    if ($reasons !== [] && is_array($acceptance)) {
+        $acceptedAt = (int)($acceptance['accepted_at'] ?? 0);
+        $acceptanceAgeDays = $acceptedAt > 0
+            ? round(max(0, $now - $acceptedAt) / 86400, 1) : null;
+        $accepted = $acceptedAt > 0
+            && $now - $acceptedAt <= $t['gate_acceptance_days'] * 86400
+            && $signature !== ''
+            && hash_equals($signature, (string)($acceptance['signature'] ?? ''));
+    }
+    $fmt = static fn(?array $c): string => $c === null ? 'ندارد'
+        : number_format($c['strength'], 2) . ' (' . $c['observations'] . ' مشاهده'
+            . ($c['latest_age_days'] !== null ? '، آخرین ' . $c['latest_age_days'] . ' روز پیش' : '')
+            . ($c['level'] === 'low' ? '، ناسازگار' : '') . ')';
+    $reasonFa = $reasons === [] ? ''
+        : 'شواهد زمانی برای پذیرش خودکار ضعیف است: وزن تأمین‌کننده ' . $fmt($supplier)
+            . '، وزن قیمت عادی ' . $fmt($regular)
+            . ($regular === null && $consumer !== null
+                ? '، وزن ادعای مصرف‌کنندهٔ کانال ' . $fmt($consumer) : '')
+            . '. پذیرش متوقف شد تا بررسی مالک.';
+    return [
+        'hold' => $reasons !== [] && !$accepted,
+        'reasons' => $reasons,
+        'owner_accepted' => $accepted,
+        'acceptance_age_days' => $acceptanceAgeDays,
+        'supplier' => $supplier, 'regular' => $regular, 'consumer' => $consumer,
+        'thresholds' => ['supplier' => $t['gate_supplier_strength'],
+            'regular' => $t['gate_regular_strength']],
+        'reason_fa' => $reasonFa,
+    ];
+}
+
+/**
  * Build the temporal section from sheet tables + store rows.
  * $store: ['tracked'=>[], 'events'=>[], 'matches'=>[],
  *          'quotes_by_product'=>[product_id=>quotes]]
@@ -506,14 +659,11 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
     }
     usort($products, static fn($a, $b) => $b['observations'] <=> $a['observations']);
     // Source credibility table from the observations themselves.
-    // Slice 2.1: ONE prior per source_id, paired with the learned
-    // value computed from that same prior + the source counters.
-    // Per-observation priors vary by method (snippet discount), so
-    // max-over-observations credibility beside a first-observation
-    // prior reported a learned value the formula never produced for
-    // that prior (torob 0.321 beside prior 0.25). The canonical
-    // prior is the most conservative (lowest) prior the source was
-    // observed at — fail-closed, order-independent.
+    // ONE identity prior per source_id (slice 3), paired with the
+    // learned value computed from that same prior + the source
+    // counters. Per-observation priors no longer vary by method;
+    // the min below only resolves type-mixed generic ids
+    // (e.g. 'tracked-event') conservatively, order-independent.
     $sources = [];
     foreach ($unique as $o) {
         $id = $o['source_id'];

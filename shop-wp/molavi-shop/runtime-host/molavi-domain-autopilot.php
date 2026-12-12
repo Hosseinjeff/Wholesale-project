@@ -2137,6 +2137,25 @@ function molavi_domain_autopilot_admission_rollout_record(SQLite3 $db,array $rol
     molavi_domain_autopilot_admission_rollout_write($db,$rollout,$now);
 }
 
+// Temporal gate owner acceptance (slice 3): the owner may accept a
+// product's current temporal evidence as-is from its card. The
+// acceptance is bound to the price signature it was given for
+// (latest offer + sale + consumer price on the record) and expires
+// after 14 days (standing reset rule) — a price change or expiry
+// returns the product to the gate. It never admits anything by
+// itself; it only stops arm 11 from holding.
+function molavi_domain_autopilot_temporal_signature(array $record): string {
+    return hash('sha256', implode('|', [
+        trim((string)($record['Latest Offer ID'] ?? '')),
+        (string)molavi_domain_positive_price($record['Sale Price'] ?? null),
+        (string)molavi_domain_positive_price($record['Consumer Price'] ?? null),
+    ]));
+}
+function molavi_domain_autopilot_temporal_acceptances(): array {
+    $stored = get_option('molavi_temporal_gate_acceptances', []);
+    return is_array($stored) ? $stored : [];
+}
+
 // The composite admission rule (gA). The live branch mirrors G5's live
 // path (the same owner publish-request flow); under the round-six rollout
 // it admits live, risk-flagged, in stages — see the rollout helpers above.
@@ -2240,6 +2259,7 @@ function molavi_domain_autopilot_rule_admission(array $settings,array $tables,fl
             AND gate='admission' AND action='live' AND result='admitted' AND created_at>=?",
             [$now-7*86400])) as $flagRow)
         $heldProducts[(string)($flagRow['product_id']??'')]=true;
+    $temporalByProduct=null; // arm 11 lazy temporal section, once per tick
     foreach($candidates as $id=>$cand) {
         $record=$cand['record'];
         $offerId=$cand['offer_id'];
@@ -2320,6 +2340,50 @@ function molavi_domain_autopilot_rule_admission(array $settings,array $tables,fl
         // Arm 10: product hold (any other gate's hold, or a verdict flag).
         if(!empty($heldProducts[$id])) { $fail('کالا در توقف است.'); continue; }
         if($live&&isset($alreadyForSale[$id])&&($alreadyForSale[$id]===''||$alreadyForSale[$id]===$offerId))continue;
+        // Arm 11: temporal evidence weight/consistency (slice 3).
+        // Fail-closed only: weak supplier or regular temporal
+        // evidence holds the product for owner review with the
+        // weights on the card; it never admits, publishes, raises
+        // a price, or loosens arms 1-10. Owner manual acceptance
+        // (card button, 14-day, price-signature bound) beats it.
+        // The temporal section is computed lazily, once per tick,
+        // only when a candidate actually reaches this arm; if it
+        // cannot be computed the arm holds (unknown evidence is
+        // weak evidence) and the owner option still applies.
+        if($temporalByProduct===null) {
+            $temporalByProduct=[];
+            try {
+                if(function_exists('molavi_temporal_live_section')) {
+                    $section=molavi_temporal_live_section($tables,(int)$now);
+                    if(is_array($section)&&($section['ok']??false)
+                        &&is_array($section['by_product']??null))
+                        $temporalByProduct=$section['by_product'];
+                }
+            } catch(Throwable $e) { $temporalByProduct=[]; }
+        }
+        $acceptances=molavi_domain_autopilot_temporal_acceptances();
+        $acceptance=is_array($acceptances[$id]??null)?$acceptances[$id]:null;
+        $signature=molavi_domain_autopilot_temporal_signature($record);
+        if(function_exists('molavi_temporal_admission_gate')) {
+            $temporalGate=molavi_temporal_admission_gate(
+                is_array($temporalByProduct[$id]??null)?$temporalByProduct[$id]:null,
+                (int)$now,$acceptance,$signature);
+        } else {
+            // Temporal module unavailable: hold, but a fresh owner
+            // acceptance for this price signature still beats it.
+            $accepted=$acceptance!==null
+                &&(int)($acceptance['accepted_at']??0)>0
+                &&$now-(int)$acceptance['accepted_at']<=14*86400
+                &&hash_equals($signature,(string)($acceptance['signature']??''));
+            $temporalGate=['hold'=>!$accepted,'reasons'=>['temporal_unavailable'],
+                'owner_accepted'=>$accepted,
+                'reason_fa'=>'شواهد زمانی در دسترس نیست؛ پذیرش خودکار متوقف شد تا بررسی مالک.'];
+        }
+        if(!empty($temporalGate['hold'])) {
+            $fail((string)($temporalGate['reason_fa']??'شواهد زمانی ضعیف است.'),
+                (float)min(1,max(0,(float)($temporalGate['regular']['strength']??0))));
+            continue;
+        }
         // All arms green.
         $saleEvidence=molavi_domain_sale_offer_evidence($record,$offer,$saved,$market[$id]['price']??null,(int)$now);
         // Closeness to the tightest arm threshold, measured at decision time
@@ -2383,6 +2447,12 @@ function molavi_domain_autopilot_rule_admission(array $settings,array $tables,fl
         $inputs['quote_band']=(float)($settings['quote_band']??0.05);
         $inputs['reference_margin']=(float)($settings['reference_margin']??0.05);
         $inputs['price_clock_days']=MOLAVI_ADMISSION_PRICE_CLOCK_DAYS;
+        // Temporal evidence behind arm 11, for the verdict + audit:
+        // weights shown, never a price input.
+        $inputs['temporal_supplier_strength']=$temporalGate['supplier']['strength']??null;
+        $inputs['temporal_regular_strength']=$temporalGate['regular']['strength']??null;
+        $inputs['temporal_consumer_strength']=$temporalGate['consumer']['strength']??null;
+        $inputs['temporal_owner_accepted']=!empty($temporalGate['owner_accepted']);
         $receipt=[
             'product_id'=>$id,'offer_id'=>$offerId,
             'spec'=>$spec,
@@ -3039,6 +3109,52 @@ function molavi_domain_autopilot_api(string $method,array $query,?array $body,st
         $result=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
             molavi_domain_conflict_reverse($db,$conflictId,$actor,$now,'live'));
         return array_merge(['ok'=>true],$result);
+    }
+    if($action==='accept_temporal_gate') {
+        // Owner manual acceptance of the temporal gate (slice 3),
+        // from the product card. Server-side only: the client sends
+        // the product id; the record, price signature, and current
+        // temporal weights are read here, so the acceptance records
+        // exactly the evidence the owner saw. It admits nothing by
+        // itself — arm 11 simply stops holding this product for
+        // 14 days while the price signature stands; every other
+        // arm still decides. Logged for audit.
+        molavi_domain_body_keys($body,['action','product_id']);
+        $productId=(string)($body['product_id']??'');
+        if($productId===''||molavi_domain_strlen($productId)>200)molavi_domain_fail('invalid_body',400);
+        if(!function_exists('molavi_temporal_live_section')
+            ||!function_exists('molavi_temporal_admission_gate')
+            ||!function_exists('molavi_domain_sheets'))
+            molavi_domain_fail('temporal_unavailable',503);
+        $tables=molavi_domain_sheets(['Products','Offers'],false);
+        $record=null;
+        foreach(molavi_domain_records($tables['Products']??[]) as $row) {
+            if(trim((string)($row['Product ID']??''))===$productId) { $record=$row; break; }
+        }
+        if($record===null)molavi_domain_fail('product_not_found',404);
+        $section=molavi_temporal_live_section($tables,(int)$now);
+        $summary=is_array($section['by_product'][$productId]??null)
+            ?$section['by_product'][$productId]:null;
+        $signature=molavi_domain_autopilot_temporal_signature($record);
+        $gate=molavi_temporal_admission_gate($summary,(int)$now,null,$signature);
+        $acceptances=molavi_domain_autopilot_temporal_acceptances();
+        $acceptances[$productId]=['accepted_at'=>(int)$now,'signature'=>$signature,
+            'actor'=>$actor,'reasons'=>$gate['reasons'],
+            'supplier_strength'=>$gate['supplier']['strength']??null,
+            'regular_strength'=>$gate['regular']['strength']??null,
+            'consumer_strength'=>$gate['consumer']['strength']??null];
+        update_option('molavi_temporal_gate_acceptances',$acceptances,false);
+        molavi_domain_tx('pipeline',static function(SQLite3 $db)use($productId,$gate,$now,$actor): void {
+            molavi_domain_autopilot_log($db,'gA','admission',$productId,'',
+                ['product_id'=>$productId,'actor'=>$actor,
+                 'temporal_reasons'=>$gate['reasons'],
+                 'temporal_supplier_strength'=>$gate['supplier']['strength']??null,
+                 'temporal_regular_strength'=>$gate['regular']['strength']??null,
+                 'temporal_consumer_strength'=>$gate['consumer']['strength']??null],
+                null,'temporal_accept','accepted',$now);
+        });
+        return ['ok'=>true,'product_id'=>$productId,'accepted_at'=>(int)$now,
+            'expires_at'=>(int)$now+14*86400,'reasons'=>$gate['reasons']];
     }
     if($action==='advance_admission_rollout') {
         // Advance the staged live rollout one step (first -> three ->

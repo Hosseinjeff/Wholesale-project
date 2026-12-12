@@ -2801,6 +2801,38 @@
             if (imageLine) section.appendChild(node('p', imageLine, 'molavi-autopilot-state-reason'));
             const underlyingLine = autopilotUnderlyingHoldLine(summary, holds, product.product_id);
             if (underlyingLine) section.appendChild(node('p', underlyingLine, 'molavi-autopilot-state-reason'));
+            // Temporal gate (slice 3): weak temporal evidence held the
+            // admission; the hold reason already shows the weights.
+            // Obvious options: accept the current evidence as-is
+            // (14 days, bound to the current prices — a price change
+            // re-arms the gate), or wait for fresh evidence (a new
+            // supplier post / market quote re-evaluates automatically
+            // on the next tick). Accepting admits nothing by itself;
+            // every other gate still decides.
+            if (String(summary.hold_reason || '').startsWith('شواهد زمانی')) {
+                const wrap = node('div', null, 'molavi-autopilot-state-release');
+                // The weights line itself, even when a prior decision's
+                // risk reason took the explanation slot above.
+                if (explanation !== summary.hold_reason) {
+                    wrap.appendChild(node('p', summary.hold_reason, 'molavi-autopilot-state-reason'));
+                }
+                wrap.appendChild(node('p',
+                    'گزینه‌ها: با همین شواهد بپذیرید (۱۴ روز، فقط برای قیمت‌های فعلی)، یا صبر کنید تا پیام تازهٔ تأمین‌کننده یا نقل‌قول تازهٔ بازار برسد و خودکار دوباره ارزیابی شود.',
+                    'molavi-autopilot-state-reason'));
+                const status = node('p', '');
+                const acceptButton = node('button', 'پذیرش با همین شواهد', 'button button-primary');
+                acceptButton.type = 'button';
+                acceptButton.addEventListener('click', async () => {
+                    acceptButton.disabled = true; status.textContent = 'در حال ثبت پذیرش…';
+                    try {
+                        await request('POST', {action:'accept_temporal_gate', product_id:String(product.product_id)}, undefined, 'autopilot');
+                        await dashboard('پذیرش شواهد زمانی ثبت شد؛ در تیک بعدی دوباره ارزیابی می‌شود.', 'success', ['product_status','autopilot','operations']);
+                    } catch (error) { status.textContent = errorText(error.message); acceptButton.disabled = false; }
+                });
+                wrap.appendChild(acceptButton);
+                wrap.appendChild(status);
+                section.appendChild(wrap);
+            }
             const history = Array.isArray(summary.history) ? summary.history : [];
             const unreviewed = history.filter(row => ['shadow','live'].includes(row.action)
                 && !['overridden','reverted'].includes(row.result) && !Number(row.reviewed_at)).length;
