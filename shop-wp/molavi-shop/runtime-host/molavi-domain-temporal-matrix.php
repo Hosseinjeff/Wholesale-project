@@ -23,7 +23,12 @@ defined('ABSPATH') || exit;
  *    rules are untouched: 24h market window, 5% band, 12% margin
  *    advisory, no-picture-no-publish, supplier 7/14d.
  *
- * Slice 1 is advisory + display only: it admits nothing, publishes
+ * Slice 2 adds the append-only observation ledger (quotes appended
+ * before candidates_json overwrites them, deduped backfill incl.
+ * supplier_price_evidence_history) and the persisted credibility /
+ * extraction learning loop (see slice-2 section below).
+ *
+ * Advisory + display only: it admits nothing, publishes
  * nothing, changes no price, and never loosens a gate. Low total
  * weight or low consistency only adds an owner-review flag
  * (fail-closed). Deterministic rules decide; AI stays advisory.
@@ -70,10 +75,10 @@ function molavi_temporal_source_prior(string $sourceType, string $sourceId, stri
  * Laplace-smoothed and its blend weight caps at 0.6, so a source earns
  * trust gradually and loses it gradually; one event never decides.
  */
-function molavi_temporal_credibility(float $prior, int $confirmations, int $refutations): float {
-    $events = max(0, $confirmations) + max(0, $refutations);
+function molavi_temporal_credibility(float $prior, float $confirmations, float $refutations): float {
+    $events = max(0.0, $confirmations) + max(0.0, $refutations);
     if ($events === 0) return $prior;
-    $history = (max(0, $confirmations) + 1) / ($events + 2);
+    $history = (max(0.0, $confirmations) + 1) / ($events + 2);
     $blend = min(0.6, $events / ($events + 4));
     return max(0.05, min(0.98, $prior * (1 - $blend) + $history * $blend));
 }
@@ -117,11 +122,17 @@ function molavi_temporal_obs(array $o, int $now): ?array {
     if ($sourceId === '') $sourceId = $sourceType;
     $method = (string)($o['method'] ?? 'listing_fetch');
     $prior = molavi_temporal_source_prior($sourceType, $sourceId, $method);
-    $credibility = molavi_temporal_credibility($prior,
-        (int)($o['confirmations'] ?? 0), (int)($o['refutations'] ?? 0));
-    $extraction = molavi_temporal_extraction_confidence($method,
+    $confirmations = max(0.0, (float)($o['confirmations'] ?? 0));
+    $refutations = max(0.0, (float)($o['refutations'] ?? 0));
+    $credibility = molavi_temporal_credibility($prior, $confirmations, $refutations);
+    $extractionBase = molavi_temporal_extraction_confidence($method,
         isset($o['stored_score']) && is_numeric($o['stored_score']) ? (float)$o['stored_score'] : null,
         is_array($o['flags'] ?? null) ? $o['flags'] : []);
+    // Slice 2: learned extraction multiplier (extraction-wrong
+    // judgments hit THIS, not source credibility — weights stay
+    // separate and visible).
+    $extractionMultiplier = max(0.35, min(1.0, (float)($o['extraction_multiplier'] ?? 1.0)));
+    $extraction = max(0.02, min(1.0, $extractionBase * $extractionMultiplier));
     $freshness = molavi_temporal_freshness($kind, $observedAt, $now);
     $weight = $credibility * $extraction * $freshness;
     return [
@@ -132,7 +143,12 @@ function molavi_temporal_obs(array $o, int $now): ?array {
         'source_label' => (string)($o['source_label'] ?? $sourceId),
         'url' => (string)($o['url'] ?? ''), 'observed_at' => $observedAt,
         'method' => $method, 'credibility' => round($credibility, 3),
-        'extraction' => round($extraction, 3), 'freshness' => round($freshness, 3),
+        'prior' => round($prior, 3), 'confirmations' => round($confirmations, 2),
+        'refutations' => round($refutations, 2),
+        'extraction' => round($extraction, 3),
+        'extraction_base' => round($extractionBase, 3),
+        'extraction_multiplier' => round($extractionMultiplier, 3),
+        'freshness' => round($freshness, 3),
         'weight' => round($weight, 4), 'level' => molavi_temporal_level($weight),
     ];
 }
@@ -386,6 +402,40 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
         is_array($store['tracked'] ?? null) ? $store['tracked'] : [],
         is_array($store['events'] ?? null) ? $store['events'] : [],
         is_array($store['matches'] ?? null) ? $store['matches'] : [], $now));
+    // Slice 2: append-only ledger observations (quote history that
+    // candidates_json overwrites, backfilled + accrued) and supplier
+    // evidence history, prebuilt by the live wrapper.
+    foreach (($store['ledger_obs'] ?? []) as $ledgerObs) {
+        if (is_array($ledgerObs) && (int)($ledgerObs['value'] ?? 0) > 0) $obs[] = $ledgerObs;
+    }
+    // Slice 2: persisted learned counters move credibility (source)
+    // and the extraction multiplier (method/source) separately.
+    $counters = is_array($store['counters'] ?? null) ? $store['counters'] : [];
+    if ($counters !== []) {
+        foreach ($obs as &$o) {
+            $source = $counters['source'][$o['source_id']] ?? null;
+            if (is_array($source)) {
+                $o['confirmations'] = round((float)($source['confirmations'] ?? 0), 2);
+                $o['refutations'] = round((float)($source['refutations'] ?? 0), 2);
+                $o['credibility'] = round(molavi_temporal_credibility(
+                    (float)($o['prior'] ?? $o['credibility']),
+                    (float)$o['confirmations'], (float)$o['refutations']), 3);
+            }
+            $extraction = $counters['extraction'][$o['source_id'] . '|' . $o['method']]
+                ?? $counters['extraction'][$o['method']] ?? null;
+            if (is_array($extraction)) {
+                $o['extraction_multiplier'] = round(max(0.35, min(1.0,
+                    (float)($extraction['multiplier'] ?? 1.0))), 3);
+                $o['extraction'] = round(max(0.02, min(1.0,
+                    (float)($o['extraction_base'] ?? $o['extraction'])
+                    * (float)$o['extraction_multiplier'])), 3);
+            }
+            $o['weight'] = round((float)$o['credibility'] * (float)$o['extraction']
+                * (float)$o['freshness'], 4);
+            $o['level'] = molavi_temporal_level((float)$o['weight']);
+        }
+        unset($o);
+    }
     // Dedupe: identical facts via two stores, and re-extraction
     // duplicates of one post (audit: 15 offers for one tea collapse to
     // 2 message dates). Same product+kind+source+observed_at is ONE
@@ -454,16 +504,26 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
         if (!isset($sources[$id])) {
             $sources[$id] = ['source_id' => $id, 'label' => $o['source_label'],
                 'type' => $o['source_type'], 'observations' => 0,
-                'credibility' => $o['credibility'], 'products' => []];
+                'credibility' => $o['credibility'], 'products' => [],
+                'prior' => (float)($o['prior'] ?? $o['credibility']),
+                'confirmations' => (float)($o['confirmations'] ?? 0),
+                'refutations' => (float)($o['refutations'] ?? 0),
+                'extraction_multiplier' => (float)($o['extraction_multiplier'] ?? 1.0)];
         }
         $sources[$id]['observations']++;
         $sources[$id]['products'][$o['product_id']] = true;
         $sources[$id]['credibility'] = max($sources[$id]['credibility'], $o['credibility']);
+        $sources[$id]['extraction_multiplier'] = min(
+            $sources[$id]['extraction_multiplier'], (float)($o['extraction_multiplier'] ?? 1.0));
     }
     $sourceRows = [];
     foreach ($sources as $s) {
         $s['products'] = count($s['products']);
         $s['level'] = molavi_temporal_level((float)$s['credibility']);
+        // Learned movement vs the type prior, for the panel/report.
+        $s['learned_delta'] = round((float)$s['credibility'] - (float)$s['prior'], 3);
+        $s['moved'] = abs($s['learned_delta']) >= 0.03
+            || (float)$s['extraction_multiplier'] < 0.97;
         $sourceRows[] = $s;
     }
     usort($sourceRows, static fn($a, $b) => $b['observations'] <=> $a['observations']);
@@ -482,7 +542,11 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
             'observations' => array_map(static fn($o) => [
                 'kind' => $o['kind'], 'value' => $o['value'],
                 'observed_at' => $o['observed_at'], 'source_label' => $o['source_label'],
-                'credibility' => $o['credibility'], 'extraction' => $o['extraction'],
+                'credibility' => $o['credibility'], 'prior' => $o['prior'] ?? $o['credibility'],
+                'confirmations' => $o['confirmations'] ?? 0,
+                'refutations' => $o['refutations'] ?? 0,
+                'extraction' => $o['extraction'],
+                'extraction_multiplier' => $o['extraction_multiplier'] ?? 1.0,
                 'freshness' => $o['freshness'], 'method' => $o['method'],
             ], array_slice($rows, 0, 12))];
     }
@@ -493,82 +557,862 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
         'levels' => $levelCounts,
         'owner_flagged' => count(array_filter($products, static fn($p) => $p['owner_flag'])),
         'sources' => array_slice($sourceRows, 0, 30),
+        'sources_moved' => array_values(array_filter($sourceRows,
+            static fn($row) => !empty($row['moved']))),
+        'ledger' => is_array($store['ledger'] ?? null) ? $store['ledger'] : null,
         'timelines' => $timelines,
         'by_product' => array_column($products, null, 'product_id'),
     ];
 }
 
-/** Live reads (reference store) + build. Best-effort, never throws. */
-function molavi_temporal_live_section(array $tables, int $now): array {
+/* =====================================================================
+ * Slice 2 (2026-12-12): append-only observation ledger + persisted
+ * source-credibility / extraction learning loop.
+ *
+ * Ledger: every market quote observation is appended BEFORE the
+ * candidates_json merge overwrites it (the biggest temporal hole —
+ * quote history was capped at the latest check, max ~13.3d), plus a
+ * deduped backfill from existing candidates / tracked sources /
+ * source events / reference matches / lookup history / supplier
+ * price evidence history. Append-only: rows are never updated or
+ * deleted; dedupe key = product-or-lookup + kind + source + observed
+ * day + per-unit value (design §2).
+ *
+ * Learning: confirmation/refutation events are append-only and
+ * deduped by event_key; persisted counters are recomputed from the
+ * events (replayable, undo-safe). Credibility = type prior blended
+ * with Laplace history, blend capped at 0.6 (design §3) — a new
+ * source starts low. Extraction-wrong judgments feed the extraction
+ * counters of that source+method, never source credibility; the
+ * three weights stay separate and visible.
+ *
+ * Advisory/fail-closed, unchanged: nothing here admits, publishes,
+ * or changes any price; hard rules (24h, 5% band, 12% margin
+ * advisory, no-picture-no-publish, supplier 7/14d) are untouched.
+ * ===================================================================== */
+
+function molavi_temporal_ledger_ensure(SQLite3 $db): void {
+    $db->exec("CREATE TABLE IF NOT EXISTS temporal_observation_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        dedupe_key TEXT NOT NULL UNIQUE,
+        product_id TEXT NOT NULL DEFAULT '', lookup_key TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'regular', value INTEGER NOT NULL,
+        pack_count INTEGER NOT NULL DEFAULT 1,
+        source_type TEXT NOT NULL DEFAULT 'market', source_id TEXT NOT NULL DEFAULT '',
+        source_label TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
+        observed_at INTEGER NOT NULL, imported_at INTEGER NOT NULL,
+        method TEXT NOT NULL DEFAULT 'listing_fetch',
+        extraction_base REAL NOT NULL DEFAULT 0.5,
+        verified INTEGER NOT NULL DEFAULT 1,
+        origin TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL DEFAULT '{}')");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_temporal_ledger_product
+        ON temporal_observation_ledger(product_id, observed_at)");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_temporal_ledger_lookup
+        ON temporal_observation_ledger(lookup_key, observed_at)");
+    $db->exec("CREATE TABLE IF NOT EXISTS temporal_credibility_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_key TEXT NOT NULL UNIQUE,
+        source_id TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL DEFAULT '',
+        method TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+        confirmations REAL NOT NULL DEFAULT 0, refutations REAL NOT NULL DEFAULT 0,
+        extraction_confirmations REAL NOT NULL DEFAULT 0,
+        extraction_refutations REAL NOT NULL DEFAULT 0,
+        occurred_at INTEGER NOT NULL DEFAULT 0, recorded_at INTEGER NOT NULL)");
+    $db->exec("CREATE TABLE IF NOT EXISTS temporal_source_counters (
+        source_id TEXT PRIMARY KEY, source_type TEXT NOT NULL DEFAULT '',
+        confirmations REAL NOT NULL DEFAULT 0, refutations REAL NOT NULL DEFAULT 0,
+        events INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)");
+    $db->exec("CREATE TABLE IF NOT EXISTS temporal_extraction_counters (
+        counter_key TEXT PRIMARY KEY, source_id TEXT NOT NULL DEFAULT '',
+        method TEXT NOT NULL DEFAULT '',
+        confirmations REAL NOT NULL DEFAULT 0, refutations REAL NOT NULL DEFAULT 0,
+        multiplier REAL NOT NULL DEFAULT 1.0,
+        events INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)");
+    $db->exec("CREATE TABLE IF NOT EXISTS temporal_ledger_meta (
+        meta_key TEXT PRIMARY KEY, meta_value TEXT NOT NULL DEFAULT '')");
+}
+
+/** Learned extraction multiplier from counters; 1.0 with no history. */
+function molavi_temporal_extraction_multiplier(float $confirmations, float $refutations): float {
+    if ($confirmations + $refutations <= 0) return 1.0;
+    return max(0.35, min(1.0, ($confirmations + 2) / ($confirmations + $refutations + 2)));
+}
+
+/**
+ * Append observation rows to the ledger. Each row: product_id,
+ * lookup_key, kind, value (per-unit تومان), pack_count, source_type,
+ * source_id, source_label, url, observed_at, method, extraction_base,
+ * verified, origin. Returns rows actually inserted (dedupe skips).
+ */
+function molavi_temporal_ledger_append(SQLite3 $db, array $rows, int $now): int {
+    molavi_temporal_ledger_ensure($db);
+    $written = 0;
+    foreach ($rows as $row) {
+        if (!is_array($row)) continue;
+        $value = (int)($row['value'] ?? 0);
+        $observedAt = (int)($row['observed_at'] ?? 0);
+        $productId = trim((string)($row['product_id'] ?? ''));
+        $lookupKey = trim((string)($row['lookup_key'] ?? ''));
+        if ($value <= 0 || $observedAt <= 0 || ($productId === '' && $lookupKey === '')) continue;
+        $kind = in_array($row['kind'] ?? '', ['supplier', 'consumer', 'regular'], true)
+            ? $row['kind'] : 'regular';
+        $sourceId = trim((string)($row['source_id'] ?? '')) ?: 'market';
+        $dedupe = hash('sha256', implode('|', [
+            $productId !== '' ? $productId : 'lookup:' . $lookupKey,
+            $kind, $sourceId, gmdate('Y-m-d', $observedAt), $value]));
+        $result = molavi_domain_sql($db,
+            'INSERT OR IGNORE INTO temporal_observation_ledger
+             (dedupe_key,product_id,lookup_key,kind,value,pack_count,source_type,
+              source_id,source_label,url,observed_at,imported_at,method,
+              extraction_base,verified,origin,payload_json)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            [$dedupe, $productId, $lookupKey, $kind, $value,
+             max(1, (int)($row['pack_count'] ?? 1)),
+             (string)($row['source_type'] ?? 'market'), $sourceId,
+             (string)($row['source_label'] ?? $sourceId),
+             (string)($row['url'] ?? ''), $observedAt, $now,
+             (string)($row['method'] ?? 'listing_fetch'),
+             (float)($row['extraction_base'] ?? 0.5),
+             !empty($row['verified']) || !isset($row['verified']) ? 1 : 0,
+             (string)($row['origin'] ?? ''),
+             json_encode(is_array($row['payload'] ?? null) ? $row['payload'] : [],
+                 JSON_UNESCAPED_UNICODE)]);
+        $written += (int)($result['changes'] ?? 0);
+    }
+    return $written;
+}
+
+/** Ledger rows from market quotes (candidates_json shape). */
+function molavi_temporal_ledger_rows_from_quotes(string $productId, string $lookupKey,
+    array $quotes, int $checkedAt, string $origin): array {
+    $rows = [];
+    foreach ($quotes as $quote) {
+        if (!is_array($quote)) continue;
+        $pack = max(1, (int)($quote['pack_count'] ?? 1));
+        $unit = (int)($quote['regular_unit_price'] ?? $quote['unit_price'] ?? 0);
+        if ($unit <= 0 && (int)($quote['regular_price'] ?? 0) > 0) {
+            $unit = (int)round((int)$quote['regular_price'] / $pack);
+        }
+        if ($unit <= 0) continue;
+        $url = trim((string)($quote['url'] ?? ''));
+        $domain = molavi_temporal_domain($url);
+        $provider = strtolower(trim((string)($quote['provider'] ?? '')));
+        $verifiedTier = strtolower(trim((string)($quote['verified'] ?? '')));
+        $method = match ($verifiedTier) {
+            'page' => 'page_read', 'snippet' => 'snippet',
+            'scraped' => 'listing_fetch', default => 'listing_fetch',
+        };
+        if ($provider === 'basalam') $method = 'structured_api';
+        if ($verifiedTier === '' && in_array($provider,
+            ['exa', 'serper', 'tavily', 'tavily_keyed', 'firecrawl'], true)) {
+            $method = 'snippet';
+        }
+        $rows[] = ['product_id' => $productId, 'lookup_key' => $lookupKey,
+            'kind' => 'regular', 'value' => $unit, 'pack_count' => $pack,
+            'source_type' => 'market',
+            'source_id' => $domain !== '' ? $domain : ($provider !== '' ? $provider : 'market'),
+            'source_label' => (trim((string)($quote['merchant'] ?? '')) !== ''
+                && !str_contains((string)$quote['merchant'], '://'))
+                ? trim((string)$quote['merchant']) : ($domain !== '' ? $domain : $provider),
+            'url' => $url,
+            'observed_at' => (int)($quote['verified_at'] ?? $checkedAt),
+            'method' => $method,
+            'extraction_base' => molavi_temporal_extraction_confidence($method, null,
+                ['pack_unknown' => !isset($quote['pack_count'])]),
+            'verified' => ($quote['verification_status'] ?? 'verified') === 'verified',
+            'origin' => $origin,
+            'payload' => ['provider' => $provider, 'verified_tier' => $verifiedTier]];
+    }
+    return $rows;
+}
+
+/**
+ * Append quotes to the ledger BEFORE a candidates_json overwrite.
+ * Called by the market run + Gemini/supplement store with both the
+ * outgoing (stored) and incoming quote sets. Best-effort by caller.
+ */
+function molavi_temporal_ledger_append_quotes(SQLite3 $db, string $lookupKey,
+    array $quotes, int $checkedAt, int $now, string $origin): int {
+    if ($quotes === []) return 0;
+    return molavi_temporal_ledger_append($db,
+        molavi_temporal_ledger_rows_from_quotes('', $lookupKey, $quotes, $checkedAt, $origin),
+        $now);
+}
+
+/** Ledger row -> temporal observation (weights recomputed, learned
+ *  counters applied later in build()). */
+function molavi_temporal_obs_from_ledger_row(array $row, string $productId, int $now): ?array {
+    $obs = molavi_temporal_obs([
+        'product_id' => $productId, 'kind' => (string)($row['kind'] ?? 'regular'),
+        'value' => (int)($row['value'] ?? 0), 'pack_count' => 1, // stored per-unit
+        'source_type' => (string)($row['source_type'] ?? 'market'),
+        'source_id' => (string)($row['source_id'] ?? 'market'),
+        'source_label' => (string)($row['source_label'] ?? ''),
+        'url' => (string)($row['url'] ?? ''),
+        'observed_at' => (int)($row['observed_at'] ?? 0),
+        'method' => (string)($row['method'] ?? 'listing_fetch'),
+    ], $now);
+    if ($obs === null) return null;
+    // Keep the extraction base recorded at append time (ambiguity
+    // flags from then), not a fresh method-only estimate.
+    $base = (float)($row['extraction_base'] ?? 0);
+    if ($base > 0) {
+        $obs['extraction_base'] = round(max(0.02, min(1.0, $base)), 3);
+        $obs['extraction'] = $obs['extraction_base'];
+        $obs['weight'] = round($obs['credibility'] * $obs['extraction'] * $obs['freshness'], 4);
+        $obs['level'] = molavi_temporal_level((float)$obs['weight']);
+    }
+    $obs['origin'] = (string)($row['origin'] ?? 'ledger');
+    return $obs;
+}
+
+/**
+ * Derive credibility learning events from stored evidence. Pure.
+ * $in keys: judgments, tracked, lookups, events (market_source_events),
+ * matches, match_events, conflicts, channel_by_product, ledger_obs
+ * (prebuilt observations for cross-source agreement).
+ * Weights: owner judgments/picks 1.0, system events 0.5 — the owner
+ * dominates; the Laplace blend caps total movement anyway.
+ */
+function molavi_temporal_learning_events(array $in): array {
+    $out = [];
+    $add = static function (string $key, string $sourceId, string $sourceType,
+        string $method, string $reason, float $confirm, float $refute,
+        float $extractionConfirm, float $extractionRefute, int $at) use (&$out): void {
+        if ($sourceId === '' && $method === '') return;
+        if ($confirm + $refute + $extractionConfirm + $extractionRefute <= 0) return;
+        $out[$key] = ['event_key' => $key, 'source_id' => $sourceId,
+            'source_type' => $sourceType, 'method' => $method, 'reason' => $reason,
+            'confirmations' => $confirm, 'refutations' => $refute,
+            'extraction_confirmations' => $extractionConfirm,
+            'extraction_refutations' => $extractionRefute, 'occurred_at' => $at];
+    };
+    // 1) Owner timeline judgments (تأیید/قیمت غلط/استخراج غلط/منبع
+    //    ناموثق/اصلاح دستی). Extraction-wrong hits extraction only.
+    $undone = [];
+    foreach (($in['judgments'] ?? []) as $j) {
+        if (($j['action'] ?? '') === 'undo' && !empty($j['supersedes_judgment_id'])) {
+            $undone[(int)$j['supersedes_judgment_id']] = true;
+        }
+    }
+    foreach (($in['judgments'] ?? []) as $j) {
+        if (!is_array($j) || ($j['action'] ?? '') === 'undo'
+            || isset($undone[(int)($j['id'] ?? 0)])) continue;
+        $source = (string)($j['source_id'] ?? '');
+        $method = (string)($j['method'] ?? '');
+        $at = (int)($j['created_at'] ?? 0);
+        $key = 'judgment:' . (int)($j['id'] ?? 0);
+        switch ((string)($j['action'] ?? '')) {
+            case 'confirm':
+                $add($key, $source, '', $method, 'owner_confirm', 1, 0, 1, 0, $at); break;
+            case 'wrong_price':
+                $add($key, $source, '', $method, 'owner_wrong_price', 0, 1, 0, 0, $at); break;
+            case 'wrong_extraction':
+                $add($key, $source, '', $method, 'owner_wrong_extraction', 0, 0, 0, 1, $at); break;
+            case 'untrusted_source':
+                $add($key, $source, '', $method, 'owner_untrusted_source', 0,
+                    ($j['scope'] ?? 'product') === 'all' ? 2 : 1, 0, 0, $at); break;
+            case 'manual_correction':
+                $blame = (string)($j['reason_code'] ?? '');
+                if ($blame === 'wrong_price') $add($key, $source, '', $method, 'owner_correction_price', 0, 0.5, 0, 0, $at);
+                elseif ($blame === 'wrong_extraction') $add($key, $source, '', $method, 'owner_correction_extraction', 0, 0, 0, 0.5, $at);
+                break;
+        }
+    }
+    // Tracked domain per product (events carry no URL).
+    $trackedDomain = [];
+    foreach (($in['tracked'] ?? []) as $row) {
+        if (!is_array($row)) continue;
+        $domain = molavi_temporal_domain((string)($row['url'] ?? ''));
+        if ($domain !== '') $trackedDomain[(string)($row['product_id'] ?? '')] = $domain;
+        // 2) Owner pick of a tracked source = confirmation.
+        if (str_contains(strtolower((string)($row['matched_by'] ?? '')), 'owner')
+            && $domain !== '') {
+            $add('pick:tracked:' . (string)($row['product_id'] ?? '') . ':' . $domain
+                . ':' . (int)($row['matched_at'] ?? 0),
+                $domain, 'market', 'listing_fetch', 'owner_pick', 1, 0, 0, 0,
+                (int)($row['matched_at'] ?? $row['changed_at'] ?? 0));
+        }
+    }
+    // Owner-selected lookup quote = pick confirmation.
+    foreach (($in['lookups'] ?? []) as $row) {
+        if (!is_array($row) || trim((string)($row['selected_url'] ?? '')) === '') continue;
+        if (!str_contains(strtolower((string)($row['selected_by'] ?? '')), 'owner')) continue;
+        $domain = molavi_temporal_domain((string)$row['selected_url']);
+        if ($domain === '') continue;
+        $add('pick:lookup:' . (string)($row['lookup_key'] ?? '') . ':' . $domain
+            . ':' . (int)($row['selected_at'] ?? 0),
+            $domain, 'market', 'listing_fetch', 'owner_pick', 1, 0, 0, 0,
+            (int)($row['selected_at'] ?? 0));
+    }
+    // 3) Tracked-source events: verified confirms; a >5% changed move
+    //    or a failed (stale/wrong) listing refutes; an owner manual
+    //    correction far from the tracked value refutes at half weight.
+    foreach (($in['events'] ?? []) as $row) {
+        if (!is_array($row)) continue;
+        $domain = $trackedDomain[(string)($row['product_id'] ?? '')] ?? '';
+        if ($domain === '') continue;
+        $kind = strtolower((string)($row['kind'] ?? ''));
+        $old = (int)($row['old_price'] ?? 0);
+        $new = (int)($row['regular_price'] ?? 0);
+        $ratio = ($old > 0 && $new > 0) ? abs($new - $old) / $old : null;
+        $at = (int)($row['occurred_at'] ?? 0);
+        $key = 'source-event:' . (string)($row['id'] ?? ($row['product_id'] . ':' . $at . ':' . $kind));
+        if ($kind === 'verified') {
+            $add($key, $domain, 'market', 'listing_fetch', 'tracked_verified', 0.5, 0, 0, 0, $at);
+        } elseif ($kind === 'changed' && $ratio !== null) {
+            if ($ratio > 0.05) $add($key, $domain, 'market', 'listing_fetch', 'move_over_5pct', 0, 1, 0, 0, $at);
+            else $add($key, $domain, 'market', 'listing_fetch', 'move_within_5pct', 0.5, 0, 0, 0, $at);
+        } elseif ($kind === 'failed') {
+            $add($key, $domain, 'market', 'listing_fetch', 'stale_or_wrong_listing', 0, 1, 0, 0, $at);
+        } elseif ($kind === 'manual' && $ratio !== null && $ratio > 0.05) {
+            $add($key, $domain, 'market', 'listing_fetch', 'owner_manual_correction', 0, 0.5, 0, 0, $at);
+        }
+    }
+    // Reference match domain per product+source; owner retire = rejection.
+    $matchDomain = [];
+    foreach (($in['matches'] ?? []) as $row) {
+        if (!is_array($row)) continue;
+        $domain = molavi_temporal_domain((string)($row['url'] ?? ''));
+        $sourceKind = strtolower((string)($row['source'] ?? 'market'));
+        $sourceId = $domain !== '' ? $domain : ($sourceKind === 'catalog' ? 'catalog' : 'market-match');
+        $matchDomain[(string)($row['product_id'] ?? '') . '|' . $sourceKind] = $sourceId;
+        if (strtolower((string)($row['status'] ?? '')) === 'retired'
+            && str_contains(strtolower((string)($row['actor_id'] ?? '')), 'owner')) {
+            $add('reject:match:' . (string)($row['product_id'] ?? '') . ':' . $sourceKind
+                . ':' . (int)($row['removed_at'] ?? 0),
+                $sourceId, $sourceKind === 'catalog' ? 'reference' : 'market',
+                'listing_fetch', 'owner_rejection', 0, 1, 0, 0,
+                (int)($row['removed_at'] ?? 0));
+        }
+    }
+    // 4) Reference match events: >5% price move / removal refutes at
+    //    half weight; identity change is an extraction/match error.
+    foreach (($in['match_events'] ?? []) as $row) {
+        if (!is_array($row)) continue;
+        $sourceKind = strtolower((string)($row['source'] ?? 'catalog'));
+        $sourceId = $matchDomain[(string)($row['product_id'] ?? '') . '|' . $sourceKind]
+            ?? ($sourceKind === 'catalog' ? 'catalog' : 'market-match');
+        $kind = strtolower((string)($row['kind'] ?? ''));
+        $ratio = isset($row['change_ratio']) && is_numeric($row['change_ratio'])
+            ? abs((float)$row['change_ratio']) : null;
+        if ($ratio === null && (int)($row['old_price'] ?? 0) > 0 && (int)($row['new_price'] ?? 0) > 0) {
+            $ratio = abs((int)$row['new_price'] - (int)$row['old_price']) / (int)$row['old_price'];
+        }
+        $at = (int)($row['occurred_at'] ?? 0);
+        $key = 'match-event:' . (string)($row['id'] ?? ($row['product_id'] . ':' . $at . ':' . $kind));
+        $type = $sourceKind === 'catalog' ? 'reference' : 'market';
+        if ($kind === 'price_changed' && $ratio !== null) {
+            if ($ratio > 0.05) $add($key, $sourceId, $type, 'listing_fetch', 'move_over_5pct', 0, 0.5, 0, 0, $at);
+            else $add($key, $sourceId, $type, 'listing_fetch', 'move_within_5pct', 0.5, 0, 0, 0, $at);
+        } elseif ($kind === 'reference_removed') {
+            $add($key, $sourceId, $type, 'listing_fetch', 'reference_removed', 0, 0.5, 0, 0, $at);
+        } elseif ($kind === 'identity_changed') {
+            $add($key, $sourceId, $type, 'listing_fetch', 'identity_changed', 0, 0, 0, 0.5, $at);
+        }
+    }
+    // 5) Conflict auto-settle agreement: detected supplier price
+    //    within 5% of the confirmed price confirms the channel; an
+    //    owner decision against a far detected price refutes it.
+    foreach (($in['conflicts'] ?? []) as $row) {
+        if (!is_array($row)) continue;
+        $channel = (string)(($in['channel_by_product'] ?? [])[(string)($row['product_id'] ?? '')] ?? '');
+        if ($channel === '') continue;
+        $detected = (int)($row['detected_price'] ?? 0);
+        $confirmed = (int)($row['confirmed_price'] ?? 0);
+        if ($detected <= 0 || $confirmed <= 0) continue;
+        $ratio = abs($detected - $confirmed) / $confirmed;
+        $state = strtolower((string)($row['state'] ?? ''));
+        $at = (int)($row['resolved_at'] ?? $row['decided_at'] ?? $row['created_at'] ?? 0);
+        $key = 'conflict:' . (string)($row['conflict_id'] ?? ($row['product_id'] . ':' . $at));
+        if ($state === 'auto_settled' && $ratio <= 0.05) {
+            $add($key, $channel, 'channel', 'model_text', 'conflict_auto_settle_agree', 1, 0, 0, 0, $at);
+        } elseif (str_contains(strtolower((string)($row['decided_by'] ?? '')), 'owner')
+            && $ratio > 0.05 && in_array($state, ['resolved', 'decided', 'closed'], true)) {
+            $add($key, $channel, 'channel', 'model_text', 'conflict_owner_against', 0, 1, 0, 0, $at);
+        }
+    }
+    // 6) Cross-source agreement over the ledger: an observation later
+    //    corroborated within 5% by another source (or owner/manual)
+    //    earns a half confirmation; one contradicted >5% by a later
+    //    owner/manual value or by >=2 sources agreeing at the new
+    //    level earns a half refutation. One event per observation.
+    $byProductKind = [];
+    foreach (($in['ledger_obs'] ?? []) as $obs) {
+        if (!is_array($obs) || (int)($obs['value'] ?? 0) <= 0) continue;
+        $byProductKind[(string)$obs['product_id'] . '|' . (string)$obs['kind']][] = $obs;
+    }
+    foreach ($byProductKind as $group) {
+        usort($group, static fn($a, $b) => $a['observed_at'] <=> $b['observed_at']);
+        foreach ($group as $i => $obs) {
+            $later = [];
+            foreach (array_slice($group, $i + 1) as $candidate) {
+                if ((int)$candidate['observed_at'] > (int)$obs['observed_at'] + 30 * 86400) break;
+                if ((string)$candidate['source_id'] === (string)$obs['source_id']) continue;
+                $later[] = $candidate;
+            }
+            if ($later === []) continue;
+            $agree = null; $contradict = null; $newLevelSources = [];
+            foreach ($later as $candidate) {
+                $ratio = abs((int)$candidate['value'] - (int)$obs['value']) / (int)$obs['value'];
+                if ($ratio <= 0.05 && $agree === null) $agree = $candidate;
+                if ($ratio > 0.05) {
+                    $newLevelSources[(string)$candidate['source_id']] = (int)$candidate['value'];
+                    if (($candidate['source_type'] ?? '') === 'manual') $contradict = $candidate;
+                }
+            }
+            if ($contradict === null && count($newLevelSources) >= 2) {
+                $values = array_values($newLevelSources);
+                sort($values);
+                $median = $values[intdiv(count($values), 2)];
+                $near = 0;
+                foreach ($values as $value) {
+                    if (abs($value - $median) / max(1, $median) <= 0.05) $near++;
+                }
+                if ($near >= 2) $contradict = $later[count($later) - 1];
+            }
+            $key = 'agreement:' . hash('sha256', implode('|', [
+                (string)$obs['product_id'], (string)$obs['kind'], (string)$obs['source_id'],
+                gmdate('Y-m-d', (int)$obs['observed_at']), (int)$obs['value']]));
+            if ($contradict !== null && $agree === null) {
+                $add($key, (string)$obs['source_id'], (string)($obs['source_type'] ?? ''),
+                    (string)($obs['method'] ?? ''), 'later_verified_move_over_5pct',
+                    0, 0.5, 0, 0, (int)$contradict['observed_at']);
+            } elseif ($agree !== null) {
+                $add($key, (string)$obs['source_id'], (string)($obs['source_type'] ?? ''),
+                    (string)($obs['method'] ?? ''), 'later_corroborated_within_5pct',
+                    0.5, 0, 0, 0, (int)$agree['observed_at']);
+            }
+        }
+    }
+    return array_values($out);
+}
+
+/**
+ * Persist learning events (deduped) and recompute the counters
+ * tables from all events. Returns [events_inserted, counters].
+ */
+function molavi_temporal_credibility_sync(SQLite3 $db, array $events, int $now): array {
+    molavi_temporal_ledger_ensure($db);
+    $inserted = 0;
+    foreach ($events as $event) {
+        if (!is_array($event) || trim((string)($event['event_key'] ?? '')) === '') continue;
+        $result = molavi_domain_sql($db,
+            'INSERT OR IGNORE INTO temporal_credibility_events
+             (event_key,source_id,source_type,method,reason,confirmations,refutations,
+              extraction_confirmations,extraction_refutations,occurred_at,recorded_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            [(string)$event['event_key'], (string)($event['source_id'] ?? ''),
+             (string)($event['source_type'] ?? ''), (string)($event['method'] ?? ''),
+             (string)($event['reason'] ?? ''), (float)($event['confirmations'] ?? 0),
+             (float)($event['refutations'] ?? 0),
+             (float)($event['extraction_confirmations'] ?? 0),
+             (float)($event['extraction_refutations'] ?? 0),
+             (int)($event['occurred_at'] ?? 0), $now]);
+        $inserted += (int)($result['changes'] ?? 0);
+    }
+    // Recompute persisted counters from the full event ledger
+    // (replayable; an undone judgment simply stops being derived —
+    // its event row is removed so counters follow the undo).
+    $derivedKeys = [];
+    foreach ($events as $event) {
+        if (is_array($event) && ($event['reason'] ?? '') !== ''
+            && str_starts_with((string)($event['event_key'] ?? ''), 'judgment:')) {
+            $derivedKeys[(string)$event['event_key']] = true;
+        }
+    }
+    if (true) { // full derivation each sync: prune undone judgments
+        foreach (molavi_domain_rows($db,
+            "SELECT event_key FROM temporal_credibility_events WHERE event_key LIKE 'judgment:%'") as $row) {
+            if (!isset($derivedKeys[(string)$row['event_key']])) {
+                molavi_domain_sql($db,
+                    'DELETE FROM temporal_credibility_events WHERE event_key=?',
+                    [(string)$row['event_key']]);
+            }
+        }
+    }
+    $db->exec('DELETE FROM temporal_source_counters');
+    $db->exec('DELETE FROM temporal_extraction_counters');
+    $sourceRows = molavi_domain_rows($db,
+        "SELECT source_id, MAX(source_type) AS source_type,
+                SUM(confirmations) AS c, SUM(refutations) AS r, COUNT(*) AS n
+         FROM temporal_credibility_events WHERE source_id != ''
+           AND (confirmations > 0 OR refutations > 0) GROUP BY source_id");
+    foreach ($sourceRows as $row) {
+        molavi_domain_sql($db,
+            'INSERT INTO temporal_source_counters
+             (source_id,source_type,confirmations,refutations,events,updated_at)
+             VALUES (?,?,?,?,?,?)',
+            [(string)$row['source_id'], (string)($row['source_type'] ?? ''),
+             (float)$row['c'], (float)$row['r'], (int)$row['n'], $now]);
+    }
+    $extractionRows = molavi_domain_rows($db,
+        "SELECT source_id, method,
+                SUM(extraction_confirmations) AS c,
+                SUM(extraction_refutations) AS r, COUNT(*) AS n
+         FROM temporal_credibility_events WHERE method != ''
+           AND (extraction_confirmations > 0 OR extraction_refutations > 0)
+         GROUP BY source_id, method");
+    $methodTotals = [];
+    foreach ($extractionRows as $row) {
+        $method = (string)$row['method'];
+        $methodTotals[$method]['c'] = ($methodTotals[$method]['c'] ?? 0) + (float)$row['c'];
+        $methodTotals[$method]['r'] = ($methodTotals[$method]['r'] ?? 0) + (float)$row['r'];
+        $methodTotals[$method]['n'] = ($methodTotals[$method]['n'] ?? 0) + (int)$row['n'];
+        if ((string)$row['source_id'] === '') continue;
+        molavi_domain_sql($db,
+            'INSERT INTO temporal_extraction_counters
+             (counter_key,source_id,method,confirmations,refutations,multiplier,events,updated_at)
+             VALUES (?,?,?,?,?,?,?,?)',
+            [(string)$row['source_id'] . '|' . $method, (string)$row['source_id'], $method,
+             (float)$row['c'], (float)$row['r'],
+             molavi_temporal_extraction_multiplier((float)$row['c'], (float)$row['r']),
+             (int)$row['n'], $now]);
+    }
+    foreach ($methodTotals as $method => $totals) {
+        molavi_domain_sql($db,
+            'INSERT INTO temporal_extraction_counters
+             (counter_key,source_id,method,confirmations,refutations,multiplier,events,updated_at)
+             VALUES (?,?,?,?,?,?,?,?)',
+            [$method, '', $method, (float)$totals['c'], (float)$totals['r'],
+             molavi_temporal_extraction_multiplier((float)$totals['c'], (float)$totals['r']),
+             (int)$totals['n'], $now]);
+    }
+    return [$inserted, molavi_temporal_counters_read($db)];
+}
+
+/** Persisted counters in build() shape. */
+function molavi_temporal_counters_read(SQLite3 $db): array {
+    molavi_temporal_ledger_ensure($db);
+    $counters = ['source' => [], 'extraction' => []];
+    foreach (molavi_domain_rows($db, 'SELECT * FROM temporal_source_counters') as $row) {
+        $counters['source'][(string)$row['source_id']] = [
+            'source_type' => (string)($row['source_type'] ?? ''),
+            'confirmations' => (float)$row['confirmations'],
+            'refutations' => (float)$row['refutations'],
+            'events' => (int)$row['events']];
+    }
+    foreach (molavi_domain_rows($db, 'SELECT * FROM temporal_extraction_counters') as $row) {
+        $counters['extraction'][(string)$row['counter_key']] = [
+            'confirmations' => (float)$row['confirmations'],
+            'refutations' => (float)$row['refutations'],
+            'multiplier' => (float)$row['multiplier'],
+            'events' => (int)$row['events']];
+    }
+    return $counters;
+}
+
+/** Live reads + slice-2 ledger backfill/learning sync + build.
+ *  Best-effort, never throws. Writes are throttled (6h) and only
+ *  touch the temporal ledger/counters — no price is read for
+ *  decision, admitted, published, or changed here. */
+function molavi_temporal_live_section(array $tables, int $now, bool $forceSync = false): array {
     $store = ['tracked' => [], 'events' => [], 'matches' => [], 'quotes_by_product' => []];
-    $names = [];
+    $names = []; $productsById = []; $channelByProduct = [];
     try {
         if (function_exists('molavi_domain_records')) {
             foreach (molavi_domain_records($tables['Products'] ?? []) as $record) {
                 $id = trim((string)($record['Product ID'] ?? ''));
-                if ($id !== '') $names[$id] = trim((string)($record['Product Name'] ?? ''));
+                if ($id === '') continue;
+                $names[$id] = trim((string)($record['Product Name'] ?? ''));
+                $productsById[$id] = $record;
+                $channel = trim((string)($record['Channel Username'] ?? ''));
+                if ($channel !== '') $channelByProduct[$id] = '@' . ltrim($channel, '@');
             }
         }
     } catch (Throwable $e) { /* names stay empty */ }
+    $raw = ['tracked' => [], 'events' => [], 'matches' => [], 'lookups' => [],
+        'match_events' => [], 'judgments' => [], 'lookup_history' => []];
+    $productByLookupKey = [];
     try {
         if (function_exists('molavi_domain_read') && function_exists('molavi_domain_rows')) {
             $rows = molavi_domain_read('reference', static function (SQLite3 $db): array {
-                $out = ['tracked' => [], 'events' => [], 'matches' => [], 'lookups' => []];
+                $out = ['tracked' => [], 'events' => [], 'matches' => [], 'lookups' => [],
+                    'match_events' => [], 'judgments' => [], 'lookup_history' => []];
                 $queries = [
-                    'tracked' => "SELECT product_id,url,regular_price,verified_at,checked_at,changed_at,matched_by
+                    'tracked' => "SELECT product_id,url,regular_price,verified_at,checked_at,changed_at,matched_by,matched_at
                         FROM market_product_sources ORDER BY changed_at DESC LIMIT 2000",
-                    'events' => "SELECT product_id,kind,regular_price,actor,occurred_at
+                    'events' => "SELECT id,product_id,kind,regular_price,old_price,actor,occurred_at
                         FROM market_source_events ORDER BY occurred_at DESC LIMIT 3000",
                     'matches' => "SELECT product_id,source,status,url,merchant,regular_price,pack_count,
-                        price_role,name_similarity,verified_at,checked_at,created_at
+                        price_role,name_similarity,verified_at,checked_at,created_at,actor_id,removed_at
                         FROM reference_product_matches ORDER BY created_at DESC LIMIT 2000",
+                    'match_events' => "SELECT id,product_id,source,kind,old_price,new_price,change_ratio,occurred_at
+                        FROM reference_match_events ORDER BY occurred_at DESC LIMIT 3000",
+                    'lookups' => "SELECT lookup_key, identity_json, candidates_json, checked_at,
+                        selected_url, selected_by, selected_at
+                         FROM market_price_lookups LIMIT 2000",
                 ];
                 foreach ($queries as $key => $sql) {
                     try { $out[$key] = molavi_domain_rows($db, $sql); }
                     catch (Throwable $e) { $out[$key] = []; }
                 }
                 try {
-                    $out['lookups'] = molavi_domain_rows($db,
-                        "SELECT lookup_key, identity_json, candidates_json, checked_at
-                         FROM market_price_lookups WHERE candidates_json != '[]' LIMIT 2000");
-                } catch (Throwable $e) { $out['lookups'] = []; }
+                    if (function_exists('molavi_history_ensure_tables')) molavi_history_ensure_tables($db);
+                    $out['judgments'] = molavi_domain_rows($db,
+                        'SELECT * FROM price_observation_judgments ORDER BY created_at,id LIMIT 5000');
+                    $out['lookup_history'] = molavi_domain_rows($db,
+                        'SELECT * FROM market_lookup_history ORDER BY checked_at DESC LIMIT 5000');
+                } catch (Throwable $e) { /* judgment/history tables optional */ }
                 return $out;
             });
-            if (is_array($rows)) {
-                $store['tracked'] = $rows['tracked'] ?? [];
-                $store['events'] = $rows['events'] ?? [];
-                $store['matches'] = $rows['matches'] ?? [];
-                // Map lookup candidates to products via identity hash,
-                // the same key the agreement quotes use.
-                if (!empty($rows['lookups']) && function_exists('molavi_domain_market_identity')
-                    && function_exists('molavi_domain_hash') && function_exists('molavi_domain_records')) {
-                    $byKey = [];
-                    foreach ($rows['lookups'] as $lookup) {
-                        if (is_array($lookup)) $byKey[(string)($lookup['lookup_key'] ?? '')] = $lookup;
-                    }
-                    foreach (molavi_domain_records($tables['Products'] ?? []) as $record) {
-                        $id = trim((string)($record['Product ID'] ?? ''));
-                        if ($id === '') continue;
-                        try { $identity = molavi_domain_market_identity($record); }
-                        catch (Throwable $e) { $identity = null; }
-                        if (!$identity) continue;
-                        $lookup = $byKey[molavi_domain_hash($identity)] ?? null;
-                        if (!is_array($lookup)) continue;
-                        try { $quotes = molavi_domain_decode($lookup['candidates_json'] ?? '[]', []); }
-                        catch (Throwable $e) { $quotes = []; }
-                        if (is_array($quotes) && $quotes !== []) {
-                            foreach ($quotes as &$quote) {
-                                if (is_array($quote) && empty($quote['verified_at'])) {
-                                    $quote['verified_at'] = (int)($lookup['checked_at'] ?? 0);
-                                }
+            if (is_array($rows)) $raw = array_merge($raw, $rows);
+            $store['tracked'] = $raw['tracked'];
+            $store['events'] = $raw['events'];
+            $store['matches'] = $raw['matches'];
+            // Map lookup candidates to products via identity hash,
+            // the same key the agreement quotes use.
+            if (!empty($raw['lookups']) && function_exists('molavi_domain_market_identity')
+                && function_exists('molavi_domain_hash') && function_exists('molavi_domain_records')) {
+                $byKey = [];
+                foreach ($raw['lookups'] as $lookup) {
+                    if (is_array($lookup)) $byKey[(string)($lookup['lookup_key'] ?? '')] = $lookup;
+                }
+                foreach ($productsById as $id => $record) {
+                    try { $identity = molavi_domain_market_identity($record); }
+                    catch (Throwable $e) { $identity = null; }
+                    if (!$identity) continue;
+                    $key = molavi_domain_hash($identity);
+                    if (!isset($byKey[$key])) continue;
+                    $productByLookupKey[$key] = $id;
+                    $lookup = $byKey[$key];
+                    try { $quotes = molavi_domain_decode($lookup['candidates_json'] ?? '[]', []); }
+                    catch (Throwable $e) { $quotes = []; }
+                    if (is_array($quotes) && $quotes !== []) {
+                        foreach ($quotes as &$quote) {
+                            if (is_array($quote) && empty($quote['verified_at'])) {
+                                $quote['verified_at'] = (int)($lookup['checked_at'] ?? 0);
                             }
-                            unset($quote);
-                            $store['quotes_by_product'][$id] = $quotes;
                         }
+                        unset($quote);
+                        $store['quotes_by_product'][$id] = $quotes;
                     }
                 }
             }
         }
     } catch (Throwable $e) { /* store stays empty; offers still build */ }
+    // Supplier price evidence history (pipeline store, 245 rows at
+    // design time) + message conflicts for auto-settle agreement.
+    $supplierEvidence = []; $conflicts = [];
+    try {
+        if (function_exists('molavi_domain_read')) {
+            $pipeline = molavi_domain_read('pipeline', static function (SQLite3 $db): array {
+                $out = ['evidence' => [], 'conflicts' => []];
+                try {
+                    $out['evidence'] = molavi_domain_rows($db,
+                        'SELECT id,offer_id,verified_at,method,verified_by
+                         FROM supplier_price_evidence_history ORDER BY id DESC LIMIT 5000');
+                } catch (Throwable $e) { $out['evidence'] = []; }
+                try {
+                    $out['conflicts'] = molavi_domain_rows($db,
+                        "SELECT conflict_id,product_id,detected_price,confirmed_price,
+                                state,decided_by,decided_at,created_at,resolved_at
+                         FROM message_conflicts ORDER BY created_at DESC LIMIT 1000");
+                } catch (Throwable $e) { $out['conflicts'] = []; }
+                return $out;
+            });
+            if (is_array($pipeline)) {
+                $supplierEvidence = $pipeline['evidence'] ?? [];
+                $conflicts = $pipeline['conflicts'] ?? [];
+            }
+        }
+    } catch (Throwable $e) { /* evidence/conflicts optional */ }
+    // Slice 2 sync: ledger backfill + credibility learning, throttled.
+    $ledgerSummary = null;
+    try {
+        if (function_exists('molavi_domain_tx')) {
+            $sync = molavi_domain_tx('reference',
+                static function (SQLite3 $db) use ($raw, $store, $supplierEvidence,
+                    $conflicts, $channelByProduct, $productsById, $productByLookupKey,
+                    $now, $forceSync): array {
+                molavi_temporal_ledger_ensure($db);
+                $meta = molavi_domain_row($db,
+                    "SELECT meta_value FROM temporal_ledger_meta WHERE meta_key='last_sync'");
+                $lastSync = (int)($meta['meta_value'] ?? 0);
+                $ledgerRows = (int)(molavi_domain_row($db,
+                    'SELECT COUNT(*) AS n FROM temporal_observation_ledger')['n'] ?? 0);
+                $backfilled = 0; $eventsInserted = 0; $synced = false;
+                if ($forceSync || $ledgerRows === 0 || $now - $lastSync >= 6 * 3600) {
+                    $synced = true;
+                    $append = [];
+                    // Backfill: current candidates (mapped + unmapped).
+                    foreach ($raw['lookups'] as $lookup) {
+                        if (!is_array($lookup)) continue;
+                        try { $quotes = molavi_domain_decode($lookup['candidates_json'] ?? '[]', []); }
+                        catch (Throwable $e) { $quotes = []; }
+                        if (!is_array($quotes) || $quotes === []) continue;
+                        $key = (string)($lookup['lookup_key'] ?? '');
+                        $append = array_merge($append, molavi_temporal_ledger_rows_from_quotes(
+                            (string)($productByLookupKey[$key] ?? ''), $key, $quotes,
+                            (int)($lookup['checked_at'] ?? 0), 'backfill_candidates'));
+                    }
+                    // Backfill: accrued lookup history.
+                    foreach ($raw['lookup_history'] as $row) {
+                        if (!is_array($row) || (int)($row['regular_unit_price'] ?? 0) <= 0) continue;
+                        $domain = molavi_temporal_domain((string)($row['url'] ?? ''));
+                        $provider = strtolower(trim((string)($row['provider'] ?? '')));
+                        $tier = strtolower(trim((string)($row['verified'] ?? '')));
+                        $method = $tier === 'page' ? 'page_read'
+                            : ($tier === 'snippet' ? 'snippet' : 'listing_fetch');
+                        if ($provider === 'basalam') $method = 'structured_api';
+                        $append[] = ['product_id' => (string)($row['product_id'] ?? ''),
+                            'lookup_key' => (string)($row['lookup_key'] ?? ''),
+                            'kind' => 'regular', 'value' => (int)$row['regular_unit_price'],
+                            'pack_count' => max(1, (int)($row['pack_count'] ?? 1)),
+                            'source_type' => 'market',
+                            'source_id' => $domain !== '' ? $domain : ($provider !== '' ? $provider : 'market'),
+                            'source_label' => $domain !== '' ? $domain : $provider,
+                            'url' => (string)($row['url'] ?? ''),
+                            'observed_at' => (int)($row['checked_at'] ?? 0),
+                            'method' => $method,
+                            'extraction_base' => molavi_temporal_extraction_confidence($method, null),
+                            'verified' => true, 'origin' => 'backfill_lookup_history'];
+                    }
+                    // Backfill: tracked sources + their events + matches.
+                    $trackedDomain = [];
+                    foreach ($raw['tracked'] as $row) {
+                        if (!is_array($row)) continue;
+                        $domain = molavi_temporal_domain((string)($row['url'] ?? ''));
+                        if ($domain !== '') $trackedDomain[(string)($row['product_id'] ?? '')] = $domain;
+                        if ((int)($row['regular_price'] ?? 0) <= 0) continue;
+                        $append[] = ['product_id' => (string)($row['product_id'] ?? ''),
+                            'kind' => 'regular', 'value' => (int)$row['regular_price'],
+                            'source_type' => 'market',
+                            'source_id' => $domain !== '' ? $domain : 'tracked',
+                            'source_label' => $domain !== '' ? $domain : 'منبع رهگیری‌شده',
+                            'url' => (string)($row['url'] ?? ''),
+                            'observed_at' => (int)($row['verified_at'] ?? $row['checked_at'] ?? $row['changed_at'] ?? 0),
+                            'method' => 'listing_fetch', 'extraction_base' => 0.70,
+                            'verified' => true, 'origin' => 'backfill_tracked'];
+                    }
+                    foreach ($raw['events'] as $row) {
+                        if (!is_array($row) || (int)($row['regular_price'] ?? 0) <= 0) continue;
+                        $manual = strtolower((string)($row['kind'] ?? '')) === 'manual'
+                            || str_contains(strtolower((string)($row['actor'] ?? '')), 'owner');
+                        $domain = $trackedDomain[(string)($row['product_id'] ?? '')] ?? '';
+                        $append[] = ['product_id' => (string)($row['product_id'] ?? ''),
+                            'kind' => 'regular', 'value' => (int)$row['regular_price'],
+                            'source_type' => $manual ? 'manual' : 'market',
+                            'source_id' => $manual ? 'owner' : ($domain !== '' ? $domain : 'tracked-event'),
+                            'source_label' => $manual ? 'ورود دستی مالک' : ($domain !== '' ? $domain : 'رویداد منبع رهگیری‌شده'),
+                            'observed_at' => (int)($row['occurred_at'] ?? 0),
+                            'method' => $manual ? 'human' : 'event',
+                            'extraction_base' => $manual ? 1.0 : 0.80,
+                            'verified' => true, 'origin' => 'backfill_source_event'];
+                    }
+                    foreach ($raw['matches'] as $row) {
+                        if (!is_array($row) || (int)($row['regular_price'] ?? 0) <= 0) continue;
+                        if (strtolower((string)($row['status'] ?? 'active')) === 'retired') continue;
+                        $domain = molavi_temporal_domain((string)($row['url'] ?? ''));
+                        $sourceKind = strtolower((string)($row['source'] ?? 'market'));
+                        $role = strtolower((string)($row['price_role'] ?? ''));
+                        $pack = str_contains($role, 'unit') ? 1 : max(1, (int)($row['pack_count'] ?? 1));
+                        $append[] = ['product_id' => (string)($row['product_id'] ?? ''),
+                            // Rezvan catalog is a SUPPLIER, never regular.
+                            'kind' => $sourceKind === 'catalog' ? 'supplier' : 'regular',
+                            'value' => (int)round((int)$row['regular_price'] / $pack),
+                            'pack_count' => $pack,
+                            'source_type' => $sourceKind === 'catalog' ? 'reference' : 'market',
+                            'source_id' => $domain !== '' ? $domain : ($sourceKind === 'catalog' ? 'catalog' : 'market-match'),
+                            'source_label' => trim((string)($row['merchant'] ?? '')) !== ''
+                                ? trim((string)$row['merchant']) : ($domain !== '' ? $domain : 'کاتالوگ مرجع (تأمین)'),
+                            'url' => (string)($row['url'] ?? ''),
+                            'observed_at' => (int)($row['verified_at'] ?? $row['checked_at'] ?? $row['created_at'] ?? 0),
+                            'method' => 'listing_fetch', 'extraction_base' => 0.70,
+                            'verified' => true, 'origin' => 'backfill_match'];
+                    }
+                    // Supplier price evidence history as supplier
+                    // observations: the product's supplier price as
+                    // confirmed at verified_at (method manual = human).
+                    foreach ($supplierEvidence as $row) {
+                        if (!is_array($row)) continue;
+                        $productId = trim((string)($row['offer_id'] ?? ''));
+                        $record = $productsById[$productId] ?? null;
+                        if (!is_array($record)) continue;
+                        $sale = function_exists('molavi_domain_positive_price')
+                            ? molavi_domain_positive_price($record['Sale Price'] ?? null)
+                            : (int)($record['Sale Price'] ?? 0);
+                        if ($sale <= 0) continue;
+                        $at = function_exists('molavi_domain_timestamp')
+                            ? molavi_domain_timestamp($row['verified_at'] ?? null) : null;
+                        if ($at === null) continue;
+                        $pack = max(1, (int)($record['Package Count'] ?? 1));
+                        $channel = $channelByProduct[$productId] ?? 'channel';
+                        $manual = strtolower((string)($row['method'] ?? '')) === 'manual';
+                        $append[] = ['product_id' => $productId, 'kind' => 'supplier',
+                            'value' => (int)round($sale / $pack), 'pack_count' => $pack,
+                            'source_type' => 'channel', 'source_id' => $channel,
+                            'source_label' => $channel, 'url' => '',
+                            'observed_at' => (int)$at,
+                            'method' => $manual ? 'human' : 'event',
+                            'extraction_base' => $manual ? 1.0 : 0.80,
+                            'verified' => true, 'origin' => 'supplier_evidence',
+                            'payload' => ['evidence_method' => (string)($row['method'] ?? ''),
+                                'verified_by' => (string)($row['verified_by'] ?? '')]];
+                    }
+                    $backfilled = molavi_temporal_ledger_append($db, $append, $now);
+                    // Learning events from all stored evidence; the
+                    // cross-source agreement pass reads the ledger.
+                    $ledgerObs = [];
+                    foreach (molavi_domain_rows($db,
+                        'SELECT * FROM temporal_observation_ledger
+                         WHERE verified=1 AND observed_at >= ? ORDER BY observed_at DESC LIMIT 8000',
+                        [$now - 120 * 86400]) as $row) {
+                        $pid = trim((string)($row['product_id'] ?? ''));
+                        if ($pid === '') $pid = (string)($productByLookupKey[(string)($row['lookup_key'] ?? '')] ?? '');
+                        if ($pid === '') continue;
+                        $obs = molavi_temporal_obs_from_ledger_row($row, $pid, $now);
+                        if ($obs !== null) $ledgerObs[] = $obs;
+                    }
+                    $events = molavi_temporal_learning_events([
+                        'judgments' => $raw['judgments'], 'tracked' => $raw['tracked'],
+                        'lookups' => $raw['lookups'], 'events' => $raw['events'],
+                        'matches' => $raw['matches'], 'match_events' => $raw['match_events'],
+                        'conflicts' => $conflicts, 'channel_by_product' => $channelByProduct,
+                        'ledger_obs' => $ledgerObs]);
+                    [$eventsInserted] = molavi_temporal_credibility_sync($db, $events, $now);
+                    molavi_domain_sql($db,
+                        "INSERT INTO temporal_ledger_meta (meta_key,meta_value) VALUES ('last_sync',?)
+                         ON CONFLICT(meta_key) DO UPDATE SET meta_value=excluded.meta_value",
+                        [(string)$now]);
+                }
+                $counters = molavi_temporal_counters_read($db);
+                $ledgerObs = [];
+                foreach (molavi_domain_rows($db,
+                    'SELECT * FROM temporal_observation_ledger
+                     WHERE verified=1 ORDER BY observed_at DESC LIMIT 8000') as $row) {
+                    $pid = trim((string)($row['product_id'] ?? ''));
+                    if ($pid === '') $pid = (string)($productByLookupKey[(string)($row['lookup_key'] ?? '')] ?? '');
+                    if ($pid === '') continue;
+                    $obs = molavi_temporal_obs_from_ledger_row($row, $pid, $now);
+                    if ($obs !== null) $ledgerObs[] = $obs;
+                }
+                $byOrigin = [];
+                foreach (molavi_domain_rows($db,
+                    'SELECT origin, COUNT(*) AS n FROM temporal_observation_ledger GROUP BY origin') as $row) {
+                    $byOrigin[(string)$row['origin']] = (int)$row['n'];
+                }
+                $span = molavi_domain_row($db,
+                    'SELECT COUNT(*) AS n, MIN(observed_at) AS oldest, MAX(observed_at) AS newest
+                     FROM temporal_observation_ledger');
+                return ['counters' => $counters, 'ledger_obs' => $ledgerObs,
+                    'summary' => ['rows' => (int)($span['n'] ?? 0),
+                        'by_origin' => $byOrigin,
+                        'oldest_at' => isset($span['oldest']) ? (int)$span['oldest'] : null,
+                        'newest_at' => isset($span['newest']) ? (int)$span['newest'] : null,
+                        'backfilled_this_sync' => $backfilled,
+                        'learning_events_inserted' => $eventsInserted,
+                        'synced' => $synced,
+                        'sources_with_counters' => count($counters['source']),
+                        'extraction_counters' => count($counters['extraction'])]];
+            });
+            if (is_array($sync)) {
+                $store['counters'] = $sync['counters'] ?? [];
+                $store['ledger_obs'] = $sync['ledger_obs'] ?? [];
+                $ledgerSummary = $sync['summary'] ?? null;
+                $store['ledger'] = $ledgerSummary;
+            }
+        }
+    } catch (Throwable $e) { /* ledger sync best-effort; slice 1 still builds */ }
     return molavi_temporal_build($tables, $store, $now, $names);
 }

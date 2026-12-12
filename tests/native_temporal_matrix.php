@@ -162,4 +162,100 @@ $packBuilt = molavi_temporal_build($packTables,
     ['quotes_by_product' => [], 'tracked' => [], 'events' => [], 'matches' => []], $now, ['p4' => 'x']);
 check_temporal($packBuilt['timelines'][0]['kinds']['supplier']['move'] === 'none',
     'pack size change at same unit price is not a jump');
+// 11 — Slice 2 ledger: append-only, deduped, survives overwrite.
+if (class_exists('SQLite3')) {
+    $db = new SQLite3(':memory:');
+    $quote = ['merchant' => 'فروشگاه', 'provider' => 'serper',
+        'url' => 'https://shop.example/item', 'regular_unit_price' => 100000,
+        'pack_count' => 1, 'verified' => 'page',
+        'verification_status' => 'verified', 'verified_at' => $now - 86400];
+    $first = molavi_temporal_ledger_append_quotes($db, 'key1', [$quote], $now - 86400, $now, 'test');
+    $again = molavi_temporal_ledger_append_quotes($db, 'key1', [$quote], $now - 86400, $now, 'test');
+    $movedQuote = $quote;
+    $movedQuote['regular_unit_price'] = 120000;
+    $movedQuote['verified_at'] = $now;
+    $second = molavi_temporal_ledger_append_quotes($db, 'key1', [$movedQuote], $now, $now, 'test');
+    $ledgerCount = (int)molavi_domain_row($db,
+        'SELECT COUNT(*) AS n FROM temporal_observation_ledger')['n'];
+    check_temporal($first === 1 && $again === 0 && $second === 1 && $ledgerCount === 2,
+        'ledger appends before overwrite, dedupes identical facts, keeps price path');
+    // 12 — Learning: judgments feed source vs extraction separately;
+    // counters persist; extraction-wrong never hits credibility.
+    $events = molavi_temporal_learning_events([
+        'judgments' => [
+            ['id' => 1, 'action' => 'wrong_extraction', 'source_id' => 'shop.example',
+             'method' => 'page_read', 'created_at' => $now],
+            ['id' => 2, 'action' => 'confirm', 'source_id' => 'basalam.com',
+             'method' => 'structured_api', 'created_at' => $now],
+            ['id' => 3, 'action' => 'wrong_price', 'source_id' => 'bad.example',
+             'method' => 'snippet', 'created_at' => $now],
+            ['id' => 4, 'action' => 'confirm', 'source_id' => 'undone.example',
+             'method' => 'snippet', 'created_at' => $now],
+            ['id' => 5, 'action' => 'undo', 'supersedes_judgment_id' => 4,
+             'created_at' => $now],
+        ],
+        'tracked' => [['product_id' => 'p9', 'url' => 'https://picked.example/x',
+            'matched_by' => 'owner', 'matched_at' => $now]],
+        'events' => [['id' => 'e1', 'product_id' => 'p9', 'kind' => 'changed',
+            'old_price' => 100000, 'regular_price' => 130000, 'occurred_at' => $now]],
+        'conflicts' => [['conflict_id' => 'c1', 'product_id' => 'p9',
+            'detected_price' => 101000, 'confirmed_price' => 100000,
+            'state' => 'auto_settled', 'resolved_at' => $now]],
+        'channel_by_product' => ['p9' => '@chan'],
+        'ledger_obs' => [
+            ['product_id' => 'p9', 'kind' => 'regular', 'value' => 100000,
+             'source_id' => 'early.example', 'source_type' => 'market',
+             'method' => 'listing_fetch', 'observed_at' => $now - 5 * 86400],
+            ['product_id' => 'p9', 'kind' => 'regular', 'value' => 101000,
+             'source_id' => 'late.example', 'source_type' => 'market',
+             'method' => 'listing_fetch', 'observed_at' => $now - 86400],
+            ['product_id' => 'p9', 'kind' => 'regular', 'value' => 200000,
+             'source_id' => 'wrong.example', 'source_type' => 'market',
+             'method' => 'snippet', 'observed_at' => $now - 5 * 86400],
+            ['product_id' => 'p9', 'kind' => 'regular', 'value' => 100500,
+             'source_id' => 'owner', 'source_type' => 'manual',
+             'method' => 'human', 'observed_at' => $now - 3600],
+        ],
+    ]);
+    [$inserted, $counters] = molavi_temporal_credibility_sync($db, $events, $now);
+    check_temporal($inserted === count($events) && $inserted >= 7,
+        'learning events persisted deduped');
+    check_temporal(!isset($counters['source']['shop.example'])
+        && ($counters['extraction']['shop.example|page_read']['multiplier'] ?? 1) < 0.8,
+        'extraction-wrong hits extraction multiplier, not source credibility');
+    check_temporal(($counters['source']['basalam.com']['confirmations'] ?? 0) >= 1
+        && ($counters['source']['bad.example']['refutations'] ?? 0) >= 1
+        && !isset($counters['source']['undone.example']),
+        'confirm/wrong-price counters persisted, undone judgment excluded');
+    check_temporal(($counters['source']['picked.example']['confirmations'] ?? 0) >= 1
+        && ($counters['source']['picked.example']['refutations'] ?? 0) >= 1,
+        'owner pick confirms, >5% tracked move refutes same source');
+    check_temporal(($counters['source']['@chan']['confirmations'] ?? 0) >= 1,
+        'conflict auto-settle agreement confirms channel');
+    check_temporal(($counters['source']['early.example']['confirmations'] ?? 0) > 0
+        && ($counters['source']['wrong.example']['refutations'] ?? 0) > 0,
+        'later corroboration confirms, later verified >5% move refutes');
+    // Re-sync is idempotent (no double counting).
+    [$insertedAgain, $countersAgain] = molavi_temporal_credibility_sync($db, $events, $now);
+    check_temporal($insertedAgain === 0
+        && $countersAgain['source']['basalam.com']['confirmations']
+            === $counters['source']['basalam.com']['confirmations'],
+        'credibility sync idempotent');
+    // Learned counters move build() weights; prior stays visible.
+    $learned = molavi_temporal_build(['Products' => [], 'Offers' => []],
+        ['quotes_by_product' => ['p9' => [
+            ['merchant' => 'بد', 'provider' => 'serper', 'url' => 'https://bad.example/x',
+             'regular_unit_price' => 100000, 'pack_count' => 1, 'verified' => 'snippet',
+             'verification_status' => 'verified', 'verified_at' => $now]]],
+         'tracked' => [], 'events' => [], 'matches' => [], 'counters' => $counters],
+        $now, ['p9' => 'x']);
+    $badSource = null;
+    foreach ($learned['sources'] as $sourceRow) {
+        if ($sourceRow['source_id'] === 'bad.example') $badSource = $sourceRow;
+    }
+    check_temporal($badSource !== null && $badSource['credibility'] < $badSource['prior']
+        && $badSource['moved'] === true && $learned['sources_moved'] !== [],
+        'learned credibility below prior, shown as moved');
+    $db->close();
+}
 echo 'TEMPORAL PASS ' . ($GLOBALS['passed'] ?? 0) . " FAIL 0\n";

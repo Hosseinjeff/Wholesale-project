@@ -991,6 +991,23 @@ function molavi_domain_market_run(int $now,?callable $fetch=null): void {
         }
     }
     molavi_domain_tx('reference',static function(SQLite3 $db)use($update,$pinned,$row,$now){
+        // Temporal slice 2: append outgoing + incoming quote
+        // observations to the append-only ledger BEFORE the merge
+        // overwrites candidates_json (history must deepen, not reset).
+        if (function_exists('molavi_temporal_ledger_append_quotes')) {
+            try {
+                $outgoing=molavi_domain_decode($row['candidates_json']??'[]',[]);
+                if (is_array($outgoing)&&$outgoing!==[]) {
+                    molavi_temporal_ledger_append_quotes($db,(string)$row['lookup_key'],
+                        $outgoing,(int)($row['checked_at']??0),(int)$now,'market_run_outgoing');
+                }
+                $incoming=molavi_domain_decode($update['quotes']??'[]',[]);
+                if (is_array($incoming)&&$incoming!==[]) {
+                    molavi_temporal_ledger_append_quotes($db,(string)$row['lookup_key'],
+                        $incoming,(int)$update['checked'],(int)$now,'market_run');
+                }
+            } catch (Throwable $e) { /* ledger is best-effort */ }
+        }
         molavi_domain_sql($db,
         'UPDATE market_price_lookups SET state=?,next_at=?,checked_at=?,candidates_json=?,selected_url=? WHERE lookup_key=? AND attempted_at=?',
         [$update['state'],$update['next'],$update['checked'],$update['quotes'],$pinned,$row['lookup_key'],$now]);

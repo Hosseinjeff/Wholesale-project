@@ -887,7 +887,7 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
  * to an invented value, and never fails the caller. A failed compute
  * returns the same unavailable marker the dashboard already renders.
  */
-define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v5');
+define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v6');
 define('MOLAVI_PRICE_STATE_SECTION_TTL', 300); // 5 minutes; failures 60s.
 
 /**

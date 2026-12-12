@@ -930,6 +930,30 @@
                         `${source.label} ${fa(Math.round((source.credibility||0)*100))}٪ (${fa(source.observations)} مشاهده)`
                     ).join(' · '),'md-matrix-header'));
                 }
+                // Slice 2: append-only ledger depth + learned
+                // credibility movement (prior -> learned, with the
+                // confirmation/refutation counters behind it).
+                const ledger=temporal.ledger;
+                if (ledger && ledger.rows) {
+                    body.appendChild(el('p',
+                        `دفتر مشاهده‌های زمانی: ${fa(ledger.rows)} ردیف ثبت‌شده`+
+                        (ledger.oldest_at?` از ${localDateTime.format(ledger.oldest_at*1000)}`:'')+
+                        ' — سابقهٔ قیمت‌ها دیگر با هر بررسی پاک نمی‌شود.',
+                        'md-matrix-header'));
+                }
+                const moved=(temporal.sources_moved||[]).slice(0,8);
+                if (moved.length) {
+                    body.appendChild(el('p','اعتبار یادگرفته‌شده: '+moved.map(source=>{
+                        const parts=[`${source.label} ${fa(Math.round((source.prior||0)*100))}٪ ← ${fa(Math.round((source.credibility||0)*100))}٪`];
+                        if (source.confirmations||source.refutations) {
+                            parts.push(`تأیید ${fa(source.confirmations||0)} · رد ${fa(source.refutations||0)}`);
+                        }
+                        if ((source.extraction_multiplier??1)<0.97) {
+                            parts.push(`اطمینان استخراج ×${fa(Math.round(source.extraction_multiplier*100))}٪`);
+                        }
+                        return parts.join(' · ');
+                    }).join(' | '),'md-matrix-header'));
+                }
             }
             return panel;
         }

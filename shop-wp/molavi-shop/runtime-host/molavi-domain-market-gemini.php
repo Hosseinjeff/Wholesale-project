@@ -364,6 +364,22 @@ function molavi_domain_market_gemini_store(SQLite3 $db, string $key, array $iden
         $stored[$quote['url']] = $quote;
     }
     $row = molavi_domain_row($db, 'SELECT candidates_json,checked_at,state FROM market_price_lookups WHERE lookup_key=?', [$key]);
+    // Temporal slice 2: append outgoing + incoming quote observations
+    // to the append-only ledger BEFORE the merge overwrites
+    // candidates_json (supplement quotes share this store).
+    if (function_exists('molavi_temporal_ledger_append_quotes')) {
+        try {
+            $outgoing = molavi_domain_decode($row['candidates_json'] ?? '[]', []);
+            if (is_array($outgoing) && $outgoing !== []) {
+                molavi_temporal_ledger_append_quotes($db, (string)$key, $outgoing,
+                    (int)($row['checked_at'] ?? 0), (int)$now, 'gemini_store_outgoing');
+            }
+            if ($stored !== []) {
+                molavi_temporal_ledger_append_quotes($db, (string)$key,
+                    array_values($stored), (int)$now, (int)$now, 'gemini_store');
+            }
+        } catch (Throwable $e) { /* ledger is best-effort */ }
+    }
     $merged = array_column(molavi_domain_decode($row['candidates_json'] ?? null), null, 'url');
     foreach ($stored as $url => $quote) $merged[$url] = $quote;
     $merged = array_values($merged);
