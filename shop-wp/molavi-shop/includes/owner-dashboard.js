@@ -1060,7 +1060,7 @@
                 selectLabel.htmlFor = checkbox.id;
             }
             header.append(identity,
-                el('span', `گروه ${fa(new Set(members.map(m => normalize(m.id.label))).size)} نوع · ${fa(members.length)} کارت${(members.find(m => m.id.kind)?.id.kind) ? ` · ${members.find(m => m.id.kind).id.kind}` : ''} · ${variantPriceMode(members)}`, 'md-badge'));
+                el('span', `گروه ${fa(new Set(members.map(m => normalize(m.id.label))).size)} نوع · ${fa(members.length)} کارت${(members.find(m => m.id.kind)?.id.kind) ? ` · ${members.find(m => m.id.kind).id.kind}` : ''} · ${variantPriceMode(members)}`, 'md-badge md-variant-group-badge'));
             card.append(header);
             if (selectLabel) card.append(selectLabel);
             if (first.id.derived) card.append(el('p',
@@ -1222,7 +1222,7 @@
             const heldBox=el('input');heldBox.type='checkbox';heldBox.checked=state.held;
             heldBox.setAttribute('aria-label','فقط کالاهای توقف‌دار');
             heldBox.addEventListener('change',()=>{clearSelection();state.held=heldBox.checked;state.limit=24;saveURL();paintList();});
-            heldWrap.append(heldBox,document.createTextNode(' فقط توقف‌دار'));
+            heldWrap.append(heldBox,el('span','فقط توقف‌دار','md-filter-held-text'));
             filters.append(search,action,channel,risk,heldWrap);view.append(filters);
             // Supplier link checks (round eight) and market agreement
             // (round nine): the owner's confirm list, changed prices, the

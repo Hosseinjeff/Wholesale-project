@@ -267,7 +267,9 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     #molavi-owner-workflow .md-nav-item {min-height:44px;padding-block:12px;}
     .molavi-dashboard-page .notice-dismiss,body[class*="molavi-operations"] .notice-dismiss{width:44px;height:44px;padding:0;}
     #molavi-owner-workflow .md-filters :is(input:not([type="checkbox"]),select){height:44px;min-height:44px;box-sizing:border-box;}
-    #molavi-owner-workflow .md-filters .md-filter-held{height:44px;box-sizing:border-box;padding-block:0;}
+    #molavi-owner-workflow .md-filters .md-filter-held{height:44px;box-sizing:border-box;padding-block:0;display:flex;align-items:center;gap:8px;overflow:visible;}
+    #molavi-owner-workflow.molavi-dashboard .md-filters .md-filter-held input[type="checkbox"]{flex:0 0 44px;}
+    #molavi-owner-workflow .md-result-controls{margin-top:10px;clear:both;}
 }
 #molavi-owner-workflow .md-source-context {display:grid;gap:8px;padding:15px;margin-top:15px;border:1px solid var(--md-line);border-radius:8px;background:white;}
 #molavi-owner-workflow .md-last-read {align-self:center;color:var(--md-muted);font-size:11px;}
@@ -286,6 +288,12 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-variant-derived-note,#molavi-owner-workflow .md-variant-next {margin:0;color:var(--md-muted);font-size:12px;overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-variant-duplicate-note {margin:0;color:#9c1c1c;font-size:12px;font-weight:600;overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-variant-select-label {display:flex;align-items:center;color:var(--md-muted);font-size:12px;cursor:pointer;}
+/* Group badge is a full-width row under the heading (live check
+   2026-12-12: beside the heading it wrapped ~5 lines in a narrow
+   column). Header wraps; badge takes its own row at every width. */
+#molavi-owner-workflow .md-variant-group-card .md-card-header {flex-wrap:wrap;}
+#molavi-owner-workflow .md-variant-group-badge {flex:1 1 100%;order:3;white-space:normal;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-filter-held-text {white-space:nowrap;}
 #molavi-owner-workflow .md-variant-card-host > .md-product-card {background:var(--md-paper);}
 #molavi-owner-workflow .md-table-scroll {overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;}
 @media(max-width:782px){
@@ -314,4 +322,11 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     .molavi-dashboard-page .notice-dismiss,body[class*="molavi-operations"] .notice-dismiss{width:44px;height:44px;padding:0;}
     #molavi-owner-workflow .md-filters :is(input:not([type="checkbox"]),select){height:44px;min-height:44px;box-sizing:border-box;}
     #molavi-owner-workflow .md-filters .md-filter-held{height:44px;box-sizing:border-box;padding-block:0;}
+    /* Live check 2026-12-12: badge full row in the grid header too,
+       and the held-filter gets its own full filter row so the 44px
+       checkbox + label never squeeze/overlap the controls below. */
+    #molavi-owner-workflow .md-variant-group-card .md-card-header > .md-variant-group-badge {grid-column:1 / -1;justify-self:stretch;}
+    #molavi-owner-workflow .md-filters .md-filter-held {grid-column:1 / -1;display:flex;align-items:center;gap:8px;height:auto;min-height:44px;padding-block:0;overflow:visible;}
+    #molavi-owner-workflow.molavi-dashboard .md-filters .md-filter-held input[type="checkbox"] {flex:0 0 44px;}
+    #molavi-owner-workflow .md-result-controls {margin-top:10px;clear:both;}
 }

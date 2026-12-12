@@ -148,4 +148,16 @@ phone_check(px_value($box, 'width') === 22.0, 'desktop checkbox stays 22px (only
 $glyphBase = rule_body($css, '#molavi-owner-workflow .md-activity-list .dashicons');
 phone_check(px_value($glyphBase, 'font-size') === 16.0, 'desktop activity glyph stays 16px');
 
+// --- 6. live-check polish 2026-12-12 ---------------------------------------
+// Group badge: full-width row under heading, never narrow column beside it.
+$badge = rule_body($css, '#molavi-owner-workflow .md-variant-group-badge');
+phone_check(strpos($badge, 'flex:1 1 100%') !== false, 'group badge takes a full-width row under the heading');
+phone_check(strpos($js, 'md-badge md-variant-group-badge') !== false, 'JS tags the group badge');
+phone_check(strpos($smallJoined, '.md-variant-group-badge {grid-column:1 / -1') !== false, 'phone grid header: badge spans all columns');
+// Held filter: own full filter row at phone width, 44px box, label span nowrap.
+phone_check(strpos($smallJoined, '.md-filters .md-filter-held {grid-column:1 / -1') !== false, 'held filter gets its own full filter row at phone width');
+phone_check(strpos($js, "el('span','فقط توقف‌دار','md-filter-held-text')") !== false, 'held label text is a nowrap span');
+$heldText = rule_body($css, '#molavi-owner-workflow .md-filter-held-text');
+phone_check(strpos($heldText, 'white-space:nowrap') !== false, 'held label never wraps under the checkbox');
+
 echo "PASS phone-width workbench: nav flush at phone width + touch, badge fixed square, auto load-more on scroll, tap targets >= 44px/22px, tabs scroll in one 44px row at phone width\n";
