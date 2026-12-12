@@ -66,7 +66,7 @@ $offers = [
      'Extraction Confidence Score' => 0.9, 'Package Count' => 12, 'Packaging' => 'کارتن',
      'Status' => 'ok', 'Source Post URL' => 'https://t.me/supplierchan/1'],
     ['Product ID' => 'p1', 'Sale Price' => 55000, 'Consumer Price' => 0,
-     'Channel Username' => 'supplierchan', 'Message Timestamp' => gmdate('Y-m-d\TH:i:s\Z', $now - 8 * 86400),
+     'Channel Username' => 'supplierchan', 'Message Timestamp' => gmdate('Y-m-d\TH:i:s\Z', $now - 10 * 86400),
      'Extraction Confidence Score' => 0.9, 'Package Count' => 12, 'Packaging' => 'کارتن', 'Status' => 'ok'],
     ['Product ID' => '', 'Sale Price' => 1000, 'Message Timestamp' => gmdate('Y-m-d\TH:i:s\Z', $now)],
 ];
