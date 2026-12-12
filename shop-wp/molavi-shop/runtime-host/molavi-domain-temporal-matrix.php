@@ -414,10 +414,6 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
         }
     }
     $unique = $kept;
-    $unique = [];
-    foreach ($collapsed as $key => $o) {
-        if (substr_count($key, '|') >= 4) $unique[] = $o;
-    }
     $byProduct = [];
     foreach ($unique as $o) $byProduct[$o['product_id']][$o['kind']][] = $o;
     $products = []; $levelCounts = ['high' => 0, 'medium' => 0, 'low' => 0, 'single' => 0];
