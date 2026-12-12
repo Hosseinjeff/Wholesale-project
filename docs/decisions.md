@@ -680,6 +680,19 @@ Do not record suggested options, silence, or previously inferred preferences as 
   link carries forward to a new reference snapshot only when the linked role price
   changes by no more than the user's confirmed **5%**. A larger change, missing link,
   or unavailable comparison price sets the product to review and shows its source post.
+- For a trusted catalog match whose price moves more than 5%, the owner wants
+  the selected bot message checked first. Use verified updates from that message
+  when its content has changed. When a successful read confirms the message is
+  unchanged, adopt a valid catalog value and notify the owner. Subsequent price
+  checks follow the same post, including edits to it. Switch to a different post
+  automatically when it becomes the accepted source on the product card.
+- The candidate records the selected-post check before changing a price. Its
+  receipt ties the check to the accepted offer and the current catalog snapshot,
+  and records an informational report entry if the catalog value is adopted.
+  Source identity conflicts and anomalous prices require review.
+- Automatic verification can use a trusted catalog regular price within 5% of the
+  displayed regular price. The tolerance is inclusive and does not change the
+  displayed price. A supply-only catalog price cannot verify a regular price.
 - The server keeps append-only product status snapshots after completed extraction,
   AI/reference review decisions, and reference activation; it also checkpoints at most
   once per day when the owner opens the status history. Each snapshot stores product

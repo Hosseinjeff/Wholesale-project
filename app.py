@@ -680,8 +680,31 @@ def webhook_url_from_env(env=None):
     return ""
 
 
+def telegram_webhook_registration_allowed():
+    """Guard: only a Railway copy may (re-)point Telegram's webhook at itself,
+    and only when explicitly enabled. The VM host sets RAILWAY_ENVIRONMENT to
+    "muse-vm" and points Telegram at the ngrok tunnel from its launcher; the
+    Railway services run with RAILWAY_ENVIRONMENT "production"/"staging".
+    Without this guard the two copies fight over setWebhook on every request
+    and restart. Flip: set TELEGRAM_WEBHOOK_REGISTER=1 on the Railway service
+    (dashboard) when the webhook flip is ordered, and stop the VM host from
+    re-pointing it at the tunnel."""
+    env_name = (os.getenv("RAILWAY_ENVIRONMENT") or "").strip()
+    if env_name not in ("production", "staging"):
+        return False
+    return (os.getenv("TELEGRAM_WEBHOOK_REGISTER") or "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
 def register_telegram_webhook():
     """Point Telegram at this service. Pending updates stay queued until this is set."""
+    if not telegram_webhook_registration_allowed():
+        logger.info(
+            "Skipping Telegram webhook registration: guard "
+            "(needs Railway env + TELEGRAM_WEBHOOK_REGISTER=1)"
+        )
+        return True
     url = webhook_url_from_env()
     if not BOT_TOKEN or not url:
         logger.info("Skipping Telegram webhook registration")
@@ -747,6 +770,9 @@ _webhook_lock = threading.Lock()
 def ensure_telegram_webhook():
     global _webhook_registered
     if _webhook_registered:
+        return
+    if not telegram_webhook_registration_allowed():
+        # Guard: do not even arm the background registration thread.
         return
     with _webhook_lock:
         if _webhook_registered:
@@ -1352,6 +1378,33 @@ def verdict_route():
     return response
 
 
+def _extract_cache_usable(text):
+    """Only cache/replay extraction text the WP parser can actually use.
+
+    A cached reply whose items carry no name/title froze nine batches for
+    days: every retry re-parsed the identical bad text. Validate on both
+    read (poisoned entries fall through to a fresh model call) and write."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return False
+    if isinstance(data, dict):
+        arrays = [data[key] for key in ('products', 'items')
+                  if isinstance(data.get(key), list)]
+        if len(arrays) != 1:
+            return False
+        data = arrays[0]
+    if not isinstance(data, list):
+        return False
+    for item in data:
+        if not isinstance(item, dict):
+            return False
+        name = (item.get('name') or item.get('product_name')
+                or item.get('title') or item.get('product_title'))
+        if not isinstance(name, str) or not name.strip():
+            return False
+    return True
+
 @app.route("/pipeline/extract", methods=["POST"])
 def extract_route():
     """One extraction model call for WordPress orchestration (Slice 2 transport).
@@ -1396,7 +1449,8 @@ def extract_route():
             cached = router.cached(cache_key)
         except Exception:
             cached = None
-        if isinstance(cached, dict) and isinstance(cached.get('text'), str) and cached['text'].strip():
+        if (isinstance(cached, dict) and isinstance(cached.get('text'), str)
+                and cached['text'].strip() and _extract_cache_usable(cached['text'])):
             response = jsonify({"ok": True, "text": cached['text'], "cached": True})
             response.headers['Cache-Control'] = 'no-store'
             return response
@@ -1409,12 +1463,172 @@ def extract_route():
     except Exception:
         logger.exception('Extraction generation failed')
         return jsonify({"ok": False, "error": "extract_unavailable"}), 503
-    if router is not None:
+    if router is not None and _extract_cache_usable(text):
         try:
             router.cache(cache_key, {'text': text})
         except Exception:
             pass
     response = jsonify({"ok": True, "text": text, "cached": False})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route("/pipeline/market-search", methods=["POST"])
+def market_search_route():
+    """One grounded market-search model call for WordPress orchestration.
+
+    WordPress builds the prompt and parses/validates/stores the result;
+    the host only runs the model. Prompt in, raw model response JSON out:
+    no prompt construction, no parsing, no business state. The call uses
+    Google Search grounding on gemini-2.5-flash — the only model that
+    grounds on this project's free tier (live probe 2026-11-30; Gemini 3+
+    returns 429 with search enabled, 2.5-flash-lite 404s). Model failures
+    return HTTP 200 with ok=false so the caller can tell a model failure
+    from a transport failure. Grounded calls are slow: the host allows a
+    120s read timeout and WordPress posts with timeout 120.
+    """
+    token = os.getenv("REFERENCE_BRIDGE_TOKEN") or ""
+    owners = {x.strip() for x in (os.getenv("REFERENCE_OWNER_IDS") or "").split(",") if x.strip()}
+    if len(token) < 32 or not owners:
+        return jsonify({"ok": False, "error": "unconfigured"}), 503
+    actor, auth_error = _owner_api_actor('owner:/pipeline/market-search', token, owners)
+    if auth_error:
+        return jsonify({"ok": False, "error": "unauthorized" if auth_error == 401 else "owner_required"}), auth_error
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    prompt = body.get('prompt')
+    if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100000
+            or set(body) - {'prompt', 'model'}):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    model = body.get('model')
+    if model is not None and (not isinstance(model, str) or not model
+                              or len(model) > 120 or not re.fullmatch(r'[A-Za-z0-9._-]+', model)):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    from catalog.gemini import GeminiError, grounded_generate
+    from catalog.google_quota import configured_router
+    cache_key = 'wp-market-search:' + hashlib.sha256(
+        (prompt + '|' + (model or '')).encode('utf-8')).hexdigest()
+    router = None
+    try:
+        router = configured_router()
+    except Exception:
+        router = None
+    if router is not None:
+        try:
+            cached = router.cached(cache_key)
+        except Exception:
+            cached = None
+        if isinstance(cached, dict) and isinstance(cached.get('response'), dict):
+            response = jsonify({"ok": True, "response": cached['response'],
+                                "model": cached.get('model'), "cached": True})
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+    try:
+        data = grounded_generate(prompt, model=model)
+    except QuotaDeferred as exc:
+        return jsonify({"ok": False, "error": "market_search_deferred", "retry_at": exc.retry_at}), 200
+    except GeminiError:
+        return jsonify({"ok": False, "error": "market_search_failed"}), 200
+    except Exception:
+        logger.exception('Market search generation failed')
+        return jsonify({"ok": False, "error": "market_search_unavailable"}), 503
+    selected_model = model or 'gemini-2.5-flash'
+    if router is not None:
+        try:
+            router.cache(cache_key, {'response': data, 'model': selected_model})
+        except Exception:
+            pass
+    response = jsonify({"ok": True, "response": data, "model": selected_model, "cached": False})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route("/pipeline/market-sources", methods=["POST"])
+def market_sources_route():
+    """Market-price sources for WordPress orchestration.
+
+    WordPress sends product identities (terms/sizes/pack_count, the same
+    shape as market_price_lookups.identity_json); the host fans out across
+    Torob, Digikala, Tavily keyless, Emalls, plus the keyed layer (keyed
+    Tavily and Serper/Google via the connectors' surrogate route — the keys
+    never appear here) and returns per-product candidate quotes. WordPress
+    owns validation and the store — the host only fetches listing data and
+    matches it deterministically. Same bridge auth as /pipeline/market-search.
+    A failed source is per-product data (in results[].errors), never an HTTP
+    error: one source down must never block the run. No prices are cached
+    (they move daily) and no model quota is spent by the fetches themselves —
+    the keyed searches spend Serper/Tavily credits (1 per search each),
+    paced per source inside catalog.market_sources (Torob 1 request per 45s,
+    so a batch of 5 identities takes ~4 minutes; WordPress posts with
+    timeout 600).
+    """
+    token = os.getenv("REFERENCE_BRIDGE_TOKEN") or ""
+    owners = {x.strip() for x in (os.getenv("REFERENCE_OWNER_IDS") or "").split(",") if x.strip()}
+    if len(token) < 32 or not owners:
+        return jsonify({"ok": False, "error": "unconfigured"}), 503
+    actor, auth_error = _owner_api_actor('owner:/pipeline/market-sources', token, owners)
+    if auth_error:
+        return jsonify({"ok": False, "error": "unauthorized" if auth_error == 401 else "owner_required"}), auth_error
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    identities = body.get('identities')
+    if (not isinstance(identities, list) or not 1 <= len(identities) <= 5
+            or any(not isinstance(item, dict) for item in identities)
+            or set(body) - {'identities'}):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    from catalog.market_sources import MarketSourceError, search_market_sources
+    try:
+        results = search_market_sources(identities)
+    except MarketSourceError:
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    except Exception:
+        logger.exception('Market sources search failed')
+        return jsonify({"ok": False, "error": "market_sources_unavailable"}), 503
+    response = jsonify({"ok": True, "results": results})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route("/pipeline/model-status", methods=["GET"])
+def model_status_route():
+    """Per-provider model usage vs cap, plus the task try-orders.
+
+    Owner-only read: the same bridge-token + owner-ids auth as the
+    other /pipeline routes. Read-only — it never calls a model, never
+    spends budget, never writes. Lets an operator (or the digest) see a
+    lane running out (OpenRouter's shared 50/day, grounding's ~16/day)
+    before it blocks the tick. The router is the lazy singleton, so the
+    numbers are the live ledger's; when the pool is off
+    (MODEL_ROUTER_ENABLED != 1) the route reports router_disabled
+    instead of inventing numbers.
+    """
+    token = os.getenv("REFERENCE_BRIDGE_TOKEN") or ""
+    owners = {x.strip() for x in (os.getenv("REFERENCE_OWNER_IDS") or "").split(",") if x.strip()}
+    if len(token) < 32 or not owners:
+        return jsonify({"ok": False, "error": "unconfigured"}), 503
+    actor, auth_error = _owner_api_actor('owner:/pipeline/model-status', token, owners)
+    if auth_error:
+        return jsonify({"ok": False, "error": "unauthorized" if auth_error == 401 else "owner_required"}), auth_error
+    from catalog.gemini import _multi_provider_router
+    from catalog.model_capabilities import GROUNDING, capabilities_summary
+    router = _multi_provider_router()
+    if router is None:
+        return jsonify({"ok": False, "error": "router_disabled"}), 200
+    try:
+        models = router.status()
+    except Exception:
+        logger.exception('Model status read failed')
+        return jsonify({"ok": False, "error": "model_status_unavailable"}), 503
+    response = jsonify({
+        "ok": True,
+        "task_orders": {task: list(models_)
+                        for task, models_ in router.task_orders.items()},
+        "models": models,
+        "grounding_reserved_model": GROUNDING["model"],
+        "capabilities": capabilities_summary(),
+    })
     response.headers['Cache-Control'] = 'no-store'
     return response
 
@@ -1552,6 +1766,43 @@ def telegram_fetch_route():
     except requests.RequestException:
         return jsonify({"ok": False, "error": "fetch_failed"}), 200
     response = jsonify({"ok": True, "status": status, "text": extract_telegram_message_text(page_text)})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route("/pipeline/telegram-photo", methods=["POST"])
+def telegram_photo_route():
+    """Fetch one supplier-post photo on behalf of the WP-media thumbnail fix.
+
+    WordPress cannot fetch t.me itself (staging blocks all outbound HTTP
+    except the bridge host), and the host's /media/file/<id> route cannot
+    serve these photos either (Telegram file_ids are per-bot; these came
+    from the supplier-channel harvest). So WordPress asks the host to
+    fetch the post's embed page, extract the photo URL, download the
+    bytes, and return them base64 — WordPress then stores them in its
+    media library once and the card stops depending on Telegram file ids.
+    A per-post failure (no photo, fetch failure) returns HTTP 200 with
+    ok=false so the caller can tell it from a transport failure (same
+    pattern as /pipeline/telegram-fetch). Post URLs and photo bytes are
+    never logged.
+    """
+    token = os.getenv("REFERENCE_BRIDGE_TOKEN") or ""
+    owners = {x.strip() for x in (os.getenv("REFERENCE_OWNER_IDS") or "").split(",") if x.strip()}
+    if len(token) < 32 or not owners:
+        return jsonify({"ok": False, "error": "unconfigured"}), 503
+    actor, auth_error = _owner_api_actor('owner:/pipeline/telegram-photo', token, owners)
+    if auth_error:
+        return jsonify({"ok": False, "error": "unauthorized" if auth_error == 401 else "owner_required"}), auth_error
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) != {"url"} or not is_valid_telegram_fetch_url(body.get("url")):
+        return jsonify({"ok": False, "error": "invalid_body"}), 400
+    try:
+        from catalog.telegram_photo import fetch_telegram_photo
+        result = fetch_telegram_photo(body["url"])
+    except Exception:
+        logger.exception('Telegram photo fetch failed')
+        return jsonify({"ok": False, "error": "photo_failed"}), 200
+    response = jsonify(result)
     response.headers['Cache-Control'] = 'no-store'
     return response
 
@@ -1758,7 +2009,6 @@ def _batch_sources_reconciled(store, queue, job_id):
                     or set(case_ids)!=offer_cases):
                 return False
     return True
-
 
 @app.route('/pipeline/reconcile-publication-backlog', methods=['POST','OPTIONS'])
 def reconcile_publication_backlog_route():

@@ -5,7 +5,7 @@ quality qualification is inferred. Reservations count failures conservatively.
 """
 from contextlib import contextmanager
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time as day_start, timedelta
 import json
 import math
@@ -62,7 +62,7 @@ class ModelBudget:
         tasks = value.get('tasks')
         if (not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', model)
                 or not isinstance(tasks, list) or not tasks
-                or any(task not in {'extract', 'match', 'embed'} for task in tasks)):
+                or any(task not in {'extract', 'match', 'embed', 'market'} for task in tasks)):
             raise QuotaConfigurationError('Invalid model or task configuration')
         api = value.get('api', 'generate')
         if (api not in {'generate', 'embed', 'decide', 'generate_choice'}
@@ -247,13 +247,19 @@ class FreeGoogleRouter:
                        (self.project, key, until))
 
     def request(self, task, payload, *, session, api_key, api='generate', model=None,
-                background=False, preferred_model=None, validate=None):
+                background=False, preferred_model=None, validate=None, timeout=None):
         """Try qualified models within their budgets; never sleep or buy capacity."""
         excluded, paused, waits = set(), {}, []
         missing, failure = False, None
         eligible = [item for item in self.models if task in item.tasks and item.api == api
                     and (model is None or item.model == model)]
         tokens = input_token_bound(payload)
+        read_timeout = 30 if api == 'generate_choice' else 60
+        if timeout is not None:
+            if (not isinstance(timeout, tuple) or len(timeout) != 2
+                    or any(type(value) not in (int, float) or value <= 0 for value in timeout)):
+                raise QuotaConfigurationError('Request timeout must be a positive (connect, read) pair')
+            read_timeout = timeout[1]
         while any(item.bucket not in excluded and item.model not in paused for item in eligible):
             try:
                 item, ticket = self.reserve(task, tokens, api=api, model=model,
@@ -277,7 +283,7 @@ class FreeGoogleRouter:
                     body['model'] = 'models/' + item.model
             try:
                 response = session.post(endpoint, headers={'x-goog-api-key': api_key},
-                                        timeout=(10, 30 if api == 'generate_choice' else 60), json=body)
+                                        timeout=(10, read_timeout), json=body)
             except Exception:
                 # Unknown transport outcome still consumes the reservation.
                 failure = GoogleProviderError('Google request transport failed')
@@ -379,7 +385,8 @@ def configured_model_budgets():
     models = []
     for variable, task in (('GOOGLE_FREE_MODELS', None),
                            ('GOOGLE_FREE_MATCH_MODELS', 'match'),
-                           ('GOOGLE_FREE_EMBED_MODELS', 'embed')):
+                           ('GOOGLE_FREE_EMBED_MODELS', 'embed'),
+                           ('GOOGLE_FREE_MARKET_MODELS', 'market')):
         try:
             values = json.loads(os.getenv(variable, '[]' if task else ''))
             if not isinstance(values, list):
@@ -389,8 +396,20 @@ def configured_model_budgets():
         additions = [ModelBudget.parse(value) for value in values]
         if task and any(set(item.tasks) != {task} for item in additions):
             raise QuotaConfigurationError(f'{variable} must only contain models for {task}')
-        existing = {item.model for item in models}
-        models.extend(item for item in additions if item.model not in existing)
+        existing = {item.model: position for position, item in enumerate(models)}
+        for item in additions:
+            if item.model in existing:
+                # One model, one budget entry: the router rejects duplicate
+                # model names. A model already configured for another task
+                # (e.g. gemini-2.5-flash in GOOGLE_FREE_MODELS) gains the
+                # new task on its existing budget instead of a second entry.
+                position = existing[item.model]
+                current = models[position]
+                if task not in current.tasks:
+                    models[position] = replace(current, tasks=(*current.tasks, task))
+                continue
+            existing[item.model] = len(models)
+            models.append(item)
     return tuple(models)
 
 

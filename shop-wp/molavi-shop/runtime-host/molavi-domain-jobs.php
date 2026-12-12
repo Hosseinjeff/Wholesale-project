@@ -3,6 +3,9 @@
 declare(strict_types=1);
 defined('ABSPATH') || exit;
 
+const MOLAVI_JOB_LEASE_SECONDS = 900;
+const MOLAVI_JOB_LEASE_RENEW_SECONDS = 60;
+
 function molavi_domain_job_host(string $kind): string {
     return molavi_domain_read('pipeline',static fn(SQLite3 $db)=>molavi_domain_row($db,'SELECT host FROM molavi_state_executors WHERE kind=?',[$kind])['host']??'railway');
 }
@@ -15,7 +18,7 @@ function molavi_domain_claim_job(?string $id=null,?float $clock=null): ?array {
                 AND older.state IN ('queued','running') AND CAST(json_extract(older.payload,'$.order.id') AS TEXT)=CAST(json_extract(jobs.payload,'$.order.id') AS TEXT)))
             AND (? IS NULL OR id=?) ORDER BY CASE kind WHEN 'order' THEN 0 ELSE 1 END,rowid LIMIT 1",[$now,$now,$id,$id]);
         if(!$row)return null;
-        molavi_domain_sql($db,"UPDATE jobs SET state='running',lease=?,expires=?,attempts=attempts+1 WHERE id=?",[$lease,$now+900,$row['id']]);
+        molavi_domain_sql($db,"UPDATE jobs SET state='running',lease=?,expires=?,attempts=attempts+1 WHERE id=?",[$lease,$now+MOLAVI_JOB_LEASE_SECONDS,$row['id']]);
         $row['payload']=molavi_domain_decode($row['payload']);$row['lease']=$lease;$row['attempts']++;return $row;
     });
 }
@@ -112,9 +115,29 @@ function molavi_domain_projection_published(string $digest): void {
 }
 function molavi_domain_worker_progress(?string $job=null): void {
     $worker=$GLOBALS['molavi_native_worker']??null;if(!is_string($worker))return;$now=microtime(true);
-    molavi_domain_tx('pipeline',static fn(SQLite3 $db)=>molavi_domain_sql($db,
-        'UPDATE pipeline_workers SET heartbeat_at=?,progress_at=?,state=?,current_job_id=? WHERE worker_id=?',
-        [$now,$now,$job===null?'idle':'processing',$job,$worker]));
+    // A batch can legitimately run far longer than the 15-minute job lease
+    // (32 supplier messages, each with its own extraction call). Progress
+    // therefore renews the lease: without this the lease expired mid-batch,
+    // the next tick re-claimed the same batch, and duplicate workers churned
+    // attempts until the batch was driven directly. Renewal is throttled and
+    // lease-checked — if another worker really has taken over, fail loudly
+    // instead of writing alongside it.
+    $lease=$GLOBALS['molavi_native_job_lease']??null;
+    $renew=$job!==null&&is_string($lease)&&($GLOBALS['molavi_native_job_current']??null)===$job
+        &&$now-(float)($GLOBALS['molavi_native_job_lease_renewed_at']??0)>=MOLAVI_JOB_LEASE_RENEW_SECONDS;
+    molavi_domain_tx('pipeline',static function(SQLite3 $db)use($now,$job,$worker,$lease,$renew):void {
+        molavi_domain_sql($db,
+            'UPDATE pipeline_workers SET heartbeat_at=?,progress_at=?,state=?,current_job_id=? WHERE worker_id=?',
+            [$now,$now,$job===null?'idle':'processing',$job,$worker]);
+        if($renew){
+            $updated=molavi_domain_sql($db,
+                "UPDATE jobs SET expires=?,updated_at=? WHERE id=? AND state='running' AND lease=?",
+                [$now+MOLAVI_JOB_LEASE_SECONDS,$now,$job,$lease]);
+            if($updated['changes']!==1)molavi_domain_fail('worker_lease_lost');
+        }
+    });
+    if($renew)$GLOBALS['molavi_native_job_lease_renewed_at']=$now;
+    if(function_exists('molavi_runtime_lock_heartbeat'))molavi_runtime_lock_heartbeat();
 }
 function molavi_domain_run_jobs(int $limit=2,float $budget=40.0,?string $onlyId=null): array {
     $summary=['claimed'=>0,'completed'=>0,'error'=>''];$until=microtime(true)+$budget;$worker='wordpress:'.bin2hex(random_bytes(12));$now=microtime(true);
@@ -132,7 +155,10 @@ function molavi_domain_run_jobs(int $limit=2,float $budget=40.0,?string $onlyId=
     });$GLOBALS['molavi_native_worker']=$worker;
     try{
         for($i=0;$i<$limit&&($i===0||microtime(true)<$until);$i++){
-            $summary['claimed']++;$GLOBALS['molavi_native_job_current']=$job['id'];molavi_domain_worker_progress($job['id']);
+            $summary['claimed']++;$GLOBALS['molavi_native_job_current']=$job['id'];
+            $GLOBALS['molavi_native_job_lease']=$job['lease'];
+            $GLOBALS['molavi_native_job_lease_renewed_at']=microtime(true);
+            molavi_domain_worker_progress($job['id']);
             try{
                 $result=$job['kind']==='order'?molavi_domain_order_job($job['payload'])
                     :($job['kind']==='batch'?molavi_domain_batch_job($job['payload'])
@@ -189,9 +215,12 @@ function molavi_domain_run_jobs(int $limit=2,float $budget=40.0,?string $onlyId=
                     $e->retryAt>0?$e->retryAt:null);
                 $summary['error']='quota_deferred';
             }catch(MolaviWorkflowError $e){
-                $busy=$e->getMessage()==='workflow_busy_retry';
+                // Lease lost means another worker owns the job now; finishing
+                // would throw again and kill the tick. Record and move on.
+                if($e->getMessage()==='worker_lease_lost'){$summary['error']='worker_lease_lost';}
+                else{$busy=$e->getMessage()==='workflow_busy_retry';
                 molavi_domain_finish_job($job,[],$busy?'queued':($job['attempts']>=8?'failed':'queued'),$e->getMessage(),$busy?microtime(true)+30:null,!$busy);
-                $summary['error']=$e->getMessage();
+                $summary['error']=$e->getMessage();}
             }catch(Throwable $e){
                 $failure=$job['kind']==='order'?'native_order_failed':'native_publication_failed';
                 $diagnostic=['failure_type'=>get_class($e),'failure_file'=>basename($e->getFile()),
@@ -200,11 +229,14 @@ function molavi_domain_run_jobs(int $limit=2,float $budget=40.0,?string $onlyId=
                 $summary['error']=$failure;$summary['failure_detail']=$diagnostic;
             }
             molavi_domain_worker_progress();
+            unset($GLOBALS['molavi_native_job_current'],$GLOBALS['molavi_native_job_lease'],
+                $GLOBALS['molavi_native_job_lease_renewed_at']);
             if($onlyId!==null||$i+1>=$limit||microtime(true)>=$until)break;$job=molavi_domain_claim_job();if(!$job)break;
         }
     }finally{
         molavi_domain_tx('pipeline',static fn(SQLite3 $db)=>molavi_domain_sql($db,"UPDATE pipeline_workers SET state='stopped',heartbeat_at=?,current_job_id=NULL WHERE worker_id=?",[microtime(true),$worker]));
-        unset($GLOBALS['molavi_native_worker'],$GLOBALS['molavi_native_job_current']);
+        unset($GLOBALS['molavi_native_worker'],$GLOBALS['molavi_native_job_current'],
+            $GLOBALS['molavi_native_job_lease'],$GLOBALS['molavi_native_job_lease_renewed_at']);
     }return $summary;
 }
 add_action('rest_api_init',static function():void {

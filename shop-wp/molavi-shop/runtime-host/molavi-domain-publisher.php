@@ -181,6 +181,13 @@ function molavi_domain_site_products(array $tables,?array $freshness=null,?array
     // consulted here — see the hold block below.
     $imageWaivers=is_array($w=get_option('molavi_autopilot_image_waivers',[]))?$w:[];
     $imageDead=function_exists('molavi_dead_image_files')?molavi_dead_image_files():[];
+    // Slice 4: imported-photo store, read once. An imported photo matched
+    // to the product's current post photo settles the dead-image hold
+    // (the bytes are already in WP media from that post); the attachment
+    // rides the projection as imported_image_id so apply attaches it.
+    $imageImported=function_exists('molavi_domain_product_image_by_product')
+        ?molavi_domain_product_image_by_product():[];
+    if(!is_array($imageImported))$imageImported=[];
     $GLOBALS['molavi_publisher_image_hold_skipped']=[];
     foreach($records as $index=>$record){
         $status=strtolower(trim((string)($record['Status']??'')));$held=in_array($status,['skipped','needs_review','not_product'],true);
@@ -235,11 +242,18 @@ function molavi_domain_site_products(array $tables,?array $freshness=null,?array
         // holding it in the projection would only deadlock the re-check.
         // waiver excuses a MISSING image only (same as admission Arm 8);
         // a dead file blocks, waived or not.
-        $imageReason='';
+        $imageReason='';$importedImageId=0;
         $sheetImage=trim((string)($record['Image File ID']??''));
         if(!preg_match('/^[A-Za-z0-9_-]{8,300}$/D',$sheetImage))$sheetImage='';
         if($sheetImage===''&&!in_array($id,$imageWaivers,true))$imageReason='no_image';
-        elseif($sheetImage!==''&&isset($imageDead[$sheetImage]))$imageReason='dead_image';
+        elseif($sheetImage!==''&&isset($imageDead[$sheetImage])){
+            // Slice 4 settlement: a dead source file no longer holds the
+            // product when the same post's photo was already imported to
+            // WP media (matched file_id). No matched import = hold stands.
+            $importedImageId=function_exists('molavi_domain_product_image_imported_attachment')
+                ?molavi_domain_product_image_imported_attachment($id,$sheetImage,$imageImported):0;
+            if($importedImageId<=0)$imageReason='dead_image';
+        }
         if($imageReason!==''&&empty($onShelf[$id])){
             if(!$held){
                 $GLOBALS['molavi_publisher_image_hold_skipped'][]=['product_id'=>$id,'reason'=>$imageReason];
@@ -272,6 +286,9 @@ function molavi_domain_site_products(array $tables,?array $freshness=null,?array
             // exists, so healthy rows keep their exact pre-gate shape (the
             // domain-parity golden fixture has no such key on sell rows).
             + ($imageReason!==''?['image_hold_reason'=>$imageReason]:[])            + (isset($market[$id]['photo'])?['market_image_id'=>(int)$market[$id]['photo']['attachment_id']]:[])
+            // Slice 4: only a settling imported photo rides the row, so
+            // healthy rows keep their exact pre-slice shape (parity).
+            + ($importedImageId>0?['imported_image_id'=>$importedImageId]:[])
             + $eligibility
             + ($registered[$id]??[])
             + (function_exists('molavi_domain_product_message_catalog_rules')&&function_exists('wc_get_products')
@@ -341,6 +358,7 @@ function molavi_domain_request_product_publication(array $body,string $actor): a
                 'source_record_id'=>$id,
                 'image'=>(string)($projected[$id]['image_file_id']??''),
                 'market_image_id'=>(int)($projected[$id]['market_image_id']??0),
+                'imported_image_id'=>(int)($projected[$id]['imported_image_id']??0),
             ],$gateDead,$gateSuspects,$gateWaivers);
             if(!$gate['usable'])molavi_domain_fail('product_publication_no_image');
         }

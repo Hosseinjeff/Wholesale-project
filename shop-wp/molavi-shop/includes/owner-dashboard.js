@@ -236,6 +236,93 @@
             if (models.length) section.appendChild(el('small',`آخرین مدل‌های استفاده‌شده · ${models.join(' | ')}`));
             return section;
         }
+        // Price-management package, Slice 1.5: render the price_state
+        // section (proposal §7) — counts by region, holds by cause, the
+        // R3/R4 owner queue, pipeline health. Same shape as quotaView:
+        // a section with a summary line and <details> breakdowns.
+        // A row click opens that product's card (market_prices section),
+        // where the owner acts — one-tap approve/reject actions are a
+        // later slice (they need new API endpoints, not just a render).
+        // ps.ok===false renders fail-visible, never silent; a missing
+        // section renders nothing (back-compat with slice 1 payloads).
+        const priceStateRegionLabels={R1:'آمادهٔ انتشار',R2:'نگه‌داشت · بازخوانی',R3:'نگه‌داشت · ارجاع به مالک',R4:'نامشخص · بازخوانی و ارجاع'};
+        const priceStateCauseLabels={
+            regular_missing:'قیمت عادی نیست',regular_expired:'قیمت عادی منقضی',regular_unverified:'قیمت عادی تأییدنشده',
+            supplier_blocked:'تأمین‌کننده مسدود',supplier_missing:'قیمت فروش نیست',supplier_needs_review:'تأمین‌کننده نیازمند بازبینی',supplier_warning:'تأمین‌کننده در هشدار',
+            no_spread:'بدون حاشیه',margin_below_12_advisory:'حاشیه زیر ۱۲٪ (مشورتی)',
+            market_band_out:'اختلاف بازار بیرون باند',market_stale:'مدرک بازار کهنه',market_no_quotes:'نقل‌قول بازاری نیست',single_source:'تک‌منبع',
+            offer_expired:'پیشنهاد منقضی',offer_expiring_soon:'پیشنهاد نزدیک انقضا',offer_no_window:'پیشنهاد پنجره ندارد',
+            photo_undownloadable:'عکس دانلود نمی‌شود',photo_unknown:'عکس نامشخص',photo_missing:'عکس نیست',
+            out_of_stock:'ناموجود',supplier_post_deleted:'پست تأمین‌کننده حذف شده',ambiguous_price:'قیمت مبهم',
+            revision_mismatch:'تعارض شیت',pack_mismatch:'عدم تطابق بسته',
+            legacy_provenance:'منشأ legacy',provenance_unknown:'منشأ نامشخص',
+            admission_cap_reached:'سقف پذیرش پر شده',budget_spent:'بودجهٔ بازخوانی تمام شده',
+            verdict_flag:'قضاوت پرچم خورده',verdict_pending:'قضاوت در انتظار',
+            risk_close_red:'روی خط قرمز',unknown:'نامشخص'};
+        function priceStateView(ps) {
+            const section=el('section',null,'md-price-state');
+            section.appendChild(el('h2','وضعیت قیمت‌ها'));
+            if (!ps || ps.ok===false) {
+                section.appendChild(el('p','وضعیت قیمت‌ها در دسترس نیست.'));
+                return section;
+            }
+            const byRegion=ps.by_region||{};
+            const total=ps.total||0;
+            const holds=(byRegion.R2||0)+(byRegion.R3||0)+(byRegion.R4||0);
+            section.appendChild(el('p',
+                `${fa(total)} کالا · ${fa(byRegion.R1||0)} آمادهٔ انتشار · ${fa(holds)} نگه‌داشت`+
+                (ps.admittable_now?` · ${fa(ps.admittable_now)} قابل پذیرش اکنون`:'')+
+                (ps.global_hold?' · توقف سراسری روشن است':'')));
+            section.appendChild(el('small',
+                `سبز ${fa(byRegion.R1||0)} · زرد ${fa(byRegion.R2||0)} · قرمز ${fa(byRegion.R3||0)} · خاکستری ${fa(byRegion.R4||0)}`+
+                (ps.generated_at?` · به‌روز شده ${localDateTime.format(ps.generated_at*1000)}`:'')));
+            if (ps.price_bridge && ps.price_bridge.ok) {
+                section.appendChild(el('small',
+                    `پل نقل‌قول به منبع رهگیری‌شده: ${fa(ps.price_bridge.tracked_sources||0)} منبع · `+
+                    `${fa(ps.price_bridge.excluded_ready_untracked||0)} آمادهٔ بدون منبع · `+
+                    `${fa(ps.price_bridge.promoted_today||0)} ارتقای امروز`));
+            }
+            const causes=Object.entries(ps.by_cause||{});
+            if (causes.length) {
+                const details=el('details');
+                details.open=Boolean(systemActivity.querySelector('.md-price-state-causes')?.closest('details')?.open);
+                details.appendChild(el('summary','نگه‌داشت‌ها بر اساس علت'));
+                const list=el('ul',null,'md-price-state-causes');
+                causes.forEach(([cause,count])=>{
+                    const row=el('li');
+                    row.append(el('span',priceStateCauseLabels[cause]||cause),el('span',fa(count)));
+                    list.appendChild(row);
+                });
+                details.appendChild(list);section.appendChild(details);
+            }
+            const owner=(ps.rows||[]).filter(row=>['R3','R4'].includes(row.region));
+            if (owner.length) {
+                const details=el('details');
+                details.open=Boolean(systemActivity.querySelector('.md-price-state-owner')?.closest('details')?.open);
+                details.appendChild(el('summary',`موارد نیازمند تصمیم شما (${fa(owner.length)})`));
+                const list=el('ul',null,'md-price-state-owner');
+                owner.slice(0,10).forEach(row=>{
+                    const item=el('li');
+                    const name=el('button',row.name||row.product_id,'md-price-state-product');
+                    name.type='button';
+                    name.addEventListener('click',()=>openOrigin({view:'products',key:'product:'+row.product_id,section:'market_prices',product:row.name||''}));
+                    item.append(name,el('span',priceStateRegionLabels[row.region]||row.region));
+                    if (row.reason) item.appendChild(el('small',row.reason));
+                    const url=row.evidence?.supplier_post_url||row.evidence?.market_urls?.[0];
+                    if (url) { const link=el('a','مدرک');link.href=url;link.target='_blank';link.rel='noreferrer';item.appendChild(link); }
+                    list.appendChild(item);
+                });
+                if (owner.length>10) list.appendChild(el('li',`و ${fa(owner.length-10)} مورد دیگر`));
+                details.appendChild(list);section.appendChild(details);
+            }
+            const health=ps.pipeline_health||{};
+            if (health.basalam_cap) {
+                section.appendChild(el('small',
+                    `باسلام ${fa(health.basalam_used??0)} از ${fa(health.basalam_cap)} · جست‌وجو ${fa(health.keyed_daily_cap_per_provider??0)} در روز · ترب ${fa(health.torob_pacing_seconds??0)} ثانیه · باند ${fa(Math.round((health.market_band||0)*100))}٪`+
+                    (ps.legacy_provenance_count?` · ${fa(ps.legacy_provenance_count)} ردیف legacy`:'')));
+            }
+            return section;
+        }
         const activeAction = item => ['queued','running','submitting','quota_wait','waiting_publication','needs_reference','cancelling'].includes(item.state);
         function saveActions() {
             if (activityKey) {
@@ -392,7 +479,8 @@
             groups.sort((a,b)=>Number(b.state==='running')-Number(a.state==='running'));
             const receipts=[...actions.values()].reverse().sort((a,b)=>Number(activeAction(b))-Number(activeAction(a)));
             const quota=activityReport?.quota || {};
-            const signature=JSON.stringify([groups,quota,activityStale,receipts]);
+            const priceState=activityReport?.price_state;
+            const signature=JSON.stringify([groups,quota,priceState,activityStale,receipts]);
             if (signature===activitySignature) return;
             activitySignature=signature;
             const watched=new Set(receipts.filter(activeAction).map(item=>item.watch?.kind));
@@ -424,9 +512,13 @@
             if (!hooks.readActivity) return;
             all.append(...groups.map(entry=>groupRow(entry,quota)));
             const nextQuota=quotaView(quota);
+            // Slice 1.5: the price-state section renders only when the
+            // payload carries it (absent = the pre-slice-1.5 dashboard).
+            const nextPriceState=priceState!==undefined?priceStateView(priceState):null;
             systemActivity.replaceChildren();
             if (groups.length) systemActivity.appendChild(all);
             systemActivity.appendChild(nextQuota);
+            if (nextPriceState) systemActivity.appendChild(nextPriceState);
             if (activityStale) systemActivity.appendChild(el('small','تازه‌سازی وضعیت موقتاً در دسترس نیست.'));
         }
         function refreshActivity() {
@@ -457,7 +549,7 @@
                     const failure={listing_unavailable:'آگهی در دسترس نیست یا مشخصاتش تغییر کرده است.',
                         regular_price_unverified:'قیمت عادی قابل تأیید نبود.',market_price_quota:'سهمیهٔ منبع پر شده است.'};
                     actions.set(id,{id,automaticMarket:true,state:failed?'failed':'completed',
-                        label:failed?'بررسی قیمت عادی ناموفق بود':event.kind==='restored'?'منبع قیمت دوباره در دسترس است':'قیمت عادی به‌روز شد',
+                        label:failed?'بررسی قیمت عادی ناموفق بود':event.kind==='restored'?'منبع قیمت دوباره در دسترس است':event.kind==='manual'?'قیمت عادی دستی ثبت شد':'قیمت عادی به‌روز شد',
                         detail:failed?(failure[event.code]||'منبع قیمت پاسخ معتبر نداد.'):prices.join(' ← ')+' تومان',
                         origin:{view:'products',key:event.product_id?'product:'+event.product_id:'offer:'+event.offer_id,
                             offer:event.offer_id,product:event.title,section:'market_prices',market:true}});
@@ -920,7 +1012,8 @@
                 dismiss.textContent=`کنارگذاشتن کار (${fa(dismissCount)})`;
             }
             const list=el('div',null,'md-product-list');
-            const more=button('نمایش بیشتر',()=>{state.limit+=24;paintList();},'md-button md-more');
+            const loadMore=()=>{state.limit+=24;paintList();};
+            const more=button('نمایش بیشتر',loadMore,'md-button md-more');
             const paintList=()=>{
                 const rows=candidates.filter(matches).sort((a,b)=>{
                     const holdA=model.autopilotHold?model.autopilotHold(a):null;
@@ -962,7 +1055,26 @@
             });
             action.addEventListener('change',()=>{clearSelection();state.action=action.value;state.limit=24;saveURL();paintList();});
             channel.addEventListener('change',()=>{clearSelection();state.channel=channel.value;state.limit=24;saveURL();paintList();});
-            view.append(controls,selection,list,more);paintList();return view;
+            view.append(controls,selection,list,more);paintList();
+            if ('IntersectionObserver' in window) {
+                // Auto load-more on scroll (phone-width fix): when the
+                // "show more" button scrolls into view, load the next
+                // batch — the same action as tapping it. Only on a
+                // false→true visibility transition, so a tall viewport
+                // never cascade-loads the whole list at once; the user
+                // scrolling the button out of view and back in loads the
+                // next batch. The button stays as the tap fallback.
+                let moreVisible=false;
+                const moreObserver=new IntersectionObserver(entries=>{
+                    for (const entry of entries) {
+                        const now=entry.isIntersecting;
+                        if (now&&!moreVisible&&!more.hidden) loadMore();
+                        moreVisible=now;
+                    }
+                },{rootMargin:'200px'});
+                moreObserver.observe(more);
+            }
+            return view;
         }
         function storefrontMilestone(product) {
             const record=product.status||{};
@@ -1111,7 +1223,7 @@
             const admission=record.step_trace?.autopilot;
             const decision=admission?.history?.find(row=>row.rule_id==='gA'&&row.gate==='admission'
                 &&['live','shadow'].includes(row.action)&&row.created_at===admission.created_at)?.inputs;
-            header.append(model.renderSourceImage(sourceImage,icon),identity);
+            header.append(model.renderSourceImage(sourceImage,icon,product.image_media_url||null),identity);
             if (preferred==='deferred') header.append(el('span','کنارگذاشته‌شده','md-badge md-neutral'));
             card.append(header,cardMilestones(product,preferred,{hold:autopilotHold,failed:publishFailure,decision,open:activate}));
             if(state.scope==='published'&&!state.selecting&&reopenable(product))

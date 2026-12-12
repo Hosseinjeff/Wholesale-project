@@ -14,6 +14,7 @@ from catalog.measurements import (
     parse_measurements,
     strip_measurement_tokens,
 )
+from catalog.product_identity import canonical_name_key
 from catalog.stock import explicit_stock_status, normalize_stock_status
 from catalog.google_quota import (
     GoogleProviderError, QuotaDeferred, configured_router,
@@ -22,7 +23,7 @@ from catalog.google_quota import (
 DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
 # Increment when extraction behavior changes outside the prompt/model, such as
 # source-backed normalization or validation. Prompt/model changes are fingerprinted.
-_EXTRACTION_POLICY_REVISION = 'supplier-extract-v6-text-only-source-price-evidence'
+_EXTRACTION_POLICY_REVISION = 'supplier-extract-v7-explicit-keys-title-alias'
 _ARABIC_DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789')
 _SUPPLIER_SALE_LABEL = re.compile(r'قیمت\s*فروش(?:\s*ما)?', re.I)
 _UNIT_PRICE_LABEL = re.compile(
@@ -137,6 +138,14 @@ Copy each complete product title exactly as written, including size, flavor and 
 Emojis are decorative, including before Latin titles. Read through blank lines and dividers.
 Assign facts only within the same product block.
 
+Each record MUST use exactly these keys: name, brand, category, variant, currency,
+packaging, volume, weight, stock_status, description, review_reason, sale_price,
+unit_price, package_price, consumer_price, consumer_package_price, package_count,
+minimum_order_quantity, confidence, needs_review. The complete product title goes
+in name — never title or product_name. volume and weight are strings with units
+(for example "500 g" or "1 L") or null. stock_status is "In Stock", "Out of Stock"
+or "Unknown".
+
 Return separate records for named flavors, colors and models, including bare comma lists
 directly after a title. Apply shared facts to all listed variants and specific facts only to
 their named variant. A stated number of flavors without names does not identify variants.
@@ -144,6 +153,10 @@ For repeated size/count blocks with separate prices, never skip a middle size or
 Return every block with its own prices,
 measurement and count, even when the title appears once. Keep the title and use variant,
 volume, weight and package_count to distinguish the offers.
+
+Brand is the manufacturer name on the product, for example روژین، تحفه or تیمز.
+It is usually a word in the product title. Copy it to brand when the message
+states it. Leave brand null when the message names no brand. Never guess a brand.
 
 Price rules:
 - `قیمت فروش ما` states a supplier amount. Copy it to sale_price if it gives no basis.
@@ -475,7 +488,7 @@ def _title_identity(value):
     """Create a conservative comparison key after removing only labeled markers."""
     text = strip_measurement_tokens(str(value or ''))
     text = _english_numbers(text).replace('ي', 'ی').replace('ك', 'ک')
-    text = re.sub(r'[（(]\s*\d{1,4}\s*ف\s*[）)]', ' ', text)
+    text = re.sub(r'[（(]\s*(?:\d{1,4})?\s*ف\s*[）)]', ' ', text)
     text = re.sub(r'(?<!\w)(?:تعداد\s*[:：]?\s*)?\d{1,4}\s*'
                   r'(?:عددی|عدد|ع|تایی)(?=$|[^\w])', ' ', text)
     text = re.sub(r'[*★☆]+', ' ', text)
@@ -789,7 +802,8 @@ def _array(response_text):
 
 
 def _product(item, content, channel, source_titles=()):
-    name = item.get('name') or item.get('product_name')
+    name = (item.get('name') or item.get('product_name')
+            or item.get('title') or item.get('product_title'))
     if not isinstance(name, str) or not name.strip():
         raise GeminiError('Gemini product name is missing')
     name = name.strip()
@@ -939,12 +953,39 @@ def _product(item, content, channel, source_titles=()):
             (consumer, consumer_is_labeled), (consumer_package, consumer_package_is_labeled))
         if amount > 0 and not labeled
     }
+    rescued_unlabelled_amount = 0
     if (not (sale_raw or unit or package) and len(unlabelled_consumer_amounts) == 1
             and not _labeled_amounts(consumer_context, _CONSUMER_PRICE_LABEL)
             and not _labeled_amounts(consumer_context, _CONSUMER_PACKAGE_PRICE_LABEL)):
         # A sole unlabeled amount from a wholesale channel is a supplier sale amount,
         # even if Gemini put it in a consumer field. Its unit/package basis is separate.
         sale_raw = next(iter(unlabelled_consumer_amounts))
+        # The rescued amount surfaces as the sale-basis review below, so it
+        # is not also flagged as an unverified consumer amount.
+        rescued_unlabelled_amount = sale_raw
+    # Iteration 2 (a): an unlabeled consumer amount is evidence, not nothing.
+    # Zeroing it here must not drop it silently — that manufactured part of
+    # the 41 missing-regular-price cases. Keep it as an UNVERIFIED amount
+    # for the owner / re-extraction and force review below. It is never
+    # adopted as a price: consumer / actual_price stay None.
+    # Exception (merge resolution): an amount that already matches a LABELED
+    # source amount (unit / package / sale) is an echo of that amount, not
+    # new evidence — the model merely copied the labeled price into the
+    # consumer field. Flagging it forced review on every product whose
+    # labels match (it broke the pre-existing
+    # test_unit_and_package_labels_match_their_amounts_and_drop_unlabeled_consumer_field,
+    # where consumer 41000 == labeled unit 41000). A genuinely unexplained
+    # amount still forces review below.
+    explained_amounts = {amount for amount in (
+        source_unit_price, source_package_price, source_sale_price) if amount > 0}
+    unverified_consumer = consumer if (
+        not consumer_is_labeled and consumer > 0
+        and consumer != rescued_unlabelled_amount
+        and consumer not in explained_amounts) else 0
+    unverified_consumer_package = consumer_package if (
+        not consumer_package_is_labeled and consumer_package > 0
+        and consumer_package != rescued_unlabelled_amount
+        and consumer_package not in explained_amounts) else 0
     if not consumer_is_labeled:
         consumer = 0
     if not consumer_package_is_labeled:
@@ -980,6 +1021,12 @@ def _product(item, content, channel, source_titles=()):
         reasons.append('product title contains conflicting package-count markers')
     if measurement_review_reasons:
         review = True
+    if unverified_consumer > 0 or unverified_consumer_package > 0:
+        review = True
+        if unverified_consumer > 0:
+            reasons.append(f'unlabeled consumer amount {unverified_consumer}; regular price unverified')
+        if unverified_consumer_package > 0:
+            reasons.append(f'unlabeled consumer package amount {unverified_consumer_package}; regular price unverified')
 
     # A model's unit/package field is not enough by itself: the matched product title
     # and a source line with that same amount and explicit role must agree.
@@ -1056,14 +1103,19 @@ def _product(item, content, channel, source_titles=()):
     if confidence < 0.85:
         review = True
         reasons.append('low confidence')
-    stock = normalize_stock_status(item.get('stock_status'))
+    stock = normalize_stock_status(item.get('stock_status') or item.get('stock'))
     product = {
         'name': name,
         'brand': str(item.get('brand') or '').strip(),
-        'sale_price': sale,
-        'price': sale,
-        'detected_price': source_unit_price or source_package_price or source_sale_price or unit or package or sale_raw or 0,
-        'source_price_amount': source_unit_price or source_package_price or source_sale_price or sale_raw or unit or package or 0,
+        # A missing sale price is None, never 0: zero is not a price, and a
+        # zero stored downstream reads as a free product. price_missing marks
+        # it explicitly so writers and reviewers can tell "no price" apart
+        # from a price that was never examined.
+        'sale_price': sale or None,
+        'price': sale or None,
+        'price_missing': sale <= 0,
+        'detected_price': source_unit_price or source_package_price or source_sale_price or unit or package or sale_raw or None,
+        'source_price_amount': source_unit_price or source_package_price or source_sale_price or sale_raw or unit or package or None,
         'supplier_price_basis_conflict': above_retail and not (source_unit_price or source_package_price),
         'confirmed_price_role': confirmed_role,
         'actual_price': consumer or None,
@@ -1071,6 +1123,8 @@ def _product(item, content, channel, source_titles=()):
         'package_price': source_package_price or None,
         'double_pack_price': source_package_price or None,
         'double_pack_consumer_price': consumer_package or None,
+        'unverified_consumer_price': unverified_consumer or None,
+        'unverified_consumer_package_price': unverified_consumer_package or None,
         'price_type': price_type,
         'currency': currency,
         'packaging': packaging,
@@ -1092,11 +1146,40 @@ def _product(item, content, channel, source_titles=()):
     return product
 
 
+def _dedupe_extracted_products(products):
+    """Collapse exact duplicate extractions inside one batch.
+
+    Two records with the same normalised name, variant, size, pack and
+    price evidence are one offer seen twice, not two products. Genuine
+    multiples differ in at least one of those fields (size blocks, flavour
+    variants, different amounts) and are kept: dropping price evidence
+    would silently lose an offer, so the price is part of the key.
+    """
+    seen = set()
+    deduped = []
+    for product in products:
+        key = (
+            canonical_name_key(product.get("name")),
+            _title_identity(_clean_variant(product.get("variation_type"))),
+            product.get("volume") or "",
+            product.get("weight") or "",
+            product.get("package_count") or "",
+            product.get("sale_price"),
+            product.get("detected_price"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(product)
+    return deduped
+
+
 def parse_message_products(response_text, content, channel):
     items = _array(response_text)
     source_titles = []
     for item in items:
-        name = item.get('name') or item.get('product_name')
+        name = (item.get('name') or item.get('product_name')
+            or item.get('title') or item.get('product_title'))
         if not isinstance(name, str) or not name.strip():
             continue
         variant = item.get('variation_type') or item.get('variant') or ''
@@ -1110,7 +1193,8 @@ def parse_message_products(response_text, content, channel):
         context = _source_title_context(title, content, source_titles)
         blocks = _size_price_blocks(context)
         if (blocks and not _listed_source_variants(context)
-                and all(_title_identity(item.get('name') or item.get('product_name')) == _title_identity(title[0])
+                and all(_title_identity(item.get('name') or item.get('product_name')
+                                or item.get('title') or item.get('product_title')) == _title_identity(title[0])
                         and not (item.get('variant') or item.get('variation_type')) for item in items)):
             represented = [_matching_size_block(blocks, item) for item in items]
             title_only = len(items) == 1 and not items[0].get('needs_review') and not any(
@@ -1179,6 +1263,7 @@ def parse_message_products(response_text, content, channel):
                 expanded['consumer_price'] = consumer or None
                 expanded['actual_price'] = consumer or None
             products.append(expanded)
+    products = _dedupe_extracted_products(products)
     if len(products) == 1:
         source_stock = explicit_stock_status(content)
         if source_stock != 'Unknown':
@@ -1213,14 +1298,162 @@ class _RoutedResponse:
         return self.data
 
 
-def _generation_post(session, endpoint, key, payload, *, task, pinned_model):
+# Multi-provider substitution (Groq, NVIDIA NIM, Google fallback) for the
+# tick's generate calls. Env-gated on MODEL_ROUTER_ENABLED=1 (set by the
+# launcher); when off or unavailable the tick is exactly the Google-only
+# path below. Grounding (task 'market') never goes through the router —
+# only gemini-2.5-flash grounds on this project's free tier. The Groq and
+# NVIDIA NIM keys come only via their connector surrogates (never
+# env/files/logs).
+_MULTI_ROUTER = None
+_MULTI_ROUTER_TRIED = False
+
+
+def _multi_provider_router():
+    """Lazy MultiProviderRouter (Groq, NVIDIA NIM, Google fallback), or None."""
+    global _MULTI_ROUTER, _MULTI_ROUTER_TRIED
+    if _MULTI_ROUTER_TRIED:
+        return _MULTI_ROUTER
+    _MULTI_ROUTER_TRIED = True
+    if os.getenv('MODEL_ROUTER_ENABLED', '').strip() != '1':
+        return None
+    try:
+        from catalog.model_router import MultiProviderRouter
+    except Exception:
+        return None
+    try:
+        google_router = configured_router()
+    except Exception:
+        google_router = None
+    try:
+        _MULTI_ROUTER = MultiProviderRouter(google_router)
+    except Exception:
+        _MULTI_ROUTER = None
+    return _MULTI_ROUTER
+
+
+def _clean_json_text(text):
+    """Reduce a model reply to a clean JSON string (object or array).
+
+    The pool has no responseSchema, so a reply may carry prose around the
+    JSON. Returns the re-serialized JSON value, or None when no JSON value
+    can be recovered (the caller then falls back to the Google path).
+    """
+    if not isinstance(text, str):
+        return None
+    try:
+        return json.dumps(json.loads(text), ensure_ascii=False)
+    except ValueError:
+        pass
+    start_obj, start_arr = text.find('{'), text.find('[')
+    if start_obj < 0 and start_arr < 0:
+        return None
+    if start_arr >= 0 and (start_obj < 0 or start_arr < start_obj):
+        start, end = start_arr, text.rfind(']')
+    else:
+        start, end = start_obj, text.rfind('}')
+    if end <= start:
+        return None
+    try:
+        return json.dumps(json.loads(text[start:end + 1]), ensure_ascii=False)
+    except ValueError:
+        return None
+
+
+def _extract_array_usable(text):
+    """True when extraction JSON is a list whose items all carry a title.
+
+    The substitute pool gets the prompt without the Google response schema,
+    so a pool model can return valid JSON with invented keys (observed live:
+    `title` instead of `name`). Such a reply must not be accepted or cached:
+    the parser rejects it and every retry replays the same text forever.
+    An empty list is usable (a post without a listing)."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return False
+    if isinstance(data, dict):
+        arrays = [data[key] for key in ('products', 'items')
+                  if isinstance(data.get(key), list)]
+        if len(arrays) != 1:
+            return False
+        data = arrays[0]
+    if not isinstance(data, list):
+        return False
+    for item in data:
+        if not isinstance(item, dict):
+            return False
+        name = (item.get('name') or item.get('product_name')
+                or item.get('title') or item.get('product_title'))
+        if not isinstance(name, str) or not name.strip():
+            return False
+    return True
+
+
+def _router_generate(session, key, payload, *, task, pinned_model):
+    """Try the substitute pool for one generate call.
+
+    Returns a Gemini-shaped _RoutedResponse, or None to fall back to the
+    Google path (router off/unavailable, pool exhausted, or the reply is
+    not clean JSON). Never raises: a pool failure must not break the tick.
+    """
+    router = _multi_provider_router()
+    if router is None:
+        return None
+    try:
+        prompt = payload['contents'][0]['parts'][0]['text']
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    max_tokens = 2048
+    try:
+        max_tokens = int((payload.get('generationConfig') or {}).get('maxOutputTokens') or 2048)
+    except (TypeError, ValueError):
+        max_tokens = 2048
+    # Respect an explicit pin by trying it first, then the default pool
+    # order (Groq-first). Unpinned calls use the pool order as-is.
+    order = None
+    if pinned_model and pinned_model in getattr(router, '_pool', {}):
+        order = [pinned_model] + [m for m in router.order if m != pinned_model]
+    try:
+        text, _used = router.generate_text(task, prompt, max_tokens=max_tokens,
+                                           session=session, api_key=key, order=order)
+    except Exception:
+        return None
+    gen_config = payload.get('generationConfig') or {}
+    if gen_config.get('responseMimeType') == 'application/json' or 'responseSchema' in gen_config:
+        cleaned = _clean_json_text(text)
+        if cleaned is None:
+            return None
+        text = cleaned
+        schema = gen_config.get('responseSchema') or {}
+        if task == 'extract' and schema.get('type') == 'ARRAY' \
+                and not _extract_array_usable(text):
+            # Pool reply has no usable product title (invented keys): fall
+            # through to Google, whose responseSchema enforces `name`.
+            return None
+    return _RoutedResponse({'candidates': [{'finishReason': 'STOP',
+                                            'content': {'parts': [{'text': text}]}}]})
+
+
+def _generation_post(session, endpoint, key, payload, *, task, pinned_model, timeout=None):
+    # Substitute pool first for generate tasks it supports (extract/match);
+    # grounding ('market') stays on the Google path below. A None return
+    # means the pool is off, exhausted, or the reply was unusable — fall
+    # through to Google, which keeps its own quota/defer behaviour.
+    if task in ('extract', 'match'):
+        routed = _router_generate(session, key, payload, task=task,
+                                  pinned_model=pinned_model)
+        if routed is not None:
+            return routed
     router = configured_router()
     if router is None:
         return session.post(endpoint, headers={'x-goog-api-key': key},
-                            timeout=(10, 60), json=payload)
+                            timeout=timeout or (10, 60), json=payload)
     try:
         data, _selected_model = router.request(task, payload, session=session,
-            api_key=key, model=pinned_model)
+            api_key=key, model=pinned_model, timeout=timeout)
     except GoogleProviderError as exc:
         raise GeminiError(str(exc)) from None
     return _RoutedResponse(data)
@@ -1289,6 +1522,84 @@ def verdict_generate(prompt, *, session=None, api_key=None, model=None):
     if not isinstance(reason, str):
         reason = ''
     return {'verdict': decoded['verdict'], 'reason': reason}
+
+
+# Grounded market search (owner directive 2026-11-30: "Use every Google's free
+# models to their last drop"). Live probe 2026-11-30 against the project's own
+# key: Google Search grounding is NOT on the free tier for Gemini 3+ models
+# (429), gemini-2.5-flash-lite is 404 for this project, and ONLY
+# gemini-2.5-flash grounds (200 + groundingMetadata). The model is config,
+# not a hardcoded fact: swap GOOGLE_FREE_MARKET_MODELS to a billing-enabled
+# 3.x model if 2.5 access dies (owner decision — billing costs money).
+MARKET_GROUNDED_MODEL = 'gemini-2.5-flash'
+
+
+def grounded_generate(prompt, *, session=None, api_key=None, model=None):
+    """Run one grounded prompt through the routed generate path, raw JSON out.
+
+    Slice 2 model transport for the market search: WordPress builds the
+    prompt, the host only runs the model and returns the raw response
+    (candidates + groundingMetadata). The payload carries
+    tools=[{"googleSearch": {}}]; the router task is 'market', pinned to
+    gemini-2.5-flash — the only model that grounds on this project's free
+    tier (live probe 2026-11-30). Returns the raw parsed response dict.
+    Raises GeminiError on any model failure and QuotaDeferred when the
+    router has no budget left. Grounded calls are slow: 120s read timeout.
+
+    NOTE (live probe 2026-11-30): Google REJECTS responseMimeType /
+    responseSchema together with the googleSearch tool — 400
+    "Tool use with a response mime type: 'application/json' is
+    unsupported". So the payload carries NO responseMimeType and NO
+    responseSchema; the prompt itself demands JSON-only output and the
+    callers parse tolerantly (code fences stripped). The expected record
+    shape is [{product_index, title, url, merchant, price, regular_price,
+    currency, pack_count}].
+    """
+    pinned_model = model
+    key = (api_key or google_api_key()).strip()
+    model = model or MARKET_GROUNDED_MODEL
+    if not key:
+        raise GeminiError('GOOGLE_API_KEY is not configured')
+    if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9._-]+', model):
+        raise GeminiError('Invalid Gemini model')
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100000:
+        raise GeminiError('Grounded prompt is empty or too long')
+    if session is None:
+        import requests
+        session = requests.Session()
+    endpoint = (
+        'https://generativelanguage.googleapis.com/v1beta/models/'
+        f'{quote(model, safe="-._")}:generateContent'
+    )
+    try:
+        response = _generation_post(session, endpoint, key, {
+            'contents': [{'parts': [{'text': prompt}]}],
+            'tools': [{'googleSearch': {}}],
+            'generationConfig': {
+                'temperature': 0,
+                'candidateCount': 1,
+                # Grounded calls "think" hard: a 5-product batch burned
+                # ~12,700 thinking tokens before writing ~400 answer tokens
+                # (live probe 2026-11-30), and thinking counts toward the
+                # output cap — 8192 hit MAX_TOKENS. 32768 leaves room for
+                # the search reasoning while staying inside the 250k TPM
+                # budget (5 RPM x 32k worst case is still under it).
+                'maxOutputTokens': 32768,
+            },
+        }, task='market', pinned_model=pinned_model, timeout=(10, 120))
+    except QuotaDeferred:
+        raise
+    except Exception as exc:
+        raise GeminiError('Gemini request failed') from exc
+    if response.status_code != 200:
+        raise GeminiError(f'Gemini model {model} request failed (HTTP {response.status_code})')
+    try:
+        data = response.json()
+    except (ValueError, TypeError):
+        raise GeminiError('Gemini returned an invalid response') from None
+    if not isinstance(data, dict) or not isinstance(data.get('candidates'), list):
+        raise GeminiError('Gemini returned an invalid response')
+    return data
 
 
 def extract_generate(prompt, *, session=None, api_key=None, model=None):

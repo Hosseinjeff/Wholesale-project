@@ -1,516 +1,568 @@
 # Site changes and preservation workflow
 
-Updated: 2026-11-16, Asia/Tehran
-
-## 2026-11-16 WordPress-owned scheduling, Railway idle sleep and bot buttons
-
-The owner authorized resource fixes on both live and Staging, approval of the most
-recent pending Staging sender, and routine bot choices without typing. Resource code
-is isolated from the earlier Staging storefront changes. The MU-plugin at
-`runtime-host/molavi-runtime-host.php` deploys separately with
-`python3 tools/deploy_wordpress_plugin.py --component runtime --site SITE --since REF`
-into `wp-content/mu-plugins`; the default shop deployment excludes this directory.
-The protected bridge config is reused and is never committed. Real cPanel minute
-cron runs only this scheduler through its plain PHP file, with a nonblocking file
-lock. Both cron timestamps and successful worker completion receipts were read back;
-empty ticks stay inside WordPress. Exactly one runtime cron command exists per site.
-
-Both Railway services run on demand with one Gunicorn worker, preserving the durable
-volume, leases, retry times and existing business authorities. Source pins prevent
-unrelated frontend/docs pushes from rebuilding them. Final Staging source
-`c189e8e6c15d8f62edc1356de3a80d9e54c2a71e`, deployment
-`9b144a39-bd75-4448-866d-7dd83e91c7ed`, and production source
-`076fee3d52d974f4a986879d0a010d09d71b63bb`, deployment
-`44e30aca-11cf-49ea-8ed0-f1a833455283`, reached `SUCCESS`. Control-plane checks
-reported no pending changes, warnings or failed deployments. Resource-mode deployments
-on both sites were observed `sleeping` before later button releases. Most recent RAM
-samples after the final releases were approximately 55 MB Staging and 65 MB production;
-earlier protected runtime reports measured approximately 58/61 MB. No data was deleted
-or storage limit reduced. The separate FollowUP-bot remains unchanged.
-
-The Staging sender was approved with optimistic revision checking and the existing
-WordPress prepared/accepted audit workflow. Its blocked original posts were not saved;
-the sender must resend. No personal chat IDs or receipts are in Git. Telegram replies
-offer reports/help/review buttons and signed prompt-specific price choices. Numeric-only
-correction uses a short-lived forced-reply context. Existing typed input remains valid.
-Callback delivery registration preserves pending updates; no test messages were sent
-to real operator chats. Bot behavior uses the existing price rules/publication queue.
-
-Focused verification passed: runtime 10, pipeline 26, WordPress outbox 5, inbound 14,
-Telegram UI 16 and synthetic PHP scheduler 13 checks. Python compilation, PHP lint
-and whitespace checks passed. Legacy catalog verification has one unchanged Batch ID
-expectation failure; see `railway-on-demand-runtime.md`. This release does not claim
-an end-to-end real operator price approval or any payment/fulfillment verification.
-
-See [`railway-on-demand-runtime.md`](railway-on-demand-runtime.md) and
-[`bot-button-workflow.md`](bot-button-workflow.md) before future backend work. Keep
-on-demand resource behavior as a baseline; do not restore an idle poller or keepalive.
-
-## 2026-11-16 Heart library and new customer visual direction
-
-The owner clarified that favorite products and saved carts belong behind the header
-heart, rather than inside the cart, and requested creating a saved cart from all current
-favorites. In the clarification responses the owner chose a new visual direction and
-prioritized layout, spacing and typography. Commit `3e25688` implements the heart modal,
-public collection reads and a warm-white/ink/blue customer theme; `8abbe3d` adds the
-native cart's read-only HTML refresh and a narrow-screen cart summary adjustment.
-
-The heart provides product/saved-cart tabs, shared product quantity controls, expandable
-cart previews, automatic names, inline renaming, deletion and add/new-active-cart actions.
-Saving favorites performs no Woo cart write. Existing local favorites/lists are preserved,
-and saving a cart no longer populates individual favorites. Cart lists were removed from
-the cart drawer/native form. The floating count is anchored inside the icon's upper right,
-hidden at zero and capped at 99+. Shared widths, typography, quieter navigation/controls,
-contained galleries, aligned account forms and a useful empty cart complete the visual pass.
-
-Plugin revision `8abbe3d2aa86057413ac545c16e8435f5e845c6b` was pushed and deployed only to
-WordPress Staging using `python3 tools/deploy_wordpress_plugin.py --site staging --since 50be08877c197c7a151f0a6696c269e7eb306181`.
-The uploader read back all six changed files successfully, accepting only known host
-charset insertion in the two renderers. The pre-deploy copy is at
-`/tmp/molavi-wordpress-8abbe3d2-uen4idkz`.
-
-Verification: 20 synthetic PHP runtime checks passed, including a bounded collection
-read without cart mutation and the existing price/quantity/shipping/idempotence cases.
-All changed PHP loaded in the runtime or passed PHP lint; JS syntax and whitespace checks
-passed. Chromium passed 40 checks: heart tabs/modality/focus, off-page favorites/current
-controls, save-favorites without a cart write, automatic names/inline rename, saved-cart
-merge/replacement with backup, read failure/retry, complete grid/list titles, 320/390px
-fit, correctly placed count/peek/retraction, help/loading and native-cart current counts.
-Native library quantity changes updated the cart form via GET while preserving the modal.
-Local visual review used captured anonymous Staging HTML/public assets for catalog,
-product, cart and account layouts; it did not execute a connected browser or payment.
-Connected anonymous Staging checks returned 200 for catalog, product, cart, account
-and populated checkout, with one heart modal and opener on every checked page. Cart
-contains no list tools or delivery-rate row; the empty-cart presentation and bounded
-public collection response were present. A separate guest cart verified fresh minimum
-counts and merge/replacement retry idempotence, then was emptied. No order or payment
-was made. No payment method was available in the checked checkout; payment completion
-remains outside this release. Pricing policy, shipping policy, product/reference
-records and production are unchanged.
-
-## 2026-11-15 Cart, favorites and card presentation refinement
-
-The user requested removal of the additional card total and cart delivery estimate,
-cart-based favorites/lists without a required name, a compact lower-left cart that
-briefly summarizes current discounts, shorter contextual guidance and complete titles
-in both card layouts. Commit `a31428a` implements these changes; `50be088` tightens the
-browser assertion for fresh favorite quantities. Existing browser-local list/favorite
-records and Woo cart remain the storage; no parallel cart or price authority is added.
-A new favorites cart backs up the old selection locally, revalidates current products
-and quantities, rolls back failed replacement and uses mode-bound idempotent receipts.
-The same component works on native cart pages and remounts after Woo updates.
-
-Plugin revision `50be08877c197c7a151f0a6696c269e7eb306181` was pushed and deployed only to
-WordPress Staging using `python3 tools/deploy_wordpress_plugin.py --site staging --since dbc679a236f7df7bc127ee20ac08f8c982200bce`.
-The uploader verified all five changed source files, accepting only the known host
-charset insertion in `includes/storefront-renderer.php`. Pre-deploy files are preserved
-at `/tmp/molavi-wordpress-50be0887-9anpkst0`.
-
-Verification: the synthetic PHP runtime passed 19 checks, including replacement
-rollback, current minimum quantities, retry identity and shipping deferral on cart
-while retaining checkout calculation. Chromium passed 25 checks for desktop/390px,
-complete titles in grid/list, no extra card totals or delivery preview, automatic names,
-renaming, local favorites integration, backup before replacement, current-discount peek
-and retraction, native cart quantities/update blocking and existing checkout-save guard.
-The PHP runtime loaded all changed PHP; PHP syntax checks, JS syntax and diff whitespace
-checks passed. Connected anonymous Staging checks returned 200 for home, product,
-cart, account and checkout. The catalog still loads 24/6 of 30 products; collections
-are inside the catalog cart and present on the empty/populated native cart. No delivery
-preview or native shipping-total row appeared on cart. A separate temporary guest cart
-verified merge/replacement retry idempotence and replacement at current minimum counts,
-then was emptied. No order or payment was initiated. No payment method was available
-in the checked checkout, consistent with the earlier release; gateway activation is
-outside this change. No production, pricing policy or product/reference record changed.
-
-## 2026-11-15 Customer storefront journey upgrade
-
-The user authorized the non-data storefront improvements from the review and reserved
-product data corrections for the product pipeline. Commit `730f4cf` first reconciles six
-deployed frontend files with Git, preserving the Staging toolbar, buyer selector and
-quantity behavior. Commit `aeb0c2e` implements the shared customer shell, native guest
-checkout policy, customer quantity/price presentation, separate delivery preview,
-revalidated saved shopping lists and 24-tile catalog pagination. Implementation details
-and boundaries are in [`storefront-customer-upgrade.md`](storefront-customer-upgrade.md).
-
-Final plugin revision `dbc679a236f7df7bc127ee20ac08f8c982200bce` was deployed only to
-WordPress Staging with `python3 tools/deploy_wordpress_plugin.py --site staging --since 357d674`.
-Two earlier uploader checks stopped because the host editor relocated/replaced charset
-markup. Commits `5b304f4` and `dbc679a` use explicit UTF-8 tags immediately after the head
-tag. The final uploader verified every changed/new source file; it reported only the
-known header charset insertion in `site-chrome.php` and `storefront-renderer.php`.
-
-Verification:
-
-- Eight new/changed PHP files parsed successfully. The disposable PHP Wasm runtime
-  passed 12 focused customer tests and the existing shop-rules test. No tool dependency
-  was added to the deployed plugin.
-- The local Chromium fixture passed 12 interaction/layout checks: bounded tiles,
-  no writes on load, explicit quantities, checkout waiting for saves, delivery updates,
-  local list storage/restoration, 390px layout, help dialog and incremental loading.
-- Staging HTTP checks returned 200 for home, product, cart, account and populated-cart
-  checkout. There is exactly one Molavi header and footer on the checked native pages,
-  without starter-theme navigation. Initial HTML and public product facts contain 24
-  products; the next catalog page returns the remaining six of the current 30.
-- A separate anonymous Staging cart verified quantity saving, optional guest email,
-  delivery-preview values and idempotent saved-list restoration. The temporary cart
-  was emptied. No order was submitted and no payment or refund was initiated.
-- No payment method was available in the checked Staging checkout. The checkout form
-  works, but payment completion remains unverified and requires an available gateway. No provider was selected,
-  activated or charged. Shipping zones, product data, prices, references, orders,
-  supplier workflows and production configuration were not changed by this release.
-
-## 2026-11-15 Product dashboard rebuilt as one application
-
-Commit `b20083b9a585c967fbe8e6533a509a048364e356` replaces the former stage board,
-queue workspace and independent product-page renderers. `owner-dashboard.js` owns the
-application state and renders one product card everywhere; `owner-workflows.js` supplies
-normalized records and the existing audited action routines. The new application theme
-is in `owner-dashboard.css`. Retired layout and page-rendering code was removed.
-
-The four navigation sections are Products, Reference Catalog, Source Messages and System
-Status. Product cards show the current state and next step, with seven lazy action panels.
-Search, supplier, scope and action filters operate on the same records. Offer-only cases
-remain visible, exact ID links retain their identity type, unfinished input survives
-navigation, partial failures are explicit, and a failed action-source refresh blocks its
-decision controls. Reference refresh is mounted inside the application; its active catalog
-and initial activation are distinct from closed history. Source review opened from a
-product retains that product and preselects its supplier when the preview recognizes it.
-The design and data responsibilities are in
-[`../design/product-dashboard-v2/README.md`](../design/product-dashboard-v2/README.md).
-
-The release was pushed and deployed only to WordPress Staging with
-`python3 tools/deploy_wordpress_plugin.py --site staging --since a6f6935c656d912b0bd09d7257fd2330fc3bf3af`.
-The uploader read back and verified all seven changed/new plugin files without host
-normalization. An authenticated HTTP check returned 200 for the owner page and all five
-required application assets, and confirmed seven legacy review routes return the intended
-302 redirects. That check executed no dashboard JavaScript or workflow API requests.
-
-The replacement Chromium interaction harness (`node tests/owner_workbench.test.js`) passed
-with synthetic intercepted APIs. It checks desktop and 390px layout, all four navigation
-sections, no writes on reads, exact IDs, unlinked extraction cases, a single expanded
-panel, retained manual input, stale-read blocking, a revision-bound price confirmation
-with pending/accepted receipts, and reversible dismissal/restoration. Its five writes
-were mocks. JavaScript syntax and `git diff --check` passed. PHP CLI was unavailable;
-the authenticated WordPress render confirms the deployed PHP loaded successfully. No
-production site or real product, review, reference, inventory or order record was changed.
-
-## 2026-11-15 Staging product dashboard simplified
-
-Commit `a6f6935c656d912b0bd09d7257fd2330fc3bf3af` makes the product-card list the
-default and only normal management view. The stage map and duplicate queue workspace
-are removed from the visible dashboard. Legacy product-queue links now open the same
-product-card view, filtered to the relevant work, with its action selected. History,
-batch recovery, source re-review and system-level tools are grouped under one collapsed
-“More tools” disclosure.
-
-The plugin files were deployed only to WordPress Staging with
-`python3 tools/deploy_wordpress_plugin.py --site staging --since 17367dc45a53265bac3a832a28b932b46d16c252`.
-The uploader read back and verified `operations-dashboard.php`, `owner-workflows.css`
-and `owner-workflows.js`. `node --check` and `git diff --check` passed. An authenticated
-visual check was unavailable because no connected browser tool was present. No product
-records, Railway service or production site were changed.
-
-## 2026-11-14 Staging product queues routed into the shared workbench
-
-Commit `76fdd80a1d40aa8d6ce586459118914725e63044` routes product-action links and
-the direct AI-confirmation, reference-item, supplier-price, Sheet-conflict and
-publication-hold pages into the Operations workbench. The route opens the matching
-task queue and can focus a product, Offer, case, conflict, hold or reference candidate
-by ID. The live product card now starts on its highest-priority open action, with the
-other action sections available as tabs; other open steps in queue cards are collapsed.
-Existing same-origin AJAX handles the review actions and refreshes.
-
-The plugin files were deployed only to WordPress Staging with
-`python3 tools/deploy_wordpress_plugin.py --site staging --since 226bd691024cc78d6d50f6213d62ab8e59188f9c`.
-The uploader read back and verified `operations-dashboard.php`, `owner-workflows.css`
-and `owner-workflows.js`. `node --check` and `git diff --check` passed. PHP lint was
-unavailable because PHP is not installed in this environment; an authenticated visual
-check was unavailable because no connected browser tool was present. No test suite,
-dashboard action, product data, Railway service or production site was changed.
-
-Follow-up commit `17367dc45a53265bac3a832a28b932b46d16c252` opens the selected action's
-review controls by default while leaving other product actions closed. The uploader
-deployed and read back `includes/owner-workflows.js` with
-`python3 tools/deploy_wordpress_plugin.py --site staging --since 76fdd80a1d40aa8d6ce586459118914725e63044`.
-
-## 2026-11-14 Staging product actions consolidated in live cards
-
-Commit `226bd691024cc78d6d50f6213d62ab8e59188f9c` makes the live product tabs call
-the same review components used by the owner work queues. Extraction, reference-item,
-supplier-price, Sheet-conflict and publication actions now appear inside the matching
-product card. Source-integrity recovery opens the existing re-extraction tool in the
-same workbench. Global reference refresh and shared batch recovery retain their own
-scope. The reference warning now names Rezvan's API and states that the store's own Woo
-catalog is not the comparison source.
-
-The plugin change was deployed only to WordPress Staging with
-`python3 tools/deploy_wordpress_plugin.py --site staging --since cf8d1c2`. The uploader
-read back and verified `includes/owner-workflows.js`; it also confirmed the already
-deployed reference snapshot files were unchanged. Production, Railway, and business
-records were not changed. `node --check` and `git diff --check` passed. No test suite or
-authenticated visual check was run.
-
-This consolidates the owner-facing product actions. Business data still has the
-documented separate owners: Sheets/Railway remain operational writers, WordPress stores
-owner-review decisions/outbox receipts, reference snapshots live in the reference
-store, and WooCommerce is the catalog projection/order system. The D-043 migration
-remains the path for retiring those parallel masters after per-domain shadow parity.
-
-## 2026-11-13 Staging live product action cards
-
-Commit `cf8d1c28ec23670e54cda05689a794d3060b6e86` adds a default Products view to
-the owner workbench. It shows searchable current product cards, tabs for source,
-extraction, reference, supplier price, conflicts, publication and WooCommerce state,
-and links each section to its available review action. The source-integrity panel
-links to the original post and the re-extraction tools, and explains when no direct
-Offer repair exists.
-
-The dashboard's product feed now requests `view=current`. The Railway route reads the
-current Products and Offers sheets and supplier-verification evidence without writing
-an audit snapshot. The separate product-status history page retains its daily
-checkpoint and explicit capture behavior.
-
-The plugin files were deployed only to WordPress Staging with
-`python3 tools/deploy_wordpress_plugin.py --site staging --since 2ff6be7`; the uploader
-read back and verified `owner-browser-api.php`, `owner-workflows.css` and
-`owner-workflows.js`. Railway Staging service `Wholesale-project-staging` deployed the
-same commit in deployment `5f6b768a-4422-4bba-afdf-d09535caf973` with status `SUCCESS`.
-The Railway change was scoped to Staging and unpinned its old source commit so the
-service follows `codex/staging-upstream-diagnostic`; production and data resources
-were not changed.
-
-`node --check`, Python AST parsing and `git diff --check` passed before deployment.
-No test suite or authenticated visual browser check was run.
-
-## 2026-11-13 Staging workbench responsive stage layout
-
-Commit `b9fefee44cced0281e8d2639e1a2b717c3e35968` removes stale, competing stage-grid
-rules from the owner-workbench stylesheet. The active rule had forced all six stages
-into one horizontally scrolling row and overrode earlier responsive declarations. At
-390px viewport width, the stage strip measured 795px inside a 368px work area. The
-workbench now uses three columns on desktop and two on phone, with individual stage
-cards and no horizontal overflow.
-
-The changed `includes/owner-workflows.css` asset was deployed only to WordPress Staging
-with `python3 tools/deploy_wordpress_plugin.py --site staging --since b92f45b`. The
-deployer read back and verified the asset at revision `b9fefee`; production and Railway
-were not changed.
-
-The guarded authenticated page check returned HTTP 200. The computed grid had three
-columns at 1365px and two at 390px; both widths fit their containers. All eight unique
-owner-workflow GET routes returned HTTP 200 with no JSON error code, and no JavaScript
-errors occurred. Workflow writes and non-staging requests were blocked; no dashboard
-action was clicked and no record payload was captured. `git diff --check` passed.
-
-## 2026-11-12 Fix blank Staging owner dashboard render
-
-Commit `f9d19e43bb2a2a8bd2c6c81fe5393d3d131b6c8e` fixes a JavaScript temporal-dead-zone
-error in the shared owner workbench. The dismissal-note input registered
-`updateDismissalPreview` before its `let` initialization. That threw a `ReferenceError`
-after the page announced that the queue was ready but before the dashboard appended its
-content. The input handler now resolves the initialized callback when the user types.
-
-The changed `includes/owner-workflows.js` asset was deployed only to WordPress Staging
-with `python3 tools/deploy_wordpress_plugin.py --site staging --since a1e76cb`. The
-deployer read back and verified the asset at revision `f9d19e43`; no host normalization
-was reported. Railway and production were not changed.
-
-An authenticated, guarded Staging page load returned HTTP 200 and rendered the board:
-eight board sections, six workflow stages, four tabs, and the queue selector. The eight
-unique workflow GET routes returned HTTP 200 with no error code (the confirmation route
-was also requested once more by a secondary view). There were no JavaScript errors or
-browser-level request failures. The browser allowed only the staging login and owner
-proxy requests whose embedded method was GET; all other POSTs were blocked. No queue
-action was clicked and no business payload was captured. `node --check` and
-`git diff --check` passed.
-
-## 2026-11-12 Staging owner workbench queue and dismissal redesign
-
-The staging workbench now puts one deduplicated product/source row beside a focused
-workspace for its selected queue action. The six stages represent the handoffs from
-Railway intake through extraction, identity, evidence, catalog publication, and the
-WooCommerce storefront. Unrelated queue actions, the full source-to-store trace, and
-supporting evidence stay collapsed until needed.
-
-The shared, reversible dismissal manager covers Railway operations, OCR/media groups,
-and each product queue. Its taxonomy selects stages and queue types, with scopes for
-selected rows, the current queue, a stage, filtered queue types, or all open work in the
-selected queue types. It records a reason and optional note in the current owner's
-WordPress user meta; it only hides dashboard rows and does not alter records or stop
-worker jobs. The archive can filter by stage, queue type, and reason, then restore one,
-selected, or all dismissed items. Large selections are submitted in bounded chunks and
-the preview blocks incomplete paginated auxiliary queues.
-
-The workbench was initially deployed from commit
-`52c4aad64b70414f00444c319d3684f172fa17ca`; the uploader read back and verified
-`includes/owner-browser-api.php`, `includes/owner-workflows.css`, and
-`includes/owner-workflows.js`. Follow-up code commit `3cb144c` resets the reason field
-after a successful dismissal batch, so the next batch requires an explicit reason. The
-final Staging deploy ran at repository revision `0fdd71015b22e2d912b304e2a120e3feeeda72c8`
-with `python3 tools/deploy_wordpress_plugin.py --site staging --since 14fcd6c`; it
-uploaded and verified `includes/owner-workflows.js`, confirmed the PHP and CSS files
-were unchanged, and reported no host normalization. The backend was unchanged, so no
-Railway deployment was needed. Production and business records were not changed.
-
-`node --check` and `git diff --check` passed. PHP CLI is unavailable in this workspace.
-No authenticated visual page check was performed because this runtime has no browser
-control tool that can enforce the staging handoff's block on owner-proxy POSTs; visual
-layout and live dismissal behavior therefore remain unverified here.
-
-### Follow-up: expose the Railway intake queue — 2026-11-12
-
-After the owner reported an empty queue view, the staging owner page and all eight
-owner-workflow GET routes were checked read-only. The page returned HTTP 200; each
-route returned HTTP 200 with no JSON error code. The response records were not exposed
-or copied into notes. Review of the UI showed that Railway work could be hidden in two
-collapsed levels and the intake stage count could remain zero when `actionable_count`
-was populated but state subtotals were absent. Commit `a1e76cb` now counts the reported
-actionable total, opens the Railway queue when intake is selected, and adds a direct
-entry point when Railway has work but product queues are empty.
-
-The follow-up was deployed only to WordPress Staging with
-`python3 tools/deploy_wordpress_plugin.py --site staging --since 0fdd710`. The uploader
-read back and verified `includes/owner-workflows.js`; no host normalization was
-reported. `node --check` and `git diff --check` passed. The authenticated page itself
-was not visually inspected, and the staging response payload's queue contents were
-not recorded, so this does not establish that live work items exist.
-
-## 2026-11-12 Staging owner dashboard rebuilt around the source-to-store workflow
-
-The owner workbench is organized around six actual handoffs: intake and the Railway
-queue, extraction and owner review, Offer-to-Products identity, reference/price/stock
-evidence, catalog publication, and WooCommerce storefront state. The detail view now
-shows the selected product's identifiers and evidence at each stage. The master list
-keeps the current queue visible while the owner reviews one record and its focused
-next action; related actions for that record are grouped under its primary task.
-
-Filters combine with AND semantics across source channel, operational state, current
-Products status, Product ID linkage, message evidence/freshness, WooCommerce outcome,
-and Tehran-date range. Storefront filters require an explicit read-only reconciliation
-report. Album re-extraction keeps its existing all/pending/catalog-linked scope,
-channel/date grouping and all-images OCR behavior.
-
-Opening the dashboard now reads its queues only. It no longer claims or delivers
-saved WordPress outbox decisions or writes observed review context. Re-delivery is an
-explicit action for already-saved decisions, and storefront reconciliation is a
-separate read-only request. Product joins use stable Product and Offer IDs; a product
-without those identifiers is not merged by name and channel. The displayed price,
-stock, publication and storefront states stay unknown until their own evidence is
-available.
-
-This release is confined to Staging. Railway/Staging and WordPress/Staging deployment
-IDs, read-back evidence, and verification limits are recorded in the session handoff.
-
-## 2026-11-11 Staging owner-workflow fetch incident — transport fix and authenticated page check
-
-The user reports `Failed to fetch` in WordPress owner workflows, including the
-`بازبینی و بازپردازش پست‌های اخیر` tab. The change history below is in Git and has
-already been deployed as follows:
-
-- `ff540da` routes owner-workflow browser API calls through the same-origin WordPress
-  `admin-ajax.php` action `molavi_owner_workflow_proxy`. WordPress checks the owner
-  capability and nonce, allowlists backend paths, then calls Railway with the protected
-  bridge token. Browser calls use same-origin credentials. This avoids making the
-  browser depend on a direct cross-origin Railway fetch.
-- The corresponding four proxy assets were deployed to the staging WordPress document
-  root (`public_html/staging`) with `tools/deploy_wordpress_plugin.py --site staging
-  --since 090e7fd` and read back successfully. The served scripts showed the relative
-  AJAX proxy configuration and same-origin mode, without a direct staging Railway URL.
-- `7e7b045` adds `https://staging.molavisale.ir` to the backend browser-origin default.
-  `REFERENCE_BROWSER_ORIGINS` was set on both Railway environments to the production,
-  `www`, and staging WordPress origins. Deployments
-  `555811f2-767a-49bf-b579-9843dd8d3704` (production) and
-  `f7245f2a-b642-45e1-abbd-d371b688edc3` (staging) succeeded. Staging-origin CORS
-  preflights passed for all 13 workflow endpoints on both services.
-- `5478c6d` records staging as the default WordPress development/deploy target;
-  `302a77c` adds separate production and staging document roots to the deployer.
-
-The current runtime has the staging-specific username and password variables; their
-values were not printed. A single staging sign-in succeeded. The authenticated owner
-dashboard and AI-confirmation page both returned HTTP 200, mounted the owner workflow,
-and did not show the reported Persian message or `Failed to fetch`. The first browser
-capture saw 20 `admin-ajax.php` POSTs return HTTP 200, but did not preserve enough
-sanitized metadata to map all requests to their backend paths. This does not verify
-every workflow route end to end.
-
-**Caution:** loading the dashboard calls `drainWordPressWorkflowOutbox()` automatically.
-That path can claim and deliver previously queued supplier-price or Sheet decisions.
-No decision, retry, reprocess, dismiss, or reconcile control was clicked, but the first
-page check did not block this automatic path; whether a queued command was pending or
-delivered is unknown. Do not claim that all records remained untouched based on that
-check. Before any further browser verification, block the outbox claim, review-store
-writes, and every owner-proxy backend `POST`; allow only staged-host navigation and
-owner-proxy `GET`s. The detailed guard and sanitized evidence checklist are in
-[`session-handoff-staging-owner-fetch.md`](session-handoff-staging-owner-fetch.md).
-Keep further development and deployment on staging unless the user explicitly names
-production.
-
-## 2026-11-11 Staging owner workbench and re-extraction taxonomy
-
-Commit `7d265d1cb5c1740c474594d7e976e6e2c839cbf4` implements the owner workbench
-redesign and filtered re-extraction flow. Railway Staging deployment
-`ab1a96c0-2d5a-40bc-b777-ebf4773253bd` reached `SUCCESS`; the Staging source is pinned
-to that commit on `codex/staging-upstream-diagnostic`, and `/health` returned
-`healthy`. The plugin deployer uploaded and read back
-`includes/operations-dashboard.php`, `includes/owner-workflows.css`, and
-`includes/owner-workflows.js` from the Staging WordPress root. Production was not
+Updated: 2026-11-21, Asia/Tehran
+
+## 2026-11-21 Pack counts from bot messages
+
+The native WordPress and legacy Python publishers use the bot's `Package Count`
+or an explicit pack count in message-derived text. The import keeps that count
+separate from the order minimum. If older catalog data only supplies a minimum,
+the product continues to use the shared cart discount until a pack count is known.
+
+The shop changes through `0f3d2f9` and native publisher `78e6d40` were deployed
+to Staging. The native publisher was uploaded with `--target staging --component
+runtime` and verified by read-back. An unsaved WooCommerce check verified 6-,
+12-, 18-, and 36-unit packs at one and two packs, an off-multiple, and an unknown
+pack count. It also verified that the minimum and pack count can both be six.
+The storefront returned HTTP 200, and the temporary check was deleted.
+
+## 2026-11-21 Maximum discounts for full packs
+
+An exact multiple of the catalog pack size now receives the maximum discount for
+that product and buyer type. Sizes below two are treated as single or unknown
+packs. Full-pack lines are priced separately and excluded from the reference value
+that drives shared discount progress. Their savings still count in the total cart
+savings. When a quantity is no longer a full-pack multiple, it returns to the
+shared calculation. The product card explains the number and size of the packs,
+and the progress bar displays how much the qualifying lines save.
+
+Staging revision `3426be9` was deployed and read back. The focused PHP test checked
+pricing and WooCommerce totals for 20, 24, 28, and 48 units, split cart rows, and
+both buyer types. A Chromium guest session verified the live add button, keyboard
+access to the explanation, progress and savings, the native WooCommerce price,
+and layout at 320, 390, 760, and 1440px. The test cart was emptied.
+
+## 2026-11-17 Explicit saved-list creation, editing and transfers
+
+Order steps are plain text again; only the value after “گام سفارش:” is bold,
+including after live price/profile repaint. The purchase-cart drawer's transfer-to-
+favorites button is removed. Saved-list actions use short labels and SVGs, with
+rename/delete in the heading and quantity editing in the list body.
+
+“+ سبد جدید” now explains copying the current purchase cart into a named saved
+list and asks for the name. It does not empty, replace or open an empty purchase
+cart. An empty current cart receives an explanation with a useful next action.
+The ambiguous disk-save control is gone. Deleting a saved list requires a named
+confirmation; cancel preserves it, and confirmed deletion moves keyboard focus to
+Undo. Undo preserves quantities and provenance.
+
+Favorites can move into a new list or a selected existing list. Duplicate products
+retain their saved quantity. The destination list is saved before guest favorites
+are cleared; signed-in list merge and favorite removal are one atomic operation.
+A rejected full-target transfer preserves favorites and the existing list. Partial
+browser-storage failure preserves the saved copy and favorites without reusing the
+saved-list ID on a later new transfer.
+
+Previews show small catalog thumbnails, quantity values and the recorded number of
+unique products transferred from favorites. New transfers record `favorite_ids`;
+legacy lists without provenance are not assigned invented historical counts.
+Quantity editing updates only the saved list, with whole-number values from 1 to
+999. Account writes compare the original quantity of each changed product before
+applying it, preserving unrelated device edits and rejecting conflicting updates
+with HTTP 409 and the latest account snapshot. Actual purchase-cart loading still
+uses the existing product availability and order-step checks.
+
+While favorites is open, the actual floating cart is docked in a manual top-layer
+popover above the window with a 12px gap. It uses the same 4.2-second expansion and
+retraction as the ordinary floating button. The favorites window reserves headroom;
+clicking the docked cart closes favorites and opens/scrolls to the purchase cart.
+Successful list-to-purchase-cart updates no longer produce a duplicate items-added
+notice. Partial availability/quantity adjustment messages remain available. The
+active-page-only refresh policy is unchanged.
+
+The release was committed, pushed and deployed only to Staging from baseline
+`6e6edbc`, ending at plugin revision
+`b84acc51df8c7eabd904236a1e09b8270bf4ff03`. The protected deployer kept source
+backups and verified all changed plugin files by read-back, including the host's
+supported charset-meta normalization in the renderer.
+
+Focused PHP tests passed authenticated ownership, quantity limits, atomic merging,
+provenance, duplicate preservation, concurrent nonoverlapping edits, conflicting
+edits, capacity and Undo. Deployed Chromium checks passed explained named-list
+creation, an empty-cart guide, quantity edits without altering the purchase cart,
+new/existing list transfers, thumbnails, provenance counts, cancellation and
+confirmation of deletion, and Undo. Separate authenticated browser contexts
+verified persistence and that a stale quantity edit cannot overwrite a newer value.
+
+The actual docked cart passed pointer hit testing above the native favorites dialog,
+expanded and retracted together, opened the real purchase cart, and retained safe
+spacing at 320, 390, 760 and 1440px. Compact controls, partial browser-storage failure,
+unique list IDs and aligned transfer buttons passed; no horizontal overflow or page
+JavaScript errors occurred. PHP and JavaScript syntax checks passed. The final CSS
+alignment check was rerun after restoring the browser runtime following a workspace
+restart; unchanged backend test evidence was reused. No order was created.
+
+Temporary test customers were deleted. The protected test fixture self-deleted,
+and its URL returned HTTP 404. Production was not changed.
+
+## 2026-11-17 Customer controls and active-page cart refresh
+
+Customer editing now uses thin-line pencil, check, cancel, save and delete icons
+with explicit accessible labels and titles. The favorites library has a compact
+header and footer with a dedicated scrollable item area; notifications overlay the
+list temporarily and dismiss after eight seconds, pausing during pointer or keyboard
+interaction. Undo remains available in the compact header after a deletion.
+
+Account writes remain automatic. Account reads now refresh on initialization,
+library opening, focus/reconnection, and every 30 seconds while the library is
+visible. Unchanged reads preserve the existing list DOM. The ordinary manual sync
+button is removed; a retry icon appears only after an account refresh failure.
+
+A shared floating cart is rendered on storefront, product, account, cart and checkout
+pages. A nonce-protected read-only quote endpoint refreshes the current session's
+cart UI. Nonempty carts expand briefly on page opening and update; the button is
+positioned above ordinary page content. Per the user's clarification, updates and
+animations stay on the current active page. Inactive tabs do not receive broadcasts;
+a tab refreshes when it becomes active. Pending reads are coalesced without replacing
+in-progress cart edits. Native buyer guidance remains in the visible native controls
+while the floating drawer is closed.
+
+The sticky toolbar uses a consistent grouped surface, and quantity steps use a
+contrasting label with an information icon. Step-help opening and Escape dismissal
+are synchronous. Buyer-type suggestions explain the reference-value threshold,
+price/discount recalculation, preservation of existing quantities, and the explicit
+quantity-adjustment action. Pricing and quantity policies are unchanged.
+
+Plugin revisions `366c79a`, `68b3b92`, `05ef526`, and `4d9f5f9` were committed,
+pushed and deployed only to Staging from baseline `6051996`. The protected uploader
+kept pre-deployment backups and verified changed plugin files by read-back, allowing
+the host's documented inserted charset meta tag in the renderer.
+
+Chromium checks passed expanded and sticky layouts at 320, 390, 760, 1024 and 1440px,
+search, menus, grid/list switching, and step-info interactions. At 390px, the list
+panel occupied more than 65 percent of the library height; icon editing and transient
+notice dismissal passed. Account, product, cart and checkout pages refreshed,
+expanded and opened the floating cart above page content. Buyer suggestions showed
+threshold reasoning and explicit quantity confirmation. Two independent signed-in
+contexts verified automatic account refresh on reconnection and the visible-library
+poll without using a sync button. No page JavaScript errors occurred.
+
+A separate same-context two-tab check verified that an inactive tab neither updated
+nor expanded; after activation it refreshed and expanded. Native buyer guidance was
+visible outside the closed drawer, and the guest test cart was cleared. JavaScript
+syntax, focused PHP account-library tests and PHP syntax checks passed. No order was
+created and Production was not changed.
+Temporary test customer accounts were deleted; the protected test fixture removed
+itself and its URL returned HTTP 404.
+
+## 2026-11-16 Favorites transfer, cart protection and account sync
+
+This supersedes the earlier favorites-removal behavior: adding individual products
+or a saved list to the active WooCommerce cart preserves favorites. The explicit
+“انتقال همه به سبد جدید” action moves all favorites into a new saved list. Guest
+transfers save the list before clearing favorites; signed-in transfers save both
+changes together. Saving an eleventh list is rejected without evicting an older
+list. The latest deletion can be undone during the current library session.
+
+Signed-in libraries are stored in each customer's private WordPress user metadata.
+Authenticated, nonce-protected operations merge with current account state using
+compare-and-swap retries and idempotent request receipts. First creation is guarded
+by an atomic option name. No client-supplied user ID selects the storage owner.
+Guest libraries keep their existing browser keys; signed-in cache keys are scoped
+to the user. An explicit import button merges guest selections into the account.
+The active WooCommerce cart and guest checkout policy are unchanged.
+
+Plugin revisions `e2cb2bb5d8aef5f999af49e19f5a6b17443b35f7` and
+`2b90660899d486667b7958df0c4ef137d72ac8df` were pushed and uploaded only to
+Staging from baseline `b056b647ffbc8f4f565623b47e9bb58d9c82d8cd`. The protected
+deployer kept pre-deployment backups and verified all changed files by cPanel
+read-back. Public `shop.js` and `customer.css` matched the committed source.
+
+The focused PHP harness passed authentication, nonce, ownership, concurrent merge,
+idempotent retry, atomic transfer, capacity and Undo checks. Deployed Chromium
+checks passed guest current-cart preservation, bulk transfer, the 10-cart limit,
+Undo with quantities, and a simulated storage failure preserving favorites.
+Two independent authenticated browser contexts verified explicit guest import,
+cross-device favorites, list rename, atomic bulk transfer, saved-list merge
+preserving favorites, deletion/Undo persistence and reload persistence. A separate
+test account saw an empty private library; anonymous storage access returned 401.
+A real server-side eleventh-cart transfer returned 409 and preserved the entire
+prior library. No page JavaScript errors occurred, and no order was created.
+Both temporary customer accounts were deleted. The token-protected Staging test
+fixture self-deleted, and its URL returned HTTP 404. Production was not changed.
+
+## 2026-11-16 Header cart and floating expansion correction
+
+Revision `be9b0f1aaadcec9f230834c0262f4468a285a86e` restores the header cart's
+transparent icon appearance and hides its count bubble. Only the floating cart
+rests as a rounded square with an overlapping count. Its existing update-driven
+expansion and summary display are restored; it retracts after 4.2 seconds.
+The cPanel staging deployer uploaded and read back `customer.css`, and the public
+HTTPS stylesheet matched the committed source. Production was not changed.
+The user requested improvement recommendations in the summary only.
+Chromium verified expansion after both adding and removing a product, visible
+summary text, automatic retraction to 58×58px, and no header count bubble.
+At 320, 390, 760, and 1440px the page had no horizontal overflow. The test guest
+cart was emptied and no JavaScript errors occurred. A read-only storefront check
+also found only the all-categories option and two placeholder product images.
+
+## 2026-11-16 Staging cart and favorites update
+
+Requested customer-facing changes default to Staging unless the user explicitly
+requests a mockup/preview or Production. The update uses the current Staging
+customer storefront, preserved in baseline commit `77bc944`, rather than the older
+standalone PHP shop in the initial workspace checkout.
+
+Saved-cart rename controls sit beside the name and edit it in place. A single
+new-cart action sits above the library tabs and preserves a nonempty current cart
+before clearing it. Saved carts can add their items to favorites; the current cart
+can move its items to favorites. Favorites leave the list only after a confirmed
+successful cart increase. Cart badges overlap rounded square cart buttons. The
+customer palette uses grocery green, warm white, and harvest gold.
+
+Deployment scope is the separate `staging.molavisale.ir` installation, using
+`tools/deploy_wordpress_plugin.py --target staging --since 77bc944`. Private
+runtime configuration, products, orders, and Production are outside this release.
+
+Plugin revision `bd252795a22b57d6af874d18c0239c7b9ed8813c` was uploaded only to
+Staging. The deployment tool verified all three changed plugin files by cPanel
+read-back and kept a pre-deployment source backup in `/tmp`. Public HTTPS copies
+of `shop.js` and `customer.css` matched the committed files byte-for-byte.
+
+The deployed page passed fresh-guest Chromium checks for successful-add favorites
+removal, inline rename save/cancel, a single global new-cart action, preservation
+of the previous cart, saved-cart-to-favorites, and current-cart-to-favorites. All
+cart and list-restore mutations returned HTTP 200; the test guest cart was emptied
+before the session closed. At 320, 390, 760, and 1440px the page had no horizontal
+overflow. The floating cart stayed square while peeking and its count overlapped
+the top edge. No page JavaScript errors occurred. PHP/JavaScript syntax and
+whitespace checks passed. No order was created or Production file changed.
+
+## 2026-11-11 Staging sticky header mockup alignment
+
+Plugin commits `182ac54`, `62689da`, `737bf43`, and `967fa2e` were pushed to
+`codex/storefront-ux` and deployed only to the separate Staging WordPress
+installation from base `25d351dfda1716ab01f7fb64ef894064730ccb04`. The uploader
+verified the deployed plugin files.
+
+The expanded buyer switch now sits beside a 23px bordered information button; the
+search handle is 30px. In the compact sticky bar the buyer control opens the two
+buyer choices and their explanation, so there is no separate help button. The
+expanded information panel and compact buyer menu show the same short customer
+guidance. Desktop category and sort controls show their names and selected values;
+compact and phone controls use borderless icons. The product count stays in the
+toolbar and shows only its number in compact mode. The grid/list switch now uses one
+outer border with the selected view softly filled, sized for desktop, mobile, and
+small-phone layouts.
+
+Chromium checks on `https://staging.molavisale.ir/` returned HTTP 200 with 30
+product cards and no page JavaScript errors. At 320, 360, 390, 430, 760, 761, 1024,
+and 1440px, expanded and compact states had no horizontal overflow or overlapping
+toolbar controls. The buyer explanation, help-to-buyer focus handoff on scroll,
+Tab/Shift+Tab/Escape paths, category panel viewport placement, sorting label update,
+search filtering/count update, and grid/list switching were checked. Non-GET requests
+were blocked except for two same-origin Staging buyer-profile requests in an isolated
+guest session; the selection was changed from household to shop and restored to
+household. The guest cart stayed empty (0 lines), and no order or product data
+changed. Production was not changed.
+
+## 2026-11-11 Staging storefront control popovers
+
+Plugin commit `0a8bae3314fa3f42be2ba2b3daaa0996f3eae8a0` was pushed and deployed
+only to Staging from base `75f1ef41ab97003b1a27d1a661e80e27af715af9`. The uploader
+verified read-back of `storefront-renderer.php`, `shop.js`, and `storefront.css`.
+Category and sort are now icon-only controls with anchored choice popovers. The
+category handle uses a funnel SVG; the selected sort or filter is marked in its
+menu and exposed in the control's accessible label. Menus close on selection,
+Escape, focus moving out of a menu, or an outside click.
+
+The live Staging shop returned HTTP 200 with 30 cards and no browser errors. The
+category menu stayed within the viewport at 320 and 390px; sorting by price reordered
+the cards in ascending order. Search still filtered to one matching card, overlaid
+the buyer row, and left the second toolbar row visible. The sticky bar remained
+clickable below the header. Checks at 320, 360, 390, 430, 760, and 1440px found no
+horizontal overflow. The 390px list view retained approximately 11px top/bottom and
+9px right thumbnail inset. No product, cart, or category data changed. Production
+was not changed. Use this deployed plugin commit as the next deployment's `--since`
+value.
+
+## 2026-11-11 Staging storefront controls refinement
+
+Plugin commit `75f1ef41ab97003b1a27d1a661e80e27af715af9` was pushed and deployed
+only to Staging from base `dff7412f0103b4804c528787167eaaad1ced3d47`. The uploader
+verified the read-back of the changed plugin files. Store controls now use a search
+icon in the buyer row, place buyer guidance beside the household/store switch, use a
+funnel icon for category filtering, and open search as an overlay across its current
+row. The compact sticky bar sits below the sticky site header and collapses the
+mobile toolbar to two rows when expanded and one short row while scrolling. Existing
+balanced list-card styling was preserved.
+
+The live Staging shop returned HTTP 200 with 30 product cards. Browser checks at
+320, 360, 390, 430, 760, and 1440px found no horizontal page overflow. Search
+filtered to one matching product, Escape closed it and restored focus, tabbing past
+the close button dismissed it, and compact search remained tappable below the fixed
+header. The list view retained its balanced card layout; at 390px the first thumbnail
+had about 11px top/bottom and 9px right inset. No page errors were reported. JavaScript
+syntax and whitespace checks passed; PHP CLI was unavailable, and the live storefront
+render completed without a PHP fatal. No product, cart, or category data changed.
+Production was not changed. At that point, this was the deployed plugin commit for
+the next deployment's `--since` value.
+
+## 2026-11-11 Staging list thumbnail inset refinement
+
+Plugin commits `f6eefcada7c2abb14b0a895dda7f26b330e811a2` and
+`4e70ae44818c27bab55ae2c08f2049a8e925f5be` were pushed and deployed only to
+Staging. List-view thumbnails use a square frame with an 8px CSS inset and keep the
+full image visible using `object-fit: contain`. Responsive columns were tuned so
+the measured gaps from the thumbnail to the card's top, right, and bottom edges are
+about 9px: at 320–390px widths they are 10.5–11px top/bottom and 9px right; from
+521–1440px they are 9px on all three edges.
+
+The uploader verified the updated `storefront.css`. The fetched Staging page returned
+HTTP 200 with 30 cards. Chromium checks at 320, 360, 390, 521, 600, 760, 761, 1024,
+and 1440px showed the square thumbnails inset from the card edge, with no card
+overlap or horizontal page overflow. The existing category audit below remains accurate:
+Staging has only the “All categories” filter because no products have assigned
+categories. No product/category data was changed. Production was not changed.
+
+## 2026-11-11 Staging list thumbnail proportions and category audit
+
+Plugin commit `874b9e7d6b60aa87b935203f0e9112794e9667e6` was pushed and deployed
+only to Staging. List-view thumbnails now use a centered square frame, similar to the
+special-offer image, while staying flush to the card's right edge. The product image
+remains contained without cropping.
+
+Live Chromium checks covered all 30 visible cards at widths 320, 390, 520, 521,
+600, 760, 761, 1024, and 1440px. Thumbnail frames stayed square; the help control
+did not overlap the cart; and no card content or page overflowed.
+
+The Staging category filter is above the catalog, but currently offers only “All
+categories.” The WooCommerce Store API returned 35 products with no assigned
+categories, and the taxonomy contains only “Uncategorized,” which the storefront
+hides. No category or product records were changed; category labels need an owner
+mapping before they can be populated. Production was not changed.
+
+## 2026-11-11 Staging step-help overlay correction
+
+After reviewing the live list view, the trigger-adjacent help bubble was found to
+cover neighboring product details. Plugin commit `4b27ab3187020694413034668efe02cf05587ea3`
+was pushed and deployed only to Staging. The explanation now opens in a centered,
+dimmed overlay, with the panel moved outside the card layout. Opening it does not
+change card dimensions or page width. A tap anywhere, Tab, or Escape closes it;
+Escape returns focus to the help control.
+
+The cPanel uploader verified `shop.js` and `storefront.css` without normalization.
+Live Chromium checks on the actual Staging page covered 320, 390, 600, and 1440px
+widths. The overlay stayed centered, list cards retained their dimensions, and the
+page had no horizontal overflow or JavaScript errors. Tap, Tab, and Escape dismissal
+all worked. Non-GET requests were blocked, so no cart or order was changed.
+Production was not changed.
+
+## 2026-11-11 Staging list thumbnails and step-help placement
+
+Plugin commit `df18f74bddc941efbfb0093b9da5f90731a9d1d6` was pushed to
+`codex/storefront-ux` and deployed only to Staging. List-view thumbnails now fill
+the card's right edge from top to bottom while preserving the full product image.
+The cart action sits at the card's lower-left, with the order-step facts on the same
+row. The step explanation now floats within the viewport without changing card or
+page layout; a page tap, Tab, or Escape closes it, and Escape restores focus.
+
+The cPanel uploader read back `shop.js` and `storefront.css` without normalization.
+The live Staging homepage returned HTTP 200 with 30 product cards, and the served
+assets include the deployed changes. Chromium exercised the site's list-view button
+at 320, 390, 521, 600, 761, and 1440px. Thumbnails met the right card edge, cart
+controls stayed at the lower-left without overlapping the step facts, and the page
+had no horizontal overflow. The help panel stayed within the viewport at the top
+and bottom of the page; outside taps, Tab, and Escape closed it. The browser blocked
+non-GET requests, and no cart or order was changed. Production was not changed.
+
+## 2026-11-09 Staging storefront cleanup
+
+Plugin revision `555887b4c06475afbc358781949d9a299e887331` was pushed to
+`codex/storefront-ux` and deployed only to the Staging WordPress installation.
+The cPanel uploader read back `includes/storefront-renderer.php` and
+`molavi-shop.php`; the other changed storefront plugin files already matched the
+revision. Production was not changed.
+
+The Staging storefront no longer renders WooCommerce's English “coming soon” block
+above the custom shop. At this revision the plugin change only removed that banner;
+the Staging WooCommerce visibility setting was changed separately on 2026-11-09, as
+recorded in the following entry.
+Product cards and the category filter now omit the default “Uncategorized” term,
+including when it comes from product metadata or a duplicate category term.
+
+Live browser checks returned HTTP 200 and showed 35 product cards, no launch banner,
+and no default category labels at desktop and mobile widths. No page-level JavaScript
+errors were observed. The raw Staging response still contains two document shells;
+Chromium normalizes them to one `html`/`head`/`body` DOM and the checked page renders
+normally. PHP CLI was unavailable in the workspace, so a local PHP syntax lint could
+not be run.
+
+Follow-up revision `e0f19936a68eaf599d0ad090eb10a76f48bfee2a` was pushed and deployed
+only to Staging; the cPanel uploader read back `shop.js` and `storefront.css` along
+with the previously changed renderer. It fixes the controls that the first visual
+check missed. On Staging, `shop.js` now waits for the document and storefront root
+before binding catalog, carousel, and mobile basket interactions, and filtered cards
+use an explicit hidden-state CSS rule. The live check passed grid/list
+switching, the Food filter (34 hidden, 1 shown), carousel advance, household/store
+step changes (4→12→4), cart add/clear, and mobile basket open/close. All four cart and
+buyer requests returned HTTP 200. The only browser 404 observed was the missing
+`/favicon.ico`.
+
+The Staging catalog has 35 cards: 28 image sources and 7 WooCommerce placeholders.
+Thirty titles match Production; the two matching placeholders also have no image in
+Production. The other five Staging-only products have no matching Production records
+to copy images from. No product media was changed.
+
+## 2026-11-09 Staging visibility, cart, and product carousel
+
+Staging's WooCommerce `woocommerce_coming_soon` option was changed from `yes` to
+`no` using a protected, one-time cPanel endpoint. The endpoint self-deleted and its
+removal was verified. Staging cart page ID 7 now uses the `[woocommerce_cart]`
+shortcode so the existing buyer-type and order-step controls run on the cart page;
+the prior page content was saved in the local temporary workspace before the change.
+Production settings and pages were not changed.
+
+Plugin commits `4cb96808a22eb0d82d2972759f06e82f8ea9976e`,
+`fdc76943aa72053012b26ca3da6e6f9519065f19`, and
+`3d9cbb5f75b4760ddc259bc71397133f80a0081e` were pushed to `codex/storefront-ux`
+and deployed only to Staging. The protected uploader verified the deployed plugin
+files. The basket trash-icon helper now loads with the storefront renderer even when
+the Elementor basket widget is not registered, fixing the fatal error on product
+cards for signed-out and signed-in customers with a populated cart. A temporary test
+customer was used for the authenticated check and removed afterward.
+
+The storefront carousel now ranks the five eligible products by the selected buyer
+profile's maximum discount, with the highest first. It updates when the buyer profile
+or cart changes and its add button uses the product's existing order step. A follow-up
+fix reads product cards from the storefront document because the carousel and product
+grid are siblings. Live browser checks verified five carousel dots, next/previous
+navigation, add and clear of a four-unit product step, and desktop and 390px mobile
+layout with no horizontal overflow. The live homepage returned 35 product cards; the
+highest-discount slide was “کنسرو مرغ خوش خوراک” at up to 7.7%. The anonymous My
+Account route rendered its login form without a fatal error. Root, `/shop/`, `/cart/`,
+`/my-account/`, `/checkout/`, `/wp-json/`, and the WooCommerce Store products endpoint
+returned HTTP 200 (empty checkout redirects to cart). The only browser console 404
+observed on the final shop/account smoke check was the missing `/favicon.ico`.
+
+The header mini-cart has separately emitted a background 404 for
+`/cart/undefinedwc/store/v1/cart` when the cart contains products; the custom cart
+display and step controls continued to work. Keep this as a separate theme/header
+follow-up. Seven catalog products still use WooCommerce placeholder images; no media
+was changed. No Production site, data, or service was changed.
+
+## 2026-11-09 Staging product-card state review
+
+After the live state review, plugin commit `7e1402918293260a81e1998c5baf3776cfb2c19`
+was pushed to `codex/storefront-ux` and deployed only to Staging. Product links,
+amounts, and reference prices have title tooltips for their full values. Discount
+labels fit in list view, the 761–900px layout gives the catalog and cart separate
+vertical space, and the floating mobile cart control is hidden while the cart is
+empty. The mobile cart drawer follows the same breakpoint as its interaction controls.
+
+Live browser checks covered all 35 cards, grid and list modes, empty and populated
+carts, household quantities 4 and 8, changing to store quantity 12, the step-change
+message and its expandable explanation, and widths from 320px to 1440px including
+the 760/761/900px layout boundaries. A long-title and 12-digit-price stress check
+kept the card dimensions fixed and exposed the complete values through tooltips.
+Across the checked viewport and mode combinations, cards kept a consistent height;
+there was no horizontal overflow, clipped discount label, or clipped price. The
+tested step change remained visible in the cart without changing card height. The cart
+was cleared after the interaction checks; no order was placed. The 7 existing
+placeholder product images remain a catalog-content issue. Production was not changed.
+
+## 2026-11-10 Staging product-card implementation
+
+Commits `32a851007e16779bba433af489e1534504d9fb24` and
+`266558ba31a371e119422c58ea9ffb256522b007` were pushed to `codex/storefront-ux`
+and deployed only to Staging. Prices lead the information below each image. List
+cards keep the order-step message and cart action on one row. A buyer-type change
+preserves the chosen quantity; when the new step makes it invalid, an explicit
+quantity-adjustment button replaces the stepper and remove button. The optional step
+explanation opens within narrow screens.
+
+The cPanel uploader verified the Staging read-back. The live storefront returned
+HTTP 200 with 30 product cards and no PHP fatal error; the served `shop.css`,
+`storefront.css`, and `shop.js` match the pushed files. Responsive grid/list layouts
+were rendered from the live Staging HTML and CSS at 320–1440px, with the step
+explanation checked at 320, 390, and 760px. Chromium could not navigate directly to
+Staging because its proxy certificate was not trusted, so the live HTML/assets were
+rendered locally after HTTPS retrieval. A separate Chromium interaction check with
+mocked endpoints confirmed that quantity 4 stays at 4 after switching to a 12-unit
+step, then changes to 12 only after the explicit action. No Staging cart or order was
+changed. Production was not changed.
+
+## 2026-11-11 Staging list-view balance correction
+
+Plugin commits `625dc99`, `aee4841`, and `acadc13` were pushed and deployed only to
+Staging. The list layout now keeps the photo, discount and sale price, product name,
+and order controls in distinct aligned areas. On tablet widths, the price stays in a
+compact column; on phones, price, name, and controls stack beside the thumbnail. The
+cart control and order-step text share a compact row. Long prices wrap when needed,
+and narrow price rows stay inside their cards.
+
+The protected uploader verified the Staging read-back. The live homepage returned
+HTTP 200 with 30 product cards. Chromium rendered the actual Staging page at widths
+320–1440px, including 48 items in cart, an invalid 8-to-12 step adjustment, and a
+12-digit sale price. These cart states were simulated in the browser DOM; no cart
+controls were clicked, and no Staging order or Production data was changed. Across
+the checked widths, there was no page or card overflow, card-section overlap, price
+clipping, or element outside its card. Production was not changed.
+
+## 2026-11-10 Staging product-card balance correction
+
+Plugin commit `c619e8f263ea3110721e09a60874be1ef9f0c6bd` was pushed and deployed only
+to Staging. The current unit price now leads the text below each image; the discount
+and consumer-reference price share a compact row beneath it. In grid cards that row
+stacks cleanly on narrow screens. List cards keep the order-step message beside the
+cart control, including the explicit quantity-adjust action when a buyer-type change
+makes the current quantity invalid. The fixed-price badge has a compact label in small
+list thumbnails.
+
+The protected uploader read back `includes/storefront-renderer.php`, `shop.js`, and
+`storefront.css`. The Staging homepage returned HTTP 200 with 30 cards and no PHP
+fatal error. Served `shop.css`, `storefront.css`, and `shop.js` matched the committed
+files. Chromium rendered the actual Staging HTML and served styles locally at widths
+320–1440px in grid and list modes. Layout-only states covered an empty cart, quantities
+4, 12, and 48, an invalid 8-to-12 step, a long title, and a 12-digit price. There was
+no horizontal overflow, card-section overlap, clipped price/control, or step-help
+popover outside the viewport. Product photos were replaced with SVG placeholders for
+these local layout captures. No Staging cart or order was changed. Production was not
 changed.
 
-The dashboard now separates intake/extraction, product identity, price/evidence, and
-publication/sync tasks, with store operations in their own tab. Re-extraction offers
-all ordinary eligible text messages, messages waiting for owner review, or messages
-linked to a product ID in the current catalog, then combines multi-channel selection
-and inclusive Tehran-date filters. Preview groups can be shown by channel or day.
-The linked scope means a current `Products` catalog association; it does not promise a
-published WooCommerce listing. OCR-only messages remain in the separate OCR flow.
-Runs use the existing configured extraction model and quality checks. Before enqueue,
-the backend recomputes the same selection under the publication lock and rejects a
-changed count or digest.
+## 2026-11-10 Staging price label and discount placement
 
-The guarded authenticated Staging check loaded both owner pages at HTTP 200. All nine
-observed dashboard API GET routes and both AI-confirmation GETs returned HTTP 200; no
-reported error or `Failed to fetch` was visible. The new dashboard showed four stage
-cards and three work tabs, and the AI page showed its scope, date, channel-search, and
-grouping controls. The browser blocked review-store writes, outbox claims, and all
-workflow POSTs; no decision or extraction run was started in that guarded check.
-JavaScript syntax, Python compilation, and `git diff --check` passed. PHP CLI was not
-available in the workspace.
+Plugin commit `8cf239837b71aed8111fd6bdcb61569a767425e2` was pushed and deployed
+only to Staging. Product cards now show the reference-price value without the
+`قیمت مصرف` label, and place the current discount before the sale price. The price
+row direction and spacing were adjusted to fit the discount and amount at narrow
+card widths.
 
-The first authenticated page inspection occurred before that browser guard was added.
-Because the old dashboard auto-drains queued decisions at page load, whether a previously
-queued supplier-price or Sheet command was delivered is unknown. This is recorded in
-[`session-handoff-staging-owner-fetch.md`](session-handoff-staging-owner-fetch.md);
-do not describe that initial check as mutation-free.
+The protected uploader verified the Staging read-back. The live homepage returned
+HTTP 200 with 30 product cards and no PHP fatal error. Each card's HTML was checked
+for the removed label and discount-before-sale ordering; the served `storefront.css`
+matched the committed file. Chromium layout checks used the live Staging HTML and
+served styles at 320–1440px in grid and list modes, with local layout-only cart and
+long-text states. Product photos used SVG placeholders in those captures. No Staging
+cart or order was changed. Production was not changed.
 
-## 2026-11-11 Staging album OCR and workbench filter update
+## 2026-11-09 Staging cart space and explicit step updates
 
-Commit `41ac5c25f0e7a3723ece656380eca37ebcad84c9` is live only in Railway Staging as
-deployment `a446438e-c61c-4545-86c6-febdbe2b53b3` (`SUCCESS`). The Staging service is
-pinned to this commit, has one running replica and no reported deployment issues, and
-`/health` returned `healthy`. The Staging WordPress deployer uploaded and read back
-`includes/owner-workflows.css` and `includes/owner-workflows.js`; the served JavaScript
-contains the updated album workflow copy. Production was not changed.
+The cart layout request was to make more room for cart items by collapsing the
+customer-type and discount explanation sections. The first implementation also
+changed quantities automatically when the customer type changed; that did not match
+the request. Commits `06d9a85`, `9d98c01`, `95c11da`, and `19ccf0c` correct the flow
+and are deployed to Staging. The customer-type panel and full discount explanation
+are collapsed by default. After a successful buyer-profile change, the type panel
+closes and the cart list remains the main, scrollable area. A compact discount
+progress summary stays visible and can be expanded for details.
 
-The owner workbench cards now present one primary task, its next step and action link;
-related tasks are grouped behind a collapsed section. Filters combine source channel,
-operational state, current `Products` catalog status, Tehran-date range and product or
-channel search. Saved-message re-extraction groups Telegram album rows by source post;
-all, pending-review, linked-to-current-catalog and recent-policy scopes process every
-image in a complete album together. Channel/date selection and channel/day preview
-grouping remain available. A linked catalog record means a source offer resolves to a
-current `Products` row; it does not certify WooCommerce publication.
+Changing buyer type now preserves each cart quantity. If a line does not match the
+selected profile's step, the cart shows the required step and an explicit per-item
+“change to” action. The proceed button remains visible and explains that the cart
+needs correction; it is disabled until the customer applies the required update.
+The buyer controls wait for the profile response before changing the cart state.
 
-Album OCR combines distinct captions and images in message order in one Gemini request,
-preserves image boundaries in its transcription prompt, and sends extracted offers to
-owner review. An album with a missing image file is surfaced but never OCRed partially.
-The request is bounded to 10 images, 8 MB per image and 12 MB total. No supplier post
-was reprocessed and no owner decision was submitted during this deployment.
-
-Python compilation, JavaScript syntax validation and `git diff --check` passed. The
-deployer and a staging static-file read confirmed the changed WordPress assets. No
-authenticated page check or owner-proxy request was performed against this commit, so
-this release does not establish that the earlier `Failed to fetch` report is fixed. The
-prior guarded page check remains the last authenticated UI evidence.
+Live Staging browser QA at 390×844 added a four-unit household item, increased it to
+eight, and switched to store-owner. The quantity remained eight, the required step
+of twelve and explicit update action appeared, and the proceed button stayed visible
+in its disabled state. Applying the line's update changed it to twelve and enabled
+proceed. A separate three-item cart view showed the collapsed sections and framed,
+scrollable item area. Widths 320, 360, 390, 760, 761, 900, and 1440 had no horizontal
+overflow; at 320px, the short viewport naturally exposes fewer rows before scrolling.
+The test cart was cleared and no order was placed. Browser page errors: none. The
+Staging PHP runtime rendered the updated plugin files and the protected uploader
+verified the deployment. Production was not changed.
 
 ## 2026-11-06 User-confirmed package quantity steps live
 
@@ -883,6 +935,11 @@ under `shop-wp/molavi-shop/` that changed since that ref.
 ```sh
 python tools/deploy_wordpress_plugin.py --since <last-deployed-commit>
 ```
+
+The default target is the Production WordPress installation. Use
+`--target staging` for the separate Staging WordPress installation; before writing,
+the uploader verifies through cPanel that `staging.molavisale.ir` maps to
+`/home/<cpanel-user>/public_html/staging`.
 
 The script requires a clean working tree and an upstream that points at the same
 commit as `HEAD`. It reads cPanel credentials from the existing

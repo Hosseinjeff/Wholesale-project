@@ -6,6 +6,8 @@ define('MOLAVI_REFERENCE_OWNER_IDS',[7]);
 $GLOBALS['options']=['molavi_state_active'=>true];function add_action(...$args){}function add_filter(...$args){}
 function get_option($key,$default=false){return $GLOBALS['options'][$key]??$default;}
 function update_option($key,$value,$autoload=false){$GLOBALS['options'][$key]=$value;return true;}
+function add_option($key,$value,$deprecated='',$autoload=false){if(array_key_exists($key,$GLOBALS['options']))return false;$GLOBALS['options'][$key]=$value;return true;}
+function delete_option($key){unset($GLOBALS['options'][$key]);return true;}
 require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-state-host.php';
 require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-core.php';
 require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-schemas.php';
@@ -20,6 +22,7 @@ require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-supplier-pri
 require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-outbox.php';
 require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-publisher.php';
 require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-jobs.php';
+require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-runtime-host.php';
 require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-reference-fetch.php';
 require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-reference-workflow.php';
 require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-domain-reference-scheduler.php';
@@ -152,6 +155,43 @@ compare_native(molavi_domain_read('pipeline',static fn($db)=>molavi_domain_row($
 molavi_domain_tx('pipeline',static function($db)use($pub,$bot){molavi_domain_sql($db,"UPDATE jobs SET state='running',expires=0 WHERE id=?",[$pub]);molavi_domain_sql($db,'UPDATE jobs SET available=0 WHERE id=?',[$bot]);molavi_domain_sql($db,"INSERT INTO pipeline_workers (worker_id,started_at,heartbeat_at,progress_at,state) VALUES ('wordpress:synthetic',?,?,?,'processing')",[microtime(true),microtime(true),microtime(true)]);});
 compare_native(molavi_state_due_work(),true,'local worker does not suppress a pending bot wake');
 $reclaimed=molavi_domain_claim_job($pub);compare_native($reclaimed['id'],$pub,'native executor recovers expired native lease');molavi_domain_finish_job($reclaimed,['ok'=>true]);
+// Lease renewal: progress during a long batch extends the 15-minute lease
+// so the next tick cannot re-claim the same job mid-flight.
+$renewJob=molavi_domain_queue('publish','synthetic-lease-renewal',['images_only'=>true]);
+$claimed=molavi_domain_claim_job($renewJob);
+molavi_domain_tx('pipeline',static fn($db)=>molavi_domain_sql($db,'UPDATE jobs SET expires=? WHERE id=?',[microtime(true)+5,$renewJob]));
+$GLOBALS['molavi_native_worker']='wordpress:synthetic';
+$GLOBALS['molavi_native_job_current']=$renewJob;
+$GLOBALS['molavi_native_job_lease']=$claimed['lease'];
+$GLOBALS['molavi_native_job_lease_renewed_at']=microtime(true)-3600;
+molavi_domain_worker_progress($renewJob);
+$renewedExpiry=(float)molavi_domain_read('pipeline',static fn($db)=>molavi_domain_row($db,'SELECT expires FROM jobs WHERE id=?',[$renewJob])['expires']);
+compare_native($renewedExpiry>microtime(true)+800,true,'worker progress renews the job lease');
+molavi_domain_tx('pipeline',static fn($db)=>molavi_domain_sql($db,'UPDATE jobs SET lease=? WHERE id=?',[str_repeat('y',32),$renewJob]));
+$GLOBALS['molavi_native_job_lease_renewed_at']=microtime(true)-3600;
+try{molavi_domain_worker_progress($renewJob);$leaseLost=false;}catch(MolaviWorkflowError $e){$leaseLost=$e->getMessage()==='worker_lease_lost';}
+compare_native($leaseLost,true,'lease renewal fails loudly after takeover');
+molavi_domain_tx('pipeline',static fn($db)=>molavi_domain_sql($db,'UPDATE jobs SET lease=? WHERE id=?',[$claimed['lease'],$renewJob]));
+molavi_domain_finish_job($claimed,['ok'=>true]);
+unset($GLOBALS['molavi_native_worker'],$GLOBALS['molavi_native_job_current'],
+    $GLOBALS['molavi_native_job_lease'],$GLOBALS['molavi_native_job_lease_renewed_at']);
+// Runtime lock ownership: a fresh lock cannot be stolen, heartbeat renews
+// it, and only the owner releases it.
+unset($GLOBALS['options']['molavi_runtime_host_lock']);
+compare_native(molavi_runtime_lock_acquire(time()),true,'runtime lock acquired');
+compare_native(molavi_runtime_lock_acquire(time()),false,'fresh runtime lock cannot be stolen');
+$lockToken=$GLOBALS['molavi_runtime_lock_token'];
+$GLOBALS['options']['molavi_runtime_host_lock']=(time()-500).':'.$lockToken;
+$GLOBALS['molavi_runtime_lock_heartbeat_at']=time()-3600;
+molavi_runtime_lock_heartbeat();
+[$lockAt,$lockOwner]=molavi_runtime_lock_parse($GLOBALS['options']['molavi_runtime_host_lock']);
+compare_native($lockOwner===$lockToken&&$lockAt>time()-5,true,'runtime lock heartbeat renews ownership');
+$GLOBALS['molavi_runtime_lock_token']='not-the-owner';
+molavi_runtime_lock_release();
+compare_native(isset($GLOBALS['options']['molavi_runtime_host_lock']),true,'non-owner cannot release runtime lock');
+$GLOBALS['molavi_runtime_lock_token']=$lockToken;
+molavi_runtime_lock_release();
+compare_native(isset($GLOBALS['options']['molavi_runtime_host_lock']),false,'owner releases runtime lock');
 molavi_domain_tx('pipeline',static fn($db)=>molavi_domain_sql($db,'DELETE FROM jobs WHERE id=?',[$bot]));
 $onlyNative=molavi_domain_queue('publish','only-native-pending',['images_only'=>true]);molavi_domain_tx('pipeline',static fn($db)=>molavi_domain_sql($db,'UPDATE jobs SET available=0 WHERE id=?',[$onlyNative]));compare_native(molavi_state_due_work(),false,'native pending jobs do not wake Railway');
 compare_native(molavi_domain_run_jobs()['completed'],1,'native job runs local image workflow');

@@ -125,11 +125,6 @@ function molavi_domain_lock(string $name,callable $work,string $store='pipeline'
         finally{unset($GLOBALS['molavi_domain_locks'][$key]);$lease['action']='release';molavi_state_lease($lease);}
     } finally{fclose($file);}
 }
-function molavi_domain_actor():string {
-    $id=function_exists('get_current_user_id')?(int)get_current_user_id():0;
-    if(!$id&&function_exists('get_users')){$admins=get_users(['role'=>'administrator','number'=>1,'orderby'=>'ID','order'=>'ASC','fields'=>'ID']);$id=(int)($admins[0]??0);}
-    if(!$id)molavi_domain_fail('owner_required',403);return 'wp:'.$id;
-}
 function molavi_domain_records(array $rows):array {
     if(!$rows)return [];$headers=array_map('strval',$rows[0]);$records=[];
     foreach(array_slice($rows,1) as $row){if(!is_array($row))continue;$record=[];foreach($headers as $index=>$header)$record[$header]=$row[$index]??'';$records[]=$record;}return $records;

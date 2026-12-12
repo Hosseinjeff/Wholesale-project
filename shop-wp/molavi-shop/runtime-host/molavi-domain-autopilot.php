@@ -406,6 +406,9 @@ function molavi_domain_autopilot_market_quotes(array $record): array {
     if(!is_array($quotes))return [];
     $priced=[];
     foreach($quotes as $quote) {
+        // Flagged placements carry no price fields by construction; the
+        // status check is defence-in-depth so one can never be picked.
+        if(($quote['verification_status']??'verified')!=='verified')continue;
         $unit=(int)($quote['regular_unit_price']??$quote['unit_price']??0);
         if($unit>0)$priced[]=$quote;
     }
@@ -1270,8 +1273,13 @@ function molavi_domain_autopilot_publish_spread_inputs(int $cost,int $regular): 
 // and the projection's on-shelf carve-out, which already encode this
 // rule — the autopilot arms were the only judges that did not. A waiver
 // still excuses a MISSING image only, never a dead/suspect one.
-function molavi_domain_autopilot_image_reason(string $productId,string $imageId,bool $waived,array $dead,array $suspects,array $market,array $wooByRecord): string {
+function molavi_domain_autopilot_image_reason(string $productId,string $imageId,bool $waived,array $dead,array $suspects,array $market,array $wooByRecord,array $importedByProduct=[]): string {
     if((int)($market[$productId]['photo']['attachment_id']??0)>0)return '';
+    // Slice 4: an imported photo matched to the current post photo
+    // settles the dead-image hold here exactly as in the projection
+    // and the apply gate — one judgement, never three.
+    if($imageId!==''&&function_exists('molavi_domain_product_image_imported_attachment')
+        &&molavi_domain_product_image_imported_attachment($productId,$imageId,$importedByProduct)>0)return '';
     $wooId=(int)($wooByRecord[$productId]??0);
     if($wooId>0&&function_exists('molavi_product_has_featured_image')&&molavi_product_has_featured_image($wooId))return '';
     if($imageId===''&&!$waived)return 'تصویر کالا نیست.';
@@ -1534,6 +1542,22 @@ function molavi_domain_autopilot_tick(?float $clock=null,string $provenance='liv
                 error_log('[molavi-native] autopilot_rule_failed gate='.$gate);
             }
         }
+        // Message-conflict detection (detection-wiring slice): scans
+        // Products/Offers fresh from Sheets for a new reading that
+        // disagrees with a confirmed price and records it as an open
+        // conflict. It runs BEFORE the conflict tick in the same pass,
+        // so a row created here is re-decided (and settled,
+        // master-gated) by the tick below. Detection never settles and
+        // never writes a price; a detection failure never fails the
+        // autopilot tick, its counts land in $summary['conflict_detect'].
+        if(function_exists('molavi_domain_conflict_detect_tick')) {
+            try {
+                $summary['conflict_detect']=molavi_domain_conflict_detect_tick($tables,$settings,$now,$provenance);
+            } catch(Throwable $e) {
+                $summary['errors']['conflict_detect']='conflict_detect_failed';
+                error_log('[molavi-native] conflict_detect_failed');
+            }
+        }
         // Message-conflict tick (slice 3): seeds a link check for an
         // open conflicted product that has none, re-runs decide, and
         // settles only when decide returns auto_settled. It runs here
@@ -1626,6 +1650,9 @@ function molavi_domain_autopilot_rule_publish(array $settings,array $tables,floa
     $imageWaivers=is_array($w=get_option('molavi_autopilot_image_waivers',[]))?$w:[];
     $imageDead=function_exists('molavi_dead_image_files')?molavi_dead_image_files():[];
     $imageSuspects=function_exists('molavi_suspect_image_files')?molavi_suspect_image_files():[];
+    $imageImported=function_exists('molavi_domain_product_image_by_product')
+        ?molavi_domain_product_image_by_product():[];
+    if(!is_array($imageImported))$imageImported=[];
     // Same registered-Woo-id map admission Arm 8 builds: the image arm
     // must see an attached featured image (round-3 follow-up).
     $imageWooByRecord=[];
@@ -1668,7 +1695,7 @@ function molavi_domain_autopilot_rule_publish(array $settings,array $tables,floa
         // precise reason on the publish gate instead of a generic
         // prerequisite failure.
         $imageId=trim((string)($record['Image File ID']??''));
-        $imageReason=molavi_domain_autopilot_image_reason($id,$imageId,in_array($id,$imageWaivers,true),$imageDead,$imageSuspects,$market,$imageWooByRecord);
+        $imageReason=molavi_domain_autopilot_image_reason($id,$imageId,in_array($id,$imageWaivers,true),$imageDead,$imageSuspects,$market,$imageWooByRecord,$imageImported);
         if($imageReason!==''){
             molavi_domain_tx('pipeline',static function(SQLite3 $db)use($id,$imageReason,$now,$value,$ageDays): void {
                 molavi_domain_autopilot_hold($db,'publish',$id,$imageReason,0.0,$value,$ageDays,$now);
@@ -1782,13 +1809,14 @@ function molavi_domain_autopilot_rule_market(array $settings,array $tables,float
         $state=(string)($row['state']??'');
         if($state!=='ready') {
             if($state==='no_match')$hold('جست‌وجوی بازار نتیجه‌ای نداشت.',0.0);
-            elseif($state==='quota')$hold('سهمیهٔ جست‌وجوی امروز پر شده است.',0.0);
+            elseif($state==='quota')$hold('جست‌وجوی بازار موقتاً محدود شد؛ به‌زودی دوباره تلاش می‌شود.',0.0);
             elseif(in_array($state,['provider_auth','provider_unavailable'],true))$hold('خطای دسترسی به ارائه‌دهندهٔ قیمت بازار.',0.0);
             continue;
         }
         $quotes=molavi_domain_decode($row['candidates_json']??null);
         $priced=array_values(array_filter($quotes,static fn($quote)=>
-            (int)($quote['regular_unit_price']??$quote['unit_price']??0)>0));
+            ($quote['verification_status']??'verified')==='verified'
+            &&(int)($quote['regular_unit_price']??$quote['unit_price']??0)>0));
         // Sanity (very low regular price): a retail regular price at or
         // below the wholesale supply price cannot be a functioning regular
         // price, so it is dropped from the pick set entirely; a quote whose
@@ -1924,10 +1952,25 @@ function molavi_domain_autopilot_rule_market(array $settings,array $tables,float
             });
             $counts['shadow']++;continue;
         }
+        // Slice 3: a tolerant/fuzzy match is never auto-picked live;
+        // it surfaces for the owner instead.
+        $matchPath=function_exists('molavi_domain_auto99_rule5_quote_match_path')
+            ?molavi_domain_auto99_rule5_quote_match_path($pick,$identity):null;
+        $inputs['match_path']=$matchPath;
+        if($matchPath!=='strict') { $hold('تطابق نام قطعی نیست؛ انتخاب خودکار انجام نمی‌شود.',0.0); continue; }
         $cap=(int)($settings['cap_per_gate_per_day']??20);
         $done=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
             molavi_domain_autopilot_live_count_today($db,'market',$dayStart));
         if($done>=$cap) { $hold('سقف روزانهٔ اقدام خودکار پر شده است.',0.0); continue; }
+        // Slice 3: consecutive-auto limit per product (shared with bridge).
+        if($productId!=='') {
+            $chainLimit=max(1,(int)($settings['consecutive_auto_limit']??3));
+            $recent=(int)molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
+                (int)(molavi_domain_row($db,"SELECT COUNT(*) c FROM autopilot_log
+                    WHERE gate='market' AND product_id=? AND action='live' AND created_at>=?",
+                    [$productId,$now-7*86400])['c']??0));
+            if($recent>=$chainLimit) { $hold('چند بار پیاپی خودکار انتخاب شده؛ نوبت بررسی دستی است.',0.0); continue; }
+        }
         try {
             $event=molavi_domain_market_choose_source($subject,$pick,$sources['price']??null,(int)$now,$checked);
         } catch(MolaviWorkflowError $e) {
@@ -2128,6 +2171,9 @@ function molavi_domain_autopilot_rule_admission(array $settings,array $tables,fl
     $waivers=is_array($w=get_option('molavi_autopilot_image_waivers',[]))?$w:[];
     $dead=function_exists('molavi_dead_image_files')?molavi_dead_image_files():[];
     $suspects=function_exists('molavi_suspect_image_files')?molavi_suspect_image_files():[];
+    $importedByProduct=function_exists('molavi_domain_product_image_by_product')
+        ?molavi_domain_product_image_by_product():[];
+    if(!is_array($importedByProduct))$importedByProduct=[];
     $registered=function_exists('molavi_domain_registered_products')?molavi_domain_registered_products():[];
     $wooByRecord=[];
     $alreadyForSale=[];
@@ -2268,7 +2314,7 @@ function molavi_domain_autopilot_rule_admission(array $settings,array $tables,fl
         // sheet source file is dead (ID 53 سانی نس; round-3 follow-up).
         $imageId=trim((string)($record['Image File ID']??''));
         $waived=in_array($id,$waivers,true);
-        $imageReason=molavi_domain_autopilot_image_reason($id,$imageId,$waived,$dead,$suspects,$market,$wooByRecord);
+        $imageReason=molavi_domain_autopilot_image_reason($id,$imageId,$waived,$dead,$suspects,$market,$wooByRecord,$importedByProduct);
         if($imageReason!=='') { $fail($imageReason); continue; }
         // Arm 9: supplier availability — the owner's rule: a product from a
         // supplier message is always available unless the message explicitly
@@ -2625,10 +2671,39 @@ function molavi_domain_autopilot_api(string $method,array $query,?array $body,st
             ?molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
                 molavi_domain_conflict_digest($db,null,$settings))
             :null;
+        // The digest's price-state section (price-management package,
+        // slice 1.5): the §7 aggregated report — counts by region, holds
+        // by cause, the R3/R4 owner queue with evidence links, pipeline
+        // health, and the Dec 10 baseline reconciliation — computed from
+        // the live sheet tables (cached 5 minutes, the same helper the
+        // dashboard uses). The 09:25 digest worker reads this field and
+        // renders §7's four sections from the snapshot. The owner queue
+        // is the LIVE open queue — it lists every morning until the
+        // product is resolved, like conflict_digest's unresolved
+        // section — so no watch advances it and no POST follows. Null
+        // when the price-state module is not loaded; the GET never fails
+        // for a missing module.
+        $priceStateDigest=function_exists('molavi_domain_price_state_live_section')
+            ?molavi_domain_price_state_live_section()
+            :null;
+        // Slice 3: lookup->tracked bridge status + today's live gate
+        // counts (g3/g4 actions, gA admissions) for the digest.
+        $bridgeDigest=function_exists('molavi_domain_price_bridge_status')
+            ?molavi_domain_price_bridge_status((int)microtime(true)):null;
+        $gateLive=molavi_domain_read('pipeline',static function(SQLite3 $db)use($dayStart): array {
+            $count=static fn(string $gate): int=>(int)(molavi_domain_row($db,
+                "SELECT COUNT(*) c FROM autopilot_log WHERE gate=? AND action='live' AND created_at>=?",
+                [$gate,$dayStart])['c']??0);
+            return ['g3_supplier_price'=>$count('supplier_price'),'g4_market'=>$count('market'),
+                'gA_admissions'=>(int)(molavi_domain_row($db,
+                    "SELECT COUNT(*) c FROM autopilot_log WHERE gate='admission' AND action='live'
+                     AND result='admitted' AND created_at>=?",[$dayStart])['c']??0)];
+        });
         return ['ok'=>true,'settings'=>$settings,'rules'=>$rules,'log'=>$log,'holds'=>$holds,
             'admission_evidence'=>$evidence,'ticks'=>$ticks,'digest_watches'=>$watches,
             'admission_rollout'=>$rollout,'risk_digest'=>$riskDigest,'match_digest'=>$matchDigest,
-            'conflict_digest'=>$conflictDigest,
+            'conflict_digest'=>$conflictDigest,'price_state_digest'=>$priceStateDigest,
+            'price_bridge_digest'=>$bridgeDigest,'gate_live_today'=>$gateLive,
             'unreviewed_decisions'=>$unreviewed];
     }
     if($method!=='POST'||!is_array($body))molavi_domain_fail('invalid_body',400);

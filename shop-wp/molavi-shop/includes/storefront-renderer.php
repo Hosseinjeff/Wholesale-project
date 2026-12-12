@@ -216,66 +216,6 @@ function molavi_storefront_card_product_name(\WC_Product $product, string $suppl
     return $name !== '' ? $name : ($originalName !== '' ? $originalName : 'کالا');
 }
 
-/** Return the five best currently eligible product discounts for the selected buyer type. */
-function molavi_storefront_featured_products(array $products, string $buyerType): array
-{
-    $featured = [];
-    foreach ($products as $product) {
-        if (!$product instanceof \WC_Product) {
-            continue;
-        }
-        $curve = molavi_curve($product);
-        $profile = molavi_product_profile($product);
-        $discount = (float) molavi_profile_curve($curve, $profile, $buyerType)['max'];
-        if ($discount <= 0) {
-            continue;
-        }
-        $featured[] = ['product' => $product, 'discount' => $discount];
-    }
-    usort($featured, static function (array $left, array $right): int {
-        $rate = $right['discount'] <=> $left['discount'];
-        if ($rate !== 0) {
-            return $rate;
-        }
-        return strcasecmp($left['product']->get_name(), $right['product']->get_name());
-    });
-    return array_slice($featured, 0, 5);
-}
-
-function molavi_render_featured_storefront_product(\WC_Product $product, float $maxDiscount, array $quote): void
-{
-    $id = $product->get_id();
-    $supplier = trim((string) $product->get_meta('_molavi_supplier'));
-    $name = molavi_storefront_card_product_name($product, $supplier);
-    $curve = molavi_curve($product);
-    $shelf = (int) $curve['shelf'];
-    $unit = (int) ($quote['units'][(string) $id] ?? molavi_price_for_product($product)['price']);
-    $qty = molavi_cart_qty($id);
-    $image = $product->get_image('woocommerce_thumbnail', [
-        'alt' => $name,
-        'loading' => 'eager',
-    ]);
-    $url = $product->get_permalink();
-    ?>
-    <article class="molavi-featured-product" data-molavi-featured-product="<?php echo esc_attr((string) $id); ?>">
-        <a class="molavi-featured-image" href="<?php echo esc_url($url); ?>" tabindex="-1" aria-hidden="true"><?php echo wp_kses_post($image); ?></a>
-        <div class="molavi-featured-copy">
-            <span class="molavi-featured-discount">تا <?php echo esc_html(molavi_percent($maxDiscount)); ?> تخفیف</span>
-            <h3><a href="<?php echo esc_url($url); ?>"><?php echo esc_html($name); ?></a></h3>
-            <p>بیشترین تخفیف قابل دریافت در فهرست است؛ نرخ نهایی با نوع خرید و مبلغ سبد محاسبه می‌شود.</p>
-            <div class="molavi-featured-prices">
-                <?php if ($shelf > $unit): ?><s><?php echo esc_html(molavi_toman($shelf)); ?></s><?php endif; ?>
-                <strong><?php echo esc_html(molavi_toman($unit)); ?></strong>
-                <span>قیمت فعلی</span>
-            </div>
-        </div>
-        <button type="button" class="molavi-featured-action" data-molavi-recommendation-product="<?php echo esc_attr((string) $id); ?>">
-            <?php echo esc_html($qty > 0 ? 'افزایش یک گام' : 'افزودن به سبد'); ?>
-        </button>
-    </article>
-    <?php
-}
-
 function molavi_render_storefront_card(\WC_Product $product, array $quote): void
 {
     $id = $product->get_id();
@@ -336,6 +276,10 @@ function molavi_render_storefront_card(\WC_Product $product, array $quote): void
                 <div class="molavi-card-facts">
                     <div class="molavi-step-note"><span class="molavi-order-units" data-molavi-order-units data-household-unit="<?php echo esc_attr((string) $profile['household_unit']); ?>" data-shop-unit="<?php echo esc_attr((string) $profile['shop_unit']); ?>" title="خانوار <?php echo esc_attr(molavi_digits((string) $profile['household_unit'])); ?> عدد؛ فروشگاه <?php echo esc_attr(molavi_digits((string) $profile['shop_unit'])); ?> عدد">گام سفارش: <strong data-molavi-step-value><?php echo esc_html(molavi_digits((string) $profile[$buyerType . '_unit'])); ?> عدد</strong></span>
                     <?php if ($category !== ''): ?><span class="molavi-card-category"<?php echo $invalidStep ? ' hidden' : ''; ?>><?php echo esc_html($category); ?></span><?php endif; ?>
+                    <details class="molavi-card-step-help">
+                        <summary aria-label="توضیح گام سفارش" title="توضیح گام سفارش"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg></summary>
+                        <div class="molavi-card-step-popover">گام سفارش تعداد هر بار افزودن یا کم‌کردن کالا را مشخص می‌کند. با تغییر نوع خرید، تعداد فعلی حفظ می‌شود؛ برای هماهنگ‌کردنش «اصلاح تعداد» را انتخاب کنید.</div>
+                    </details>
                     <div class="molavi-card-step-warning" data-molavi-card-step-warning<?php echo $invalidStep ? '' : ' hidden'; ?> role="status" aria-live="polite">
                         <span data-molavi-card-step-warning-text><?php echo $invalidStep ? esc_html('تعداد ' . molavi_digits((string) $qty) . ' · گام ' . molavi_digits((string) $min)) : ''; ?></span>
                     </div>

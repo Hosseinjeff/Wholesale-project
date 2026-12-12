@@ -177,6 +177,73 @@ function molavi_domain_telegram_fetch_detailed(string $url): array {
 }
 
 /**
+ * Ask the host to fetch a supplier-post photo (POST /pipeline/telegram-photo).
+ * WordPress cannot fetch t.me itself (staging blocks all outbound HTTP
+ * except the bridge host), and /media/file/<id> cannot serve these photos
+ * (Telegram file_ids are per-bot). The host fetches the post's embed page,
+ * extracts the photo URL, downloads the bytes, and returns them base64;
+ * the caller (product-images.php) stores them once in WP media.
+ *
+ * Returns ['ok'=>true, 'status'=>int, 'photo_url'=>string|null,
+ * 'mime'=>string|null, 'bytes_b64'=>string|null] when the host SERVED
+ * the photo request, ['ok'=>false, 'transport'=>false, 'code'=>string]
+ * when the host served it but the post has no fetchable photo
+ * (no_photo, fetch_failed, invalid_bytes, ... — a per-post result), or
+ * ['ok'=>false, 'transport'=>true, 'code'=>string] when the FETCH
+ * SERVICE itself failed (bridge unconfigured, WP_Error, non-200,
+ * invalid JSON, host ok=false). Callers must treat a transport failure
+ * as a global pause, not as a per-photo failure: host down must not
+ * read as 138 broken photos. Never throws, never logs the bridge token.
+ */
+function molavi_domain_telegram_photo_detailed(string $url): array {
+    try {
+        if ($url === '') return ['ok' => false, 'transport' => true, 'code' => 'empty_url'];
+        $bridge = molavi_domain_railway_bridge();
+        if ($bridge === null) return ['ok' => false, 'transport' => true, 'code' => 'bridge_unconfigured'];
+        [$base, $token] = $bridge;
+        $body = wp_json_encode(['url' => $url]);
+        if (!is_string($body)) return ['ok' => false, 'transport' => true, 'code' => 'bad_request'];
+        $requestUrl = rtrim($base, '/') . '/pipeline/telegram-photo';
+        $exception = molavi_domain_railway_http_exception('/pipeline/telegram-photo');
+        add_filter('pre_http_request', $exception, PHP_INT_MAX, 3);
+        try {
+            $response = wp_safe_remote_post($requestUrl, [
+                'timeout' => 60,
+                'redirection' => 0,
+                'headers' => [
+                    'X-Molavi-Reference-Token' => $token,
+                    'X-Molavi-Actor' => molavi_domain_railway_actor(),
+                    'Content-Type' => 'application/json',
+                ],
+                'body' => $body,
+            ]);
+        } finally {
+            remove_filter('pre_http_request', $exception, PHP_INT_MAX);
+        }
+        if (is_wp_error($response)) return ['ok' => false, 'transport' => true, 'code' => 'http_error'];
+        if ((int) wp_remote_retrieve_response_code($response) !== 200) return ['ok' => false, 'transport' => true, 'code' => 'http_' . (int) wp_remote_retrieve_response_code($response)];
+        $data = json_decode((string) wp_remote_retrieve_body($response), true);
+        if (!is_array($data)) return ['ok' => false, 'transport' => true, 'code' => 'bad_response'];
+        if (($data['ok'] ?? false) !== true) {
+            $code = $data['error'] ?? 'photo_failed';
+            if (!is_string($code) || $code === '') $code = 'photo_failed';
+            return ['ok' => false, 'transport' => false, 'code' => $code];
+        }
+        $status = $data['status'] ?? null;
+        if (!is_int($status)) return ['ok' => false, 'transport' => true, 'code' => 'bad_response'];
+        $photoUrl = $data['photo_url'] ?? null;
+        if ($photoUrl !== null && !is_string($photoUrl)) return ['ok' => false, 'transport' => true, 'code' => 'bad_response'];
+        $mime = $data['mime'] ?? null;
+        if ($mime !== null && !is_string($mime)) return ['ok' => false, 'transport' => true, 'code' => 'bad_response'];
+        $b64 = $data['bytes_b64'] ?? null;
+        if ($b64 !== null && !is_string($b64)) return ['ok' => false, 'transport' => true, 'code' => 'bad_response'];
+        return ['ok' => true, 'transport' => false, 'status' => $status, 'photo_url' => $photoUrl, 'mime' => $mime, 'bytes_b64' => $b64];
+    } catch (Throwable $e) {
+        return ['ok' => false, 'transport' => true, 'code' => 'exception'];
+    }
+}
+
+/**
  * Ask Railway to fetch a t.me URL and extract the message text
  * (POST /pipeline/telegram-fetch). Thin wrapper over
  * molavi_domain_telegram_fetch_detailed: returns

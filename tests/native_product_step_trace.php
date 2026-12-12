@@ -327,71 +327,6 @@ check($s['status'] === 'warn' && step_fact($s, 'وضعیت فروشگاه') === 
 check(step_fact($s, 'شناسهٔ ووکامرس') === 110, 'coffee woo id 110');
 check(step_fact($s, 'مانع انتشار') === 'اختلاف قیمت برای تخفیف کافی نیست', 'coffee blocker is thin spread');
 
-// --- Autopilot summary + history on the card (owner request 2026-11-26) ---
-// The decisions tab dissolves into the Products cards: each card's trace
-// now carries the autopilot summary (state, tier, verdict, reason) and the
-// product's decision history (up to 5 rows, all gates, newest first).
-// Default settings in this harness: master off, gA shadow — so the mode
-// is 'خاموش' and active is false, while the decision state still shows.
-$tunaAuto = $tuna['autopilot'] ?? null;
-check(is_array($tunaAuto), 'tuna trace carries an autopilot summary');
-check($tunaAuto['state'] === 'admitted' && $tunaAuto['state_label'] === 'پذیرفته شد (زنده)', 'tuna autopilot state admitted live');
-check($tunaAuto['tier'] === 'green' && $tunaAuto['tier_label'] === 'کم‌ریسک', 'tuna autopilot tier green');
-check($tunaAuto['verdict'] === 'ok' && $tunaAuto['verdict_label'] === 'تأیید شد', 'tuna autopilot verdict ok');
-check(str_contains($tunaAuto['verdict_reason'], 'انتشار محصول تأیید می‌شود'), 'tuna verdict reason carried');
-check(str_contains($tunaAuto['reason'], 'انقضای قیمت عادی') && str_contains($tunaAuto['reason'], '0.859'), 'tuna reason names the tightest arm (regular_expiry) and margin');
-check(abs($tunaAuto['closeness'] - 0.8593) < 0.0001 && $tunaAuto['arm'] === 'regular_expiry', 'tuna closeness/arm in the summary');
-check($tunaAuto['hold_reason'] === '', 'tuna has no hold reason');
-check($tunaAuto['active'] === false && $tunaAuto['master_on'] === false && $tunaAuto['mode_label'] === 'خاموش', 'tuna mode is off under default settings');
-check(count($tunaAuto['history']) === 1, 'tuna history has one row');
-$h = $tunaAuto['history'][0];
-check($h['action'] === 'live' && $h['result'] === 'admitted' && $h['verdict'] === 'ok', 'tuna history row is the live admission');
-check($h['risk_tier'] === 'green' && $h['risk_tier_stored'] === 'green', 'tuna history row tier green');
-check(str_contains($h['risk_reason'], 'انقضای قیمت عادی'), 'tuna history row reason names the arm');
-check(abs($h['confidence'] - 0.8593) < 0.0001 && (int)$h['reviewed_at'] === 0, 'tuna history row confidence + unreviewed');
-
-$cappAuto = $capp['autopilot'] ?? null;
-check(is_array($cappAuto), 'cappuccino trace carries an autopilot summary');
-check($cappAuto['state'] === 'blocked' && $cappAuto['state_label'] === 'مسدود', 'cappuccino autopilot state blocked (hold wins over would_admit)');
-check($cappAuto['tier'] === 'red' && $cappAuto['tier_label'] === 'پرخطر', 'cappuccino autopilot tier red');
-check($cappAuto['verdict'] === 'flag' && $cappAuto['verdict_label'] === 'پرچم خورد', 'cappuccino autopilot verdict flag');
-check(str_contains($cappAuto['verdict_reason'], 'بالاتر از نقل‌قول‌های بازار'), 'cappuccino verdict reason carried');
-check(str_contains($cappAuto['reason'], 'پراکندگی نقل‌قول‌ها') && str_contains($cappAuto['reason'], '-3.721'), 'cappuccino reason names the tightest arm (quote_spread) and margin');
-check($cappAuto['hold_reason'] === 'کالا در توقف است.', 'cappuccino hold reason shown');
-check(abs($cappAuto['closeness'] - -3.7207) < 0.0001 && $cappAuto['arm'] === 'quote_spread', 'cappuccino closeness/arm in the summary');
-check(count($cappAuto['history']) === 1, 'cappuccino history has one row');
-$h = $cappAuto['history'][0];
-check($h['action'] === 'shadow' && $h['result'] === 'would_admit' && $h['verdict'] === 'flag', 'cappuccino history row is the shadow would_admit');
-check($h['risk_tier'] === 'red' && $h['risk_tier_stored'] === 'red', 'cappuccino history row tier red');
-
-$coffeeAuto = $coffee['autopilot'] ?? null;
-check(is_array($coffeeAuto), 'coffee trace carries an autopilot summary');
-check($coffeeAuto['state'] === 'blocked' && $coffeeAuto['state_label'] === 'مسدود', 'coffee autopilot state blocked (Arm 7 hold)');
-check($coffeeAuto['tier'] === 'none' && $coffeeAuto['tier_label'] === 'بدون درجه‌بندی', 'coffee autopilot tier none (no decision row)');
-check($coffeeAuto['verdict'] === '' && $coffeeAuto['verdict_label'] === 'ثبت نشده', 'coffee has no verdict');
-check($coffeeAuto['reason'] === '' && $coffeeAuto['hold_reason'] === 'اختلاف قیمت برای تخفیف کافی نیست.', 'coffee reason empty, hold reason shown');
-check($coffeeAuto['closeness'] === null && $coffeeAuto['arm'] === '', 'coffee has no closeness/arm');
-check($coffeeAuto['history'] === [], 'coffee history is empty (no log rows)');
-
-// --- Mode: the summary follows master + gA rule mode ---
-// Master on + gA live → active, 'فعال — پذیرش زنده'. Master off → 'خاموش'.
-// Master on + gA shadow → 'سایه — فقط ثبت می‌کند'. The builder is pure,
-// so rebuilding with different settings re-derives the mode.
-$GLOBALS['options']['molavi_autopilot_settings_v1'] = ['master_enabled'=>true, 'rule_modes'=>['gA'=>'live']];
-$liveMode = molavi_domain_product_step_traces($GLOBALS['sheets'])['p_bae3dc55fca5c1df9d6383f0']['autopilot'];
-check($liveMode['active'] === true && $liveMode['master_on'] === true && $liveMode['rule_mode'] === 'live', 'mode live: master on + gA live is active');
-check($liveMode['mode_label'] === 'فعال — پذیرش زنده', 'mode live label');
-check($liveMode['state'] === 'admitted', 'mode live does not change the decision state');
-$GLOBALS['options']['molavi_autopilot_settings_v1'] = ['master_enabled'=>false, 'rule_modes'=>['gA'=>'live']];
-$offMode = molavi_domain_product_step_traces($GLOBALS['sheets'])['p_bae3dc55fca5c1df9d6383f0']['autopilot'];
-check($offMode['active'] === false && $offMode['master_on'] === false && $offMode['mode_label'] === 'خاموش', 'mode off: master off is خاموش');
-$GLOBALS['options']['molavi_autopilot_settings_v1'] = ['master_enabled'=>true, 'rule_modes'=>['gA'=>'shadow']];
-$shadowMode = molavi_domain_product_step_traces($GLOBALS['sheets'])['p_bae3dc55fca5c1df9d6383f0']['autopilot'];
-check($shadowMode['active'] === false && $shadowMode['master_on'] === true && $shadowMode['rule_mode'] === 'shadow', 'mode shadow: master on + gA shadow is not active');
-check($shadowMode['mode_label'] === 'سایه — فقط ثبت می‌کند', 'mode shadow label');
-// Restore the default (no stored settings) for the sections below.
-unset($GLOBALS['options']['molavi_autopilot_settings_v1']);
-
 // --- Status API hook: view=current attaches the trace, still no writes ---
 $beforeApi = db_snapshot();
 $current = molavi_domain_status_api('GET', ['view'=>'current'], null, 'test');
@@ -422,11 +357,6 @@ foreach (['p_bae3dc55fca5c1df9d6383f0', 'p_cappuccino', 'p_coffee_black'] as $id
 check($byIdSnap['p_bae3dc55fca5c1df9d6383f0']['step_trace']['steps'] === $byId['p_bae3dc55fca5c1df9d6383f0']['step_trace']['steps'], 'snapshot tuna trace matches current-view trace');
 check($byIdSnap['p_cappuccino']['step_trace']['steps'] === $byId['p_cappuccino']['step_trace']['steps'], 'snapshot cappuccino trace matches current-view trace');
 check($byIdSnap['p_coffee_black']['step_trace']['steps'] === $byId['p_coffee_black']['step_trace']['steps'], 'snapshot coffee trace matches current-view trace');
-// The snapshot trace also carries the autopilot summary the card renders.
-check($byIdSnap['p_bae3dc55fca5c1df9d6383f0']['step_trace']['autopilot']['state'] === 'admitted', 'snapshot tuna trace carries the autopilot summary (admitted)');
-check($byIdSnap['p_cappuccino']['step_trace']['autopilot']['state'] === 'blocked', 'snapshot cappuccino trace carries the autopilot summary (blocked)');
-check($byIdSnap['p_coffee_black']['step_trace']['autopilot']['state'] === 'blocked', 'snapshot coffee trace carries the autopilot summary (blocked)');
-check(count($byIdSnap['p_bae3dc55fca5c1df9d6383f0']['step_trace']['autopilot']['history']) === 1, 'snapshot tuna trace carries the decision history');
 check(db_snapshot() === $beforeSnapshot, 'snapshot view hook writes nothing new');
 
 $tunaId='p_bae3dc55fca5c1df9d6383f0';

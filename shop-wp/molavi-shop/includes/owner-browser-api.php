@@ -252,7 +252,18 @@ function molavi_owner_workflow_proxy_ajax(): void {
                         $pricing[]=$watch;
                     }else $native[]=$watch;
                 }
-                $report=molavi_discount_activity(molavi_domain_dashboard_activity(null,$native),$pricing);
+                // Price-management package, Slice 1.5: the dashboard carries
+                // the live price-state section (real sheet tables, cached
+                // 5 minutes in molavi_domain_price_state_live_section, so
+                // this 7–30s poll never re-fetches Sheets or re-scans).
+                // When the module is not loaded, the call is unchanged and
+                // no new key appears.
+                $priceState = null;
+                if (function_exists('molavi_domain_price_state_live_section')) {
+                    try { $priceState = molavi_domain_price_state_live_section(); }
+                    catch (Throwable $e) { $priceState = ['ok' => false, 'error' => 'price_state_unavailable']; }
+                }
+                $report = molavi_discount_activity(molavi_domain_dashboard_activity(null, $native, null, [], $priceState), $pricing);
             }
         } catch (MolaviWorkflowError $error) {
             wp_send_json(['ok'=>false,'error'=>$error->getMessage()],$error->status);

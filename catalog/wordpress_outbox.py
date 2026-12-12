@@ -143,7 +143,3 @@ def drain_wordpress_workflow_outbox(
             result["error"] = "outbox_receipt_unreachable"
     return result
 
-
-def drain_sheet_conflict_outbox(site_url, bridge_token, process_command, **kwargs):
-    """Backward-compatible name for the first outbox consumer release."""
-    return drain_wordpress_workflow_outbox(site_url, bridge_token, process_command, **kwargs)
