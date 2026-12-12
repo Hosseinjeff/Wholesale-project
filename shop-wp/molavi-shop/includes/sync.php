@@ -137,6 +137,9 @@ function molavi_product_has_featured_image(int $productId): bool
 //     file, working store image);
 //   * the row carries a market photo, which upsert attaches as the
 //     featured image in the same pass;
+//   * slice 4: the row carries an imported photo matched to the same
+//     supplier post (dead source file, bytes already in WP media),
+//     which upsert likewise attaches in the same pass;
 //   * the sheet image may still attach (present, not dead, not suspect);
 //   * or the owner explicitly waived this product's missing picture
 //     (waiver excuses a missing image only, never a dead/suspect one).
@@ -149,6 +152,9 @@ function molavi_product_image_gate(int $productId, array $clean, array $dead, ar
         return ['usable' => true, 'reason' => ''];
     }
     if (!empty($clean['market_image_id'])) {
+        return ['usable' => true, 'reason' => ''];
+    }
+    if (!empty($clean['imported_image_id'])) {
         return ['usable' => true, 'reason' => ''];
     }
     $verdict = molavi_image_gate_verdict((string) ($clean['image'] ?? ''), $waived, $dead, $suspects);
@@ -461,6 +467,7 @@ function molavi_clean_product(array $row): ?array
         $image = '';
     }
     $marketImage = max(0, (int) ($row['market_image_id'] ?? 0));
+    $importedImage = max(0, (int) ($row['imported_image_id'] ?? 0));
     $key = trim((string) ($row['key'] ?? ''));
     if ($key === '') {
         $key = molavi_name_key($name);
@@ -502,6 +509,7 @@ function molavi_clean_product(array $row): ?array
         'reference_review_reason' => mb_substr(trim(wp_strip_all_tags((string) ($row['reference_review_reason'] ?? ''))), 0, 500),
         'image' => $image,
         'market_image_id' => $marketImage && wp_attachment_is_image($marketImage) ? $marketImage : null,
+        'imported_image_id' => $importedImage && wp_attachment_is_image($importedImage) ? $importedImage : null,
         'status' => $status,
         'supplier_availability' => in_array(($row['supplier_availability'] ?? ''), ['instock', 'outofstock'], true) ? $row['supplier_availability'] : 'unknown',
         'source_record_id' => $sourceRecordId,
@@ -601,6 +609,8 @@ function molavi_catalog_product_matches(WC_Product $product, array $clean, int $
         || (string) $product->get_short_description('edit') !== ''
         || ($clean['market_image_id'] && ((int) $product->get_meta('_molavi_owner_market_image_id', true) !== $clean['market_image_id']
             || (int) $product->get_image_id('edit') !== $clean['market_image_id']))
+        || (!empty($clean['imported_image_id']) && !$clean['market_image_id']
+            && (int) $product->get_image_id('edit') !== $clean['imported_image_id'])
         || (string) $product->get_stock_status('edit') !== $stockStatus
         || (string) $product->get_sku('edit') === '') {
         return false;
@@ -699,6 +709,12 @@ function molavi_upsert_product(int $productId, array $clean, ?bool &$changed = n
     if ($clean['market_image_id']) {
         $product->set_image_id($clean['market_image_id']);
         $product->update_meta_data('_molavi_owner_market_image_id', $clean['market_image_id']);
+        $product->delete_meta_data('_molavi_image_id');
+    } elseif (!empty($clean['imported_image_id'])) {
+        // Slice 4: attach the imported supplier-post photo the dead-image
+        // hold settled on, so the shopper sees the real picture.
+        $product->set_image_id($clean['imported_image_id']);
+        $product->update_meta_data('_molavi_imported_image_id', $clean['imported_image_id']);
         $product->delete_meta_data('_molavi_image_id');
     }
     $product->update_meta_data('_molavi_market_shelf_toman', $shelf);
@@ -874,6 +890,13 @@ function molavi_mark_product_held(int $productId, array $clean): bool
     if ($clean['market_image_id'] && (int) get_post_thumbnail_id($productId) !== $clean['market_image_id']
         && set_post_thumbnail($productId, $clean['market_image_id'])) {
         update_post_meta($productId, '_molavi_owner_market_image_id', $clean['market_image_id']);
+        delete_post_meta($productId, '_molavi_image_id');
+        $changed = true;
+    }
+    if (!empty($clean['imported_image_id']) && !$clean['market_image_id']
+        && (int) get_post_thumbnail_id($productId) !== $clean['imported_image_id']
+        && set_post_thumbnail($productId, $clean['imported_image_id'])) {
+        update_post_meta($productId, '_molavi_imported_image_id', $clean['imported_image_id']);
         delete_post_meta($productId, '_molavi_image_id');
         $changed = true;
     }

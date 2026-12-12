@@ -28,10 +28,13 @@
  * - Fail-closed: a photo that cannot be fetched stays exactly as it
  *   is — the card keeps its current behaviour (letter badge), never an
  *   invented or placeholder image.
- * - This file never clears dead-image flags and never touches holds,
- *   gates, or the publish path. The 20 dead-image holds are unchanged
- *   by this fix; the Dec 5 recheck / fresh-photo path still governs
- *   them. The 3 products with no photo id at all are out of scope.
+ * - This file never clears dead-image flags and never touches prices.
+ *   Slice 4 (2026-12-12, god-permission call): an imported photo matched
+ *   to the product's current post photo settles the dead-image hold —
+ *   the settlement judgement lives in the projection / apply gate /
+ *   admission arm; this file only supplies the matched-attachment
+ *   evidence (molavi_domain_product_image_imported_attachment). No
+ *   picture at all still means no publish, absolute.
  * - The fetch is an injected seam ($fetch callable returning bytes),
  *   exactly like the link check's fetch seam, so the live route can be
  *   swapped without touching the import, dedupe, or storage code.
@@ -247,6 +250,31 @@ function molavi_domain_product_image_url_for_product(string $productId, string $
         return '';
     }
     return (string) $entry['url'];
+}
+
+/** Slice 4 settlement evidence (pure): the WP-media attachment id of an
+ * imported photo matched to the product's CURRENT post photo, or 0.
+ * Matched means the by-product entry was imported for exactly this
+ * file_id (the same supplier post photo the sheet still references),
+ * with a real attachment and URL stored. A changed photo, a missing
+ * entry, or an entry without an attachment settles nothing — the
+ * dead-image hold stands. This is the one judgement the projection,
+ * the apply gate, the admission arm and the price-state photo
+ * dimension all share, so they can never disagree. */
+function molavi_domain_product_image_imported_attachment(string $productId, string $fileId, array $byProduct): int
+{
+    if ($productId === '' || $fileId === '' || !preg_match('/^[A-Za-z0-9_-]{8,300}$/', $fileId)) {
+        return 0;
+    }
+    $entry = $byProduct[$productId] ?? null;
+    if (!is_array($entry) || (string) ($entry['file_id'] ?? '') !== $fileId) {
+        return 0;
+    }
+    $attachmentId = (int) ($entry['attachment_id'] ?? 0);
+    if ($attachmentId <= 0 || trim((string) ($entry['url'] ?? '')) === '') {
+        return 0;
+    }
+    return $attachmentId;
 }
 
 /** Record one imported photo in both maps. Both keys (unique id and

@@ -24,7 +24,8 @@ $root=__DIR__.'/../shop-wp/molavi-shop/runtime-host/';
 foreach(['state-host','domain-core','domain-schemas','domain-bot-capabilities','domain-dashboard-activity',
     'domain-reference-scheduler','domain-market-prices','domain-reference-parser','domain-products',
     'domain-publication-recovery','domain-reconciliation','domain-sale-offers','domain-market-agreement',
-    'domain-publisher','domain-price-state','domain-price-reread','domain-price-bridge'] as $part) require $root.'molavi-'.$part.'.php';
+    'domain-publisher','domain-price-state','domain-price-reread','domain-price-bridge',
+    'domain-product-images','domain-autopilot'] as $part) require $root.'molavi-'.$part.'.php';
 function check_price_state(bool $condition,string $label): void {
     if(!$condition)throw new RuntimeException($label);
     $GLOBALS['passed']=($GLOBALS['passed']??0)+1;echo 'PASS '.$label."\n";
@@ -377,4 +378,35 @@ molavi_domain_price_bridge_receipt(['at'=>$now,'product_id'=>'p-bridge','result'
 $bridgeStatus=molavi_domain_price_bridge_status($now);
 check_price_state(($bridgeStatus['promoted_today']??0)===1&&($bridgeStatus['receipts_total']??0)===1,
     'bridge receipt ring counts today promotions');
+// 19 — Slice 4: imported photo matched to the same post settles the
+// dead-image hold; renewal stays evidence-only (no auto-renewal).
+$importedStore=['p-photo'=>['key'=>'tg:u1','file_id'=>'A-dead123','unique_id'=>'u1',
+    'attachment_id'=>4242,'url'=>'https://staging.example/wp-content/uploads/tea.jpg','imported_at'=>$now-3600]];
+check_price_state(molavi_domain_product_image_imported_attachment('p-photo','A-dead123',$importedStore)===4242,
+    'imported photo matched to current file_id settles (attachment returned)');
+check_price_state(molavi_domain_product_image_imported_attachment('p-photo','A-other99',$importedStore)===0,
+    'imported photo for a different post photo settles nothing');
+check_price_state(molavi_domain_product_image_imported_attachment('p-none','A-dead123',$importedStore)===0,
+    'no imported entry settles nothing');
+check_price_state(molavi_domain_product_image_imported_attachment('p-photo','',$importedStore)===0,
+    'missing sheet photo settles nothing (no picture, no publish)');
+$noAttachStore=['p-photo'=>['file_id'=>'A-dead123','unique_id'=>'u1','attachment_id'=>0,'url'=>'']];
+check_price_state(molavi_domain_product_image_imported_attachment('p-photo','A-dead123',$noAttachStore)===0,
+    'imported entry without attachment/url settles nothing');
+$settledPhoto=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['photo_downloadable'=>false,'photo_imported'=>true]),$now);
+check_price_state($settledPhoto['dimensions']['photo']['level']==='green'
+    &&$settledPhoto['dimensions']['photo']['value']==='present'&&$settledPhoto['region']==='R1',
+    'photo dimension: imported-matched settles undownloadable file to green');
+$deadSet=['A-dead123'=>true];
+check_price_state(molavi_domain_autopilot_image_reason('p-photo','A-dead123',false,$deadSet,[],[],[],$importedStore)==='',
+    'admission arm: dead file with matched import passes');
+check_price_state(molavi_domain_autopilot_image_reason('p-photo','A-dead123',false,$deadSet,[],[],[])!=='',
+    'admission arm: dead file without matched import still holds');
+check_price_state(molavi_domain_autopilot_image_reason('p-photo','',false,$deadSet,[],[],[],$importedStore)!=='',
+    'admission arm: missing photo still holds even with an import entry');
+$notRenewed=molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['regular_state'=>'expired','regular_expires_at'=>$now-3600,'offer_expires_at'=>$now-3600]),$now);
+check_price_state($notRenewed['region']==='R2'&&$notRenewed['binding_cause']==='regular_expired',
+    'renewal: expired regular price is never auto-renewed (fresh read only)');
 echo 'PRICE_STATE PASS '.($GLOBALS['passed']??0)." FAIL 0\n";

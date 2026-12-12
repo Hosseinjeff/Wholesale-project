@@ -1273,8 +1273,13 @@ function molavi_domain_autopilot_publish_spread_inputs(int $cost,int $regular): 
 // and the projection's on-shelf carve-out, which already encode this
 // rule — the autopilot arms were the only judges that did not. A waiver
 // still excuses a MISSING image only, never a dead/suspect one.
-function molavi_domain_autopilot_image_reason(string $productId,string $imageId,bool $waived,array $dead,array $suspects,array $market,array $wooByRecord): string {
+function molavi_domain_autopilot_image_reason(string $productId,string $imageId,bool $waived,array $dead,array $suspects,array $market,array $wooByRecord,array $importedByProduct=[]): string {
     if((int)($market[$productId]['photo']['attachment_id']??0)>0)return '';
+    // Slice 4: an imported photo matched to the current post photo
+    // settles the dead-image hold here exactly as in the projection
+    // and the apply gate — one judgement, never three.
+    if($imageId!==''&&function_exists('molavi_domain_product_image_imported_attachment')
+        &&molavi_domain_product_image_imported_attachment($productId,$imageId,$importedByProduct)>0)return '';
     $wooId=(int)($wooByRecord[$productId]??0);
     if($wooId>0&&function_exists('molavi_product_has_featured_image')&&molavi_product_has_featured_image($wooId))return '';
     if($imageId===''&&!$waived)return 'تصویر کالا نیست.';
@@ -1645,6 +1650,9 @@ function molavi_domain_autopilot_rule_publish(array $settings,array $tables,floa
     $imageWaivers=is_array($w=get_option('molavi_autopilot_image_waivers',[]))?$w:[];
     $imageDead=function_exists('molavi_dead_image_files')?molavi_dead_image_files():[];
     $imageSuspects=function_exists('molavi_suspect_image_files')?molavi_suspect_image_files():[];
+    $imageImported=function_exists('molavi_domain_product_image_by_product')
+        ?molavi_domain_product_image_by_product():[];
+    if(!is_array($imageImported))$imageImported=[];
     // Same registered-Woo-id map admission Arm 8 builds: the image arm
     // must see an attached featured image (round-3 follow-up).
     $imageWooByRecord=[];
@@ -1687,7 +1695,7 @@ function molavi_domain_autopilot_rule_publish(array $settings,array $tables,floa
         // precise reason on the publish gate instead of a generic
         // prerequisite failure.
         $imageId=trim((string)($record['Image File ID']??''));
-        $imageReason=molavi_domain_autopilot_image_reason($id,$imageId,in_array($id,$imageWaivers,true),$imageDead,$imageSuspects,$market,$imageWooByRecord);
+        $imageReason=molavi_domain_autopilot_image_reason($id,$imageId,in_array($id,$imageWaivers,true),$imageDead,$imageSuspects,$market,$imageWooByRecord,$imageImported);
         if($imageReason!==''){
             molavi_domain_tx('pipeline',static function(SQLite3 $db)use($id,$imageReason,$now,$value,$ageDays): void {
                 molavi_domain_autopilot_hold($db,'publish',$id,$imageReason,0.0,$value,$ageDays,$now);
@@ -2163,6 +2171,9 @@ function molavi_domain_autopilot_rule_admission(array $settings,array $tables,fl
     $waivers=is_array($w=get_option('molavi_autopilot_image_waivers',[]))?$w:[];
     $dead=function_exists('molavi_dead_image_files')?molavi_dead_image_files():[];
     $suspects=function_exists('molavi_suspect_image_files')?molavi_suspect_image_files():[];
+    $importedByProduct=function_exists('molavi_domain_product_image_by_product')
+        ?molavi_domain_product_image_by_product():[];
+    if(!is_array($importedByProduct))$importedByProduct=[];
     $registered=function_exists('molavi_domain_registered_products')?molavi_domain_registered_products():[];
     $wooByRecord=[];
     $alreadyForSale=[];
@@ -2303,7 +2314,7 @@ function molavi_domain_autopilot_rule_admission(array $settings,array $tables,fl
         // sheet source file is dead (ID 53 سانی نس; round-3 follow-up).
         $imageId=trim((string)($record['Image File ID']??''));
         $waived=in_array($id,$waivers,true);
-        $imageReason=molavi_domain_autopilot_image_reason($id,$imageId,$waived,$dead,$suspects,$market,$wooByRecord);
+        $imageReason=molavi_domain_autopilot_image_reason($id,$imageId,$waived,$dead,$suspects,$market,$wooByRecord,$importedByProduct);
         if($imageReason!=='') { $fail($imageReason); continue; }
         // Arm 9: supplier availability — the owner's rule: a product from a
         // supplier message is always available unless the message explicitly

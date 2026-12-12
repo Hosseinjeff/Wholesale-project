@@ -165,8 +165,8 @@ function molavi_domain_price_state_dim(string $key, string $label, $value, strin
  *   market_urls (string[]),
  *   offer_expires_at (int; 0 = no valid offer window, null = unknown),
  *   has_photo (bool), photo_downloadable (bool|null),
- *   photo_imported (bool: a WP-media import exists — it does NOT clear the
- *     photo hold, which still checks the Telegram file_id),
+ *   photo_imported (bool: a WP-media import matched to the current post
+ *     photo exists — slice 4: it settles the dead-image hold),
  *   out_of_stock (bool), deleted_post (bool), ambiguous_price (bool),
  *   revision_mismatch (bool), pack_match (bool|null; null = not applicable),
  *   provenance ('live'|'probe'|'test'|'legacy'|'none'|null; 'none' = no
@@ -301,13 +301,18 @@ function molavi_domain_price_state_vector(array $in, int $now): array {
         $dims['offer_expiry'] = molavi_domain_price_state_dim('offer_expiry', 'انقضای پیشنهاد فروش', 'valid', 'green', 0.0, 'پیشنهاد فروش معتبر است.');
     }
 
-    // 8 — Photo: exists, and is it downloadable? An imported WP-media photo
-    // does NOT clear the hold (the hold still checks the Telegram file_id).
+    // 8 — Photo: exists, and is it downloadable? Slice 4: an imported
+    // WP-media photo matched to the current post photo settles the
+    // dead-image hold, so the dimension is green even when the Telegram
+    // file_id itself is undownloadable. No photo at all stays absolute.
     $hasPhoto = !empty($in['has_photo']);
     $photoDownloadable = $in['photo_downloadable'] ?? null;
     $photoImported = !empty($in['photo_imported']);
     if (!$hasPhoto) {
         $dims['photo'] = molavi_domain_price_state_dim('photo', 'عکس', 'missing', 'red', 1.0, 'عکس نیست؛ عدم انتشار قطعی.');
+    } elseif ($photoImported) {
+        $dims['photo'] = molavi_domain_price_state_dim('photo', 'عکس', 'present', 'green', 0.0,
+            'عکس وارداتیِ همان پست در رسانهٔ وردپرس هست؛ hold عکس تسویه شده است.');
     } elseif ($photoDownloadable === false) {
         $dims['photo'] = molavi_domain_price_state_dim('photo', 'عکس', 'undownloadable', 'red', 1.0,
             'عکس هست ولی با توکن بات دانلود نمی‌شود (پیشوند I)؛ عدم انتشار قطعی.');
@@ -315,7 +320,7 @@ function molavi_domain_price_state_vector(array $in, int $now): array {
         $dims['photo'] = molavi_domain_price_state_dim('photo', 'عکس', 'unknown_prefix', 'amber', 0.5, 'عکس هست ولی دانلودپذیری آن مشخص نیست.');
     } else {
         $dims['photo'] = molavi_domain_price_state_dim('photo', 'عکس', 'present', 'green', 0.0,
-            $photoImported ? 'عکس هست و دانلودپذیر است (عکس وارداتی، جدا از hold).' : 'عکس هست و دانلودپذیر است.');
+            'عکس هست و دانلودپذیر است.');
     }
 
     // 9 — Supplier message and conflict: out of stock is a hard no; a
@@ -594,6 +599,15 @@ function molavi_domain_price_state_from_evidence(array $record, array $offer, ar
         $outOfStock = trim((string)($record['Stock Status'] ?? '')) === 'Out of Stock';
     }
     $needsReread = $regularState !== 'current' || $supplierState === 'warning' || $marketOutcome === 'agree';
+    // Slice 4: photo_imported means an imported photo matched to the
+    // current post photo (settles the dead-image hold). Live ctx carries
+    // the by-product store; fixtures may pass the flag directly.
+    $photoImported = !empty($ctx['photo_imported']);
+    if (isset($ctx['imported_by_product']) && is_array($ctx['imported_by_product'])
+        && function_exists('molavi_domain_product_image_imported_attachment')) {
+        $photoImported = molavi_domain_product_image_imported_attachment(
+            $id, $fileId, $ctx['imported_by_product']) > 0;
+    }
     return molavi_domain_price_state_vector([
         'product_id' => $id,
         'name' => trim((string)($record['Product Name'] ?? '')),
@@ -613,7 +627,7 @@ function molavi_domain_price_state_from_evidence(array $record, array $offer, ar
         'offer_expires_at' => array_key_exists('sale_offer_expires_at', $sale) ? (int)$sale['sale_offer_expires_at'] : null,
         'has_photo' => $hasPhoto,
         'photo_downloadable' => $photoDownloadable,
-        'photo_imported' => !empty($ctx['photo_imported']),
+        'photo_imported' => $photoImported,
         'out_of_stock' => $outOfStock,
         'deleted_post' => !empty($ctx['deleted_post']),
         'ambiguous_price' => !empty($ctx['ambiguous_price']),
@@ -762,6 +776,9 @@ function molavi_domain_price_state_scan_states(array $tables, int $now, array $c
         'admission_remaining' => $ctx['admission_remaining'] ?? null,
         'basalam_used' => $ctx['basalam_used'] ?? null,
         'basalam_cap' => $ctx['basalam_cap'] ?? null,
+        // Slice 4: shared imported-photo store for the settlement check.
+        'imported_by_product' => is_array($ctx['imported_by_product'] ?? null)
+            ? $ctx['imported_by_product'] : null,
     ];
     $states = [];
     foreach ($products as $record) {
@@ -840,8 +857,8 @@ define('MOLAVI_PRICE_STATE_SECTION_TTL', 300); // 5 minutes; failures 60s.
  * read: saved supplier-price evidence per product, tracked-source market
  * prices per product, the global hold, today's admission allowance, the
  * Basalam budget used today, and per-product overrides (provenance,
- * verdict, closeness from the latest gA admission log row; photo_imported
- * for Woo-registered products). deleted_post / ambiguous_price /
+ * verdict, closeness from the latest gA admission log row; the
+ * imported-photo store for the slice-4 settlement check). deleted_post / ambiguous_price /
  * revision_mismatch / pack_match stay default here — they come from the
  * conflict system and are wired by a later slice, not invented.
  */
@@ -929,18 +946,15 @@ function molavi_domain_price_state_live_ctx(array $tables, int $now): array {
             }
         }
     } catch (Throwable $e) { /* overrides stay empty */ }
-    // photo_imported: the product is registered in Woo (a featured image
-    // is attached). It does NOT clear the dead-image hold — that is
-    // slice 4's work; here it only enriches the photo dimension's detail.
+    // Slice 4: the imported-photo store rides ctx; the builder settles
+    // the photo dimension only when an entry matches the product's
+    // current post photo (same judgement as projection/gate/arm).
     try {
-        if (function_exists('molavi_domain_registered_products')) {
-            $registered = molavi_domain_registered_products();
-            if (is_array($registered)) foreach ($registered as $row) {
-                $id = trim((string)($row['source_record_id'] ?? ''));
-                if ($id !== '') $ctx['overrides'][$id]['photo_imported'] = true;
-            }
+        if (function_exists('molavi_domain_product_image_by_product')) {
+            $byProduct = molavi_domain_product_image_by_product();
+            if (is_array($byProduct)) $ctx['imported_by_product'] = $byProduct;
         }
-    } catch (Throwable $e) { /* photo_imported stays unset */ }
+    } catch (Throwable $e) { /* imported store stays unset */ }
     return $ctx;
 }
 
