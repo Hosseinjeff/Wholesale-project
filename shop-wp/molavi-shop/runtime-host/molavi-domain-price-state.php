@@ -682,12 +682,28 @@ function molavi_domain_price_state_report(array $states, array $meta = []): arra
         if (($state['dimensions']['provenance']['value'] ?? null) === 'legacy') $legacyCount++;
         $cause = $state['binding_cause'] ?? null;
         if ($region !== 'R1' && $cause !== null) $byCause[$cause] = ($byCause[$cause] ?? 0) + 1;
+        // Interactive panel queues (2026-12-12): every non-green
+        // dimension's cause with its distance, so a decision pill
+        // (photo / band / stale / margin) can list every product it
+        // applies to, not only those where it happens to bind. An
+        // unmeasured margin (no prices to compare) is not a margin
+        // flag and is left out. Read-only display data.
+        $causes = [];
+        foreach ((array)($state['dimensions'] ?? []) as $dimKey => $dim) {
+            if (!is_array($dim) || ($dim['level'] ?? 'green') === 'green' || $dimKey === 'global_hold') continue;
+            if ($dimKey === 'margin' && !is_numeric($dim['value'] ?? null)) continue;
+            $dimCause = molavi_domain_price_state_cause((string)$dimKey, $dim);
+            $distance = max(0.0, min(1.0, (float)($dim['distance'] ?? 0)));
+            if (!isset($causes[$dimCause]) || $distance > $causes[$dimCause]) $causes[$dimCause] = $distance;
+        }
         $rows[] = [
             'product_id' => (string)($state['product_id'] ?? ''),
             'name' => (string)($state['name'] ?? ''),
             'region' => $region,
             'binding_cause' => $cause,
             'binding_dimension' => $state['binding_dimension'] ?? null,
+            'binding_distance' => max(0.0, min(1.0, (float)($state['binding_distance'] ?? 0))),
+            'causes' => $causes,
             'reason' => (string)($state['reason'] ?? ''),
             'evidence' => $state['evidence'] ?? ['supplier_post_url' => null, 'market_urls' => [], 'regular_source' => ''],
         ];
@@ -857,7 +873,7 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
  * to an invented value, and never fails the caller. A failed compute
  * returns the same unavailable marker the dashboard already renders.
  */
-define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v2');
+define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v3');
 define('MOLAVI_PRICE_STATE_SECTION_TTL', 300); // 5 minutes; failures 60s.
 
 /**

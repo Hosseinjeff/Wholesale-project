@@ -54,11 +54,24 @@
             search:params.get('q') || '',channel:params.get('channel') || '',limit:24,
             risk:['red','amber','green','none'].includes(params.get('risk')) ? params.get('risk') : '',
             held:params.get('held')==='1',
+            // Price-matrix panel filter (zone/cause/queue) + the view
+            // it replaced, restored exactly when the chip is cleared.
+            matrix:null,matrixPrior:null,
             active:'',section:'',panels:new Map(),pageCache:new Map(),selecting:false,selected:new Set()
         };
         if (state.scope === 'attention') state.scope = 'ready';
         if (!Object.hasOwn(actionLabels,state.action)) state.action = '';
         if (state.focus) state.scope = 'all';
+        const matrixParam=/^(zone|cause|queue):([A-Za-z0-9_]+)$/.exec(params.get('matrix')||'');
+        if (matrixParam) {
+            state.matrixPrior={scope:state.scope,action:state.action,search:state.search,
+                channel:state.channel,risk:state.risk,held:state.held,
+                focus:state.focus,focusType:state.focusType,limit:24};
+            state.matrix={kind:matrixParam[1],key:matrixParam[2]};
+            state.scope='all';state.action='';state.search='';state.channel='';
+            state.risk='';state.held=false;state.focus='';state.limit=999;
+            state.view='products';
+        }
         let model = null;
         let busy = false;
         let sequence = 0;
@@ -120,7 +133,7 @@
         const health = el('div',null,'md-health');
         const main = el('main',null,'md-main');
         // Price-matrix status summary panel (owner request 2026-12-12):
-        // display-only, top of the workbench, fed by the same
+        // 100% interactive (2026-12-12), top of the workbench, fed by the same
         // activityReport.price_state payload as the system view.
         const matrixHost = el('div',null,'md-matrix-host');
         matrixHost.hidden=true;
@@ -386,6 +399,153 @@
                 globalHold:Boolean(ps?.global_hold),environment,
                 generatedAt:Number(ps?.generated_at)||0};
         }
+        // Interactive panel queues (owner order 2026-12-12: «صد درصد
+        // انتراکتیو»): every informative part of the panel filters the
+        // product list to the cards that need fixing, worst first.
+        // Pure derivation from the price_state rows: zone = region,
+        // cause = binding cause (so the filtered count equals the
+        // panel count), queue = any non-green dimension cause in the
+        // named set (decision pills). Severity = the binding (or
+        // matched-cause) distance to green; ties break by region
+        // severity (R3 owner, R4 unknown, R2 auto, R1 ready), then
+        // name, then product_id — fully deterministic. Old payloads
+        // without per-cause distances fall back to the binding cause.
+        const matrixQueueCauses={
+            photo:['photo_missing','photo_undownloadable','photo_unknown'],
+            band:['market_band_out'],
+            stale:['market_stale'],
+            margin:['margin_below_12_advisory','no_spread'],
+            bridge:['regular_missing','market_no_quotes'],
+            renewal:['regular_expired','regular_unverified'],
+        };
+        function priceMatrixQueue(ps, spec) {
+            const rows=Array.isArray(ps?.rows)?ps.rows:[];
+            const regionRank={R3:0,R4:1,R2:2,R1:3};
+            const matched=new Map();
+            rows.forEach(row=>{
+                const id=String(row?.product_id||'');
+                if(!id) return;
+                const causes=(row.causes&&typeof row.causes==='object')?row.causes:null;
+                const bindingDistance=Number.isFinite(Number(row.binding_distance))
+                    ? Number(row.binding_distance)
+                    : (causes&&Number.isFinite(Number(causes[row.binding_cause]))
+                        ? Number(causes[row.binding_cause]) : 0);
+                let severity=null;
+                if(spec.kind==='zone') {
+                    if(spec.key==='holds' ? row.region!=='R1' : row.region===spec.key)
+                        severity=bindingDistance;
+                } else if(spec.kind==='cause') {
+                    if(row.binding_cause===spec.key) severity=bindingDistance;
+                } else if(spec.kind==='queue'&&spec.key==='admission') {
+                    // Admission pace is amber for every product once
+                    // the cap is full; only the binding cause names
+                    // the products actually queued behind it.
+                    if(row.binding_cause==='admission_cap_reached') severity=bindingDistance;
+                } else if(spec.kind==='queue') {
+                    const wanted=matrixQueueCauses[spec.key]||[];
+                    const distances=wanted.map(cause=>causes&&Number.isFinite(Number(causes[cause]))
+                        ? Number(causes[cause])
+                        : (row.binding_cause===cause?bindingDistance:null))
+                        .filter(value=>value!==null);
+                    if(distances.length) severity=Math.max(...distances);
+                }
+                if(severity===null) return;
+                const entry={product_id:id,severity,region:row.region||'',
+                    cause:row.binding_cause||'',name:String(row.name||'')};
+                const prior=matched.get(id);
+                if(!prior||entry.severity>prior.severity) matched.set(id,entry);
+            });
+            const ordered=[...matched.values()].sort((a,b)=>
+                b.severity-a.severity
+                || (regionRank[a.region]??9)-(regionRank[b.region]??9)
+                || a.name.localeCompare(b.name,'fa')
+                || a.product_id.localeCompare(b.product_id));
+            let expected=ordered.length;
+            if(spec.kind==='zone'&&spec.key!=='holds')
+                expected=Math.max(0,Number(ps?.by_region?.[spec.key])||0);
+            else if(spec.kind==='zone')
+                expected=['R2','R3','R4'].reduce((sum,key)=>sum+(Math.max(0,Number(ps?.by_region?.[key])||0)),0);
+            else if(spec.kind==='cause')
+                expected=Math.max(0,Number(ps?.by_cause?.[spec.key])||0);
+            else if(spec.kind==='queue'&&spec.key==='admission')
+                expected=Math.max(0,Number(ps?.by_cause?.admission_cap_reached)||0);
+            return {rows:ordered,ids:new Set(ordered.map(row=>row.product_id)),expected};
+        }
+        function matrixSpecLabel(spec) {
+            if(!spec) return '';
+            if(spec.kind==='zone') return {R1:'سبز · آماده انتشار',R2:'زرد · بازخوانی خودکار',
+                R3:'قرمز · ارجاع مالک',R4:'خاکستری · نامعلوم',holds:'همهٔ نگه‌داشت‌ها'}[spec.key]||spec.key;
+            if(spec.kind==='cause') return `علت نگه‌داشت: ${priceStateCauseLabels[spec.key]||spec.key}`;
+            return {photo:'بدون عکس / عکس نامشخص',band:'اختلاف بازار بیرون باند ۵٪',
+                stale:'مدرک بازار کهنه (بیرون پنجرهٔ ۲۴ ساعته)',margin:'حاشیه زیر ۱۲٪ یا بدون حاشیه',
+                bridge:'بدون قیمت عادی / بدون نقل‌قول بازار',
+                renewal:'قیمت عادی منقضی یا تأییدنشده',
+                admission:'در صف سقف پذیرش روزانه'}[spec.key]||spec.key;
+        }
+        const matrixSpecKey=spec=>spec?`${spec.kind}:${spec.key}`:'';
+        // Filter composition: a panel click REPLACES the list filters
+        // (scope/search/channel/action/risk/held/focus) so the shown
+        // count always equals the panel count; the prior view is
+        // saved and the chip's clear button restores it exactly.
+        // Touching a manual filter while the panel filter is active
+        // exits panel mode and applies the manual filter instead.
+        function matrixPriorSnapshot() {
+            return {scope:state.scope,action:state.action,search:state.search,
+                channel:state.channel,risk:state.risk,held:state.held,
+                focus:state.focus,focusType:state.focusType,limit:state.limit};
+        }
+        function rerenderMatrixPanel() {
+            const ps=activityReport?.price_state;
+            if(ps===undefined) return;
+            matrixSignature=JSON.stringify(ps);
+            matrixHost.replaceChildren(priceMatrixView(ps));
+            matrixHost.hidden=false;
+        }
+        function applyMatrixFilter(spec) {
+            if(matrixSpecKey(state.matrix)===matrixSpecKey(spec)) return clearMatrixFilter(true);
+            if(!state.matrix) state.matrixPrior=matrixPriorSnapshot();
+            state.matrix=spec;
+            clearSelection(true);
+            state.scope='all';state.action='';state.search='';state.channel='';
+            state.risk='';state.held=false;state.focus='';state.limit=999;
+            state.view='products';
+            saveURL();paint();rerenderMatrixPanel();
+            const chip=document.getElementById('md-matrix-chip');
+            if(chip) {
+                const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+                chip.scrollIntoView({block:'start',behavior:reduced?'auto':'smooth'});
+                chip.focus({preventScroll:true});
+            }
+        }
+        function clearMatrixFilter(restore=true) {
+            const spec=state.matrix;
+            state.matrix=null;
+            clearSelection(true);
+            if(restore&&state.matrixPrior) Object.assign(state,state.matrixPrior);
+            else { state.scope='all';state.action='';state.search='';state.channel='';
+                state.risk='';state.held=false;state.focus='';state.limit=24; }
+            state.matrixPrior=null;
+            state.view='products';
+            saveURL();paint();rerenderMatrixPanel();
+            if(spec) matrixHost.querySelector(
+                `[data-matrix-key="${matrixSpecKey(spec)}"]`)?.focus({preventScroll:true});
+        }
+        function exitMatrixForManualFilter() {
+            if(!state.matrix) return;
+            state.matrix=null;state.matrixPrior=null;
+            rerenderMatrixPanel();
+        }
+        let matrixQueueCache={key:'',queue:null};
+        function currentMatrixQueue() {
+            if(!state.matrix) return null;
+            const ps=activityReport?.price_state;
+            const key=matrixSpecKey(state.matrix)+'|'+(ps?.generated_at||0)
+                +'|'+(Array.isArray(ps?.rows)?ps.rows.length:0)
+                +'|'+JSON.stringify(ps?.by_region||{})+'|'+JSON.stringify(ps?.by_cause||{});
+            if(matrixQueueCache.key!==key)
+                matrixQueueCache={key,queue:priceMatrixQueue(ps,state.matrix)};
+            return matrixQueueCache.queue;
+        }
         let matrixOpen=true;
         let matrixSignature='';
         function priceMatrixView(ps) {
@@ -407,42 +567,86 @@
                 body.appendChild(el('p','وضعیت قیمت‌ها در دسترس نیست.','md-matrix-empty'));
                 return panel;
             }
-            const headerParts=[`${fa(model.total)} کالا`,
-                `${fa(model.holds)} نگه‌داشت قیمت`,
-                // Unknown count stays unknown: never claim the
-                // global hold is off from a missing count.
-                model.publicationHolds!==null
-                    ? `${fa(model.publicationHolds)} توقف انتشار سراسری`
-                    : 'توقف انتشار سراسری نامشخص',
-                model.admissionsUsed!==null
-                    ? `پذیرش امروز ${fa(model.admissionsUsed)} از ${fa(model.cap)}`
-                    : 'پذیرش امروز نامشخص'];
-            if (model.generatedAt) headerParts.push(`به‌روز شده ${localDateTime.format(model.generatedAt*1000)}`);
-            body.appendChild(el('p',headerParts.join(' · '),'md-matrix-header'));
-            // Stacked bar: segment width = zone share; a zero-count
-            // zone gets width 0 and no segment text, its card below
-            // still shows the zero. Segment text only from ~18%
-            // share up, so labels never clip at phone width; the
-            // zone cards below always carry count + percent.
+            const matrixButton=(className,spec,label)=>{
+                const item=el('button',null,className);item.type='button';
+                if(spec) {
+                    item.dataset.matrixKey=matrixSpecKey(spec);
+                    item.setAttribute('aria-pressed',
+                        String(matrixSpecKey(state.matrix)===matrixSpecKey(spec)));
+                }
+                if(label) item.setAttribute('aria-label',label);
+                return item;
+            };
+            const queueCount=spec=>Array.isArray(ps.rows)
+                ? priceMatrixQueue(ps,spec).rows.length : null;
+            // Header facts are buttons too: total clears to the full
+            // list, holds filters to R2+R3+R4, publication holds open
+            // the system holds, admissions queue behind the cap.
+            // Unknown values stay plain text, never a dead button.
+            const header=el('div',null,'md-matrix-header');
+            const totalButton=matrixButton('md-matrix-fact',null,
+                `نمایش همهٔ ${fa(model.total)} کالا`);
+            totalButton.textContent=`${fa(model.total)} کالا`;
+            totalButton.addEventListener('click',()=>{
+                if(state.matrix) clearMatrixFilter(false);
+                else { exitMatrixForManualFilter(); state.scope='all';state.action='';
+                    state.search='';state.channel='';state.risk='';state.held=false;
+                    state.focus='';state.limit=24;state.view='products';saveURL();paint(); }
+            });
+            const holdsButton=matrixButton('md-matrix-fact',{kind:'zone',key:'holds'},
+                `نمایش ${fa(model.holds)} کالای نگه‌داشت‌شده، بدترین اول`);
+            holdsButton.textContent=`${fa(model.holds)} نگه‌داشت قیمت`;
+            holdsButton.addEventListener('click',()=>applyMatrixFilter({kind:'zone',key:'holds'}));
+            header.append(totalButton,holdsButton);
+            if (model.publicationHolds!==null) {
+                const pubButton=matrixButton('md-matrix-fact',null,
+                    'باز کردن توقف‌های انتشار در وضعیت سیستم');
+                pubButton.textContent=`${fa(model.publicationHolds)} توقف انتشار سراسری`;
+                pubButton.addEventListener('click',()=>reviewHold());
+                header.appendChild(pubButton);
+            } else header.appendChild(el('span','توقف انتشار سراسری نامشخص','md-matrix-fact-text'));
+            if (model.admissionsUsed!==null) {
+                const admButton=matrixButton('md-matrix-fact',{kind:'queue',key:'admission'},
+                    'نمایش کالاهای در صف سقف پذیرش روزانه');
+                admButton.textContent=`پذیرش امروز ${fa(model.admissionsUsed)} از ${fa(model.cap)}`;
+                admButton.addEventListener('click',()=>applyMatrixFilter({kind:'queue',key:'admission'}));
+                header.appendChild(admButton);
+            } else header.appendChild(el('span','پذیرش امروز نامشخص','md-matrix-fact-text'));
+            if (model.generatedAt) header.appendChild(el('span',
+                `به‌روز شده ${localDateTime.format(model.generatedAt*1000)}`,'md-matrix-fact-text'));
+            body.appendChild(header);
+            // Stacked bar of zone buttons: flex share = zone share,
+            // every segment keeps a 44px touch target (a zero zone
+            // shows a dashed «۰» segment instead of vanishing, so it
+            // stays clickable and shows its honest empty state).
+            // Segment text only from ~18% share up (zero shows ۰);
+            // the zone cards below always carry count + percent.
             const bar=el('div',null,'md-matrix-bar');
-            bar.setAttribute('role','img');
-            bar.setAttribute('aria-label',model.zones.map(zone=>
-                `${zone.color} ${zone.label}: ${fa(zone.count)} (${fa(zone.pct)}٪)`).join('، '));
+            bar.setAttribute('role','group');
+            bar.setAttribute('aria-label','ناحیه‌های ماتریس قیمت؛ هر بخش فهرست را فیلتر می‌کند');
             model.zones.forEach(zone=>{
-                const segment=el('span',zone.pct>=18?`${fa(zone.count)} · ${fa(zone.pct)}٪`:'','md-matrix-segment');
+                const segment=matrixButton('md-matrix-segment',{kind:'zone',key:zone.key},
+                    `${zone.color} ${zone.label}: ${fa(zone.count)} کالا (${fa(zone.pct)}٪)؛ نمایش کارت‌ها`);
                 segment.dataset.zone=zone.key;
-                segment.style.width=zone.pct+'%';
+                segment.style.flexGrow=String(Math.max(zone.pct,0));
+                segment.style.flexBasis='0';
+                if(!zone.count) segment.classList.add('md-matrix-segment-empty');
+                segment.textContent=zone.pct>=18?`${fa(zone.count)} · ${fa(zone.pct)}٪`
+                    : (!zone.count?'۰':'');
                 segment.title=`${zone.color} · ${zone.label}: ${fa(zone.count)} (${fa(zone.pct)}٪)`;
+                segment.addEventListener('click',()=>applyMatrixFilter({kind:'zone',key:zone.key}));
                 bar.appendChild(segment);
             });
             body.appendChild(bar);
             const cards=el('div',null,'md-matrix-zones');
             model.zones.forEach(zone=>{
-                const card=el('div',null,'md-matrix-zone');
+                const card=matrixButton('md-matrix-zone',{kind:'zone',key:zone.key},
+                    `${zone.color} ${zone.label}: ${fa(zone.count)} کالا؛ نمایش کارت‌ها به ترتیب شدت اقدام`);
                 card.dataset.zone=zone.key;
                 card.append(el('span',`${zone.color} · ${zone.label}`,'md-matrix-zone-label'),
                     el('strong',`${fa(zone.count)} · ${fa(zone.pct)}٪`,'md-matrix-zone-count'),
                     el('span',zone.meaning,'md-matrix-zone-meaning'));
+                card.addEventListener('click',()=>applyMatrixFilter({kind:'zone',key:zone.key}));
                 cards.appendChild(card);
             });
             body.appendChild(cards);
@@ -450,36 +654,108 @@
                 body.appendChild(el('h3','علت‌های اصلی نگه‌داشت','md-matrix-subtitle'));
                 const list=el('ul',null,'md-matrix-causes');
                 model.causes.forEach(row=>{
-                    const item=el('li',null,'md-matrix-cause');
+                    const item=el('li',null,'md-matrix-cause-item');
+                    const causeButton=matrixButton('md-matrix-cause',{kind:'cause',key:row.cause},
+                        `علت ${priceStateCauseLabels[row.cause]||row.cause}: ${fa(row.count)} کالا؛ نمایش کارت‌ها به ترتیب شدت اقدام`);
                     const track=el('span',null,'md-matrix-cause-track');
                     const fill=el('span',null,'md-matrix-cause-fill');
                     fill.style.width=row.pct+'%';
                     track.appendChild(fill);
-                    item.append(el('span',priceStateCauseLabels[row.cause]||row.cause,'md-matrix-cause-label'),
+                    causeButton.append(el('span',priceStateCauseLabels[row.cause]||row.cause,'md-matrix-cause-label'),
                         track,el('span',fa(row.count),'md-matrix-cause-count'));
+                    causeButton.addEventListener('click',()=>applyMatrixFilter({kind:'cause',key:row.cause}));
+                    item.appendChild(causeButton);
                     list.appendChild(item);
                 });
                 body.appendChild(list);
             }
             body.appendChild(el('h3','تصمیم‌های اجرا شده','md-matrix-subtitle'));
+            const decisionDetail=el('div',null,'md-matrix-detail');
+            decisionDetail.id='md-matrix-decision-detail';
+            decisionDetail.hidden=true;
+            const toggleDetail=(detail,buttonEl,build)=>{
+                const opening=detail.hidden||detail.dataset.owner!==buttonEl.dataset.detailKey;
+                panel.querySelectorAll('[aria-expanded="true"]').forEach(other=>{
+                    if(other!==buttonEl) other.setAttribute('aria-expanded','false');});
+                if(!opening) { detail.hidden=true;buttonEl.setAttribute('aria-expanded','false');return; }
+                detail.replaceChildren();build(detail);
+                detail.dataset.owner=buttonEl.dataset.detailKey;
+                detail.hidden=false;buttonEl.setAttribute('aria-expanded','true');
+            };
             const decisions=el('ul',null,'md-matrix-pills');
-            ['پنجره قیمت بازار ۲۴ ساعته اجرا شده','باند اختلاف ۵٪ اجرا شده','حاشیه ۱۲٪ هشدار اجرا شده',
-             'بدون عکس بدون انتشار اجرا شده',
-             model.environment==='staging'
-                ? 'قرنطینه قیمت نامعتبر · استیجینگ (بر اساس دامنه)'
-                : 'قرنطینه قیمت نامعتبر · محیط تأیید نشده',
-             'پل قیمت بازار اجرا شده','تمدید بدون شاهد ممنوع',
-             'قیمت ساخته/تغییر بی‌صدا ممنوع'].forEach(text=>{
-                decisions.appendChild(el('li',text,'md-matrix-pill'));
+            const decisionDefs=[
+                {text:'پنجره قیمت بازار ۲۴ ساعته اجرا شده',spec:{kind:'queue',key:'stale'}},
+                {text:'باند اختلاف ۵٪ اجرا شده',spec:{kind:'queue',key:'band'}},
+                {text:'حاشیه ۱۲٪ هشدار اجرا شده',spec:{kind:'queue',key:'margin'}},
+                {text:'بدون عکس بدون انتشار اجرا شده',spec:{kind:'queue',key:'photo'}},
+                {text:model.environment==='staging'
+                    ? 'قرنطینه قیمت نامعتبر · استیجینگ (بر اساس دامنه)'
+                    : 'قرنطینه قیمت نامعتبر · محیط تأیید نشده',
+                 action:()=>navigate('references'),
+                 label:'باز کردن فهرست مرجع و موارد قرنطینهٔ قیمت نامعتبر'},
+                {text:'پل قیمت بازار اجرا شده',spec:{kind:'queue',key:'bridge'}},
+                {text:'تمدید بدون شاهد ممنوع',detailKey:'renewal',
+                 detail:'قیمت عادی فقط با شاهد تازه تمدید می‌شود؛ بدون شاهد تازه، کالا در نگه‌داشت می‌ماند و خودکار تمدید نمی‌شود.',
+                 spec:{kind:'queue',key:'renewal'}},
+                {text:'قیمت ساخته/تغییر بی‌صدا ممنوع',detailKey:'no-silent',
+                 detail:'هیچ قیمتی ساخته نمی‌شود و هیچ تغییری بی‌صدا اعمال نمی‌شود؛ هر مقدار پذیرفته‌شده از منبع تأییدشده می‌آید و در گزارش روزانه دیده می‌شود.'},
+            ];
+            decisionDefs.forEach(def=>{
+                const item=el('li',null,'md-matrix-pill-item');
+                const count=def.spec&&!def.detailKey?queueCount(def.spec):null;
+                const pill=matrixButton('md-matrix-pill',def.detailKey?null:def.spec,
+                    def.label||(def.spec?`${def.text}؛ نمایش ${matrixSpecLabel(def.spec)}`:`${def.text}؛ توضیح`));
+                pill.textContent=def.text+(count!==null?` · ${fa(count)} کالا`:'');
+                if(def.detailKey) {
+                    pill.dataset.detailKey=def.detailKey;
+                    pill.setAttribute('aria-expanded','false');
+                    pill.setAttribute('aria-controls','md-matrix-decision-detail');
+                    pill.addEventListener('click',()=>toggleDetail(decisionDetail,pill,detail=>{
+                        detail.appendChild(el('p',def.detail));
+                        if(def.spec) {
+                            const queueButton=matrixButton('md-matrix-detail-action',def.spec,
+                                `نمایش ${matrixSpecLabel(def.spec)}`);
+                            const specCount=queueCount(def.spec);
+                            queueButton.textContent=`نمایش کارت‌ها${specCount!==null?` (${fa(specCount)} کالا)`:''}`;
+                            queueButton.addEventListener('click',()=>applyMatrixFilter(def.spec));
+                            detail.appendChild(queueButton);
+                        }
+                    }));
+                } else if(def.action) pill.addEventListener('click',def.action);
+                else pill.addEventListener('click',()=>applyMatrixFilter(def.spec));
+                item.appendChild(pill);
+                decisions.appendChild(item);
             });
-            body.appendChild(decisions);
+            body.append(decisions,decisionDetail);
             body.appendChild(el('h3','آخرین رأی داوران · ۲۰۲۶-۱۲-۱۲','md-matrix-subtitle'));
+            const judgeDetail=el('div',null,'md-matrix-detail');
+            judgeDetail.id='md-matrix-judge-detail';
+            judgeDetail.hidden=true;
             const judges=el('ul',null,'md-matrix-pills');
-            ['قیمت و اتوپایلوت: سالم با ریسک','امنیت: سالم با ریسک',
-             'UX/UI: سالم','قابلیت اتکا: فلیپ انجام و ثابت شد'].forEach(text=>{
-                judges.appendChild(el('li',text,'md-matrix-pill md-matrix-judge'));
+            const judgeDefs=[
+                ['قیمت و اتوپایلوت: سالم با ریسک','price',
+                 'رأی پنل چهار داور، ۲۰۲۶-۱۲-۱۲: سالم با ریسک. ریسک‌های اصلی: مدرک قیمت هنوز به پذیرش تبدیل نمی‌شود (R1 صفر و صف سقف پذیرش)، و ایمنی تخفیف هنوز با آزمون ویژگی ثابت نشده است.'],
+                ['امنیت: سالم با ریسک','security',
+                 'رأی پنل چهار داور، ۲۰۲۶-۱۲-۱۲: سالم با ریسک. ریسک‌های اصلی: کلید قدیمی حساب سرویس گوگل هنوز حذف نشده، کانال تلگرامِ عضوِ بات بدون فهرست مجاز تأمین‌کننده محسوب می‌شود، و یک توکن پل واحد وجود دارد.'],
+                ['UX/UI: سالم','ux',
+                 'پنل چهار داور، ۲۰۲۶-۱۲-۱۲، UX را «سالم با ریسک» دانست (هدف‌های لمسی کوچک و جدول‌ها در عرض تلفن). همان روز اصلاحات عرض تلفن و پنل ماتریس اعمال و بررسی شد و رأی خلاصهٔ پنل «سالم» ثبت شد.'],
+                ['قابلیت اتکا: فلیپ انجام و ثابت شد','reliability',
+                 'پنل چهار داور، ۲۰۲۶-۱۲-۱۲، قابلیت اتکا را برای فلیپ تولید در آن روز «ناسالم» دانست. بعد از آن فلیپ استیجینگ انجام و ثابت شد؛ فلیپ تولید هنوز انجام نشده است.'],
+            ];
+            judgeDefs.forEach(([text,key,detail])=>{
+                const item=el('li',null,'md-matrix-pill-item');
+                const pill=matrixButton('md-matrix-pill md-matrix-judge',null,`${text}؛ جزئیات رأی`);
+                pill.textContent=text;
+                pill.dataset.detailKey='judge-'+key;
+                pill.setAttribute('aria-expanded','false');
+                pill.setAttribute('aria-controls','md-matrix-judge-detail');
+                pill.addEventListener('click',()=>toggleDetail(judgeDetail,pill,box=>{
+                    box.appendChild(el('p',detail));
+                }));
+                item.appendChild(pill);
+                judges.appendChild(item);
             });
-            body.appendChild(judges);
+            body.append(judges,judgeDetail);
             return panel;
         }
         const activeAction = item => ['queued','running','submitting','quota_wait','waiting_publication','needs_reference','cancelling'].includes(item.state);
@@ -507,6 +783,7 @@
         }
         function openOrigin(origin) {
             if(origin.hold && origin.view==='system') return reviewHold('molavi-batch-'+encodeURIComponent(origin.hold));
+            exitMatrixForManualFilter();
             clearSelection(true);
             if(origin.filter&&!origin.key) Object.assign(state,origin.filter,{limit:24});
             if(origin.view!=='products'||!origin.key||!model) return navigate(origin.view);
@@ -646,7 +923,19 @@
             if (nextMatrixSignature!==matrixSignature) {
                 matrixSignature=nextMatrixSignature;
                 if (priceState===undefined) { matrixHost.hidden=true; matrixHost.replaceChildren(); }
-                else { matrixHost.replaceChildren(priceMatrixView(priceState)); matrixHost.hidden=false; }
+                else {
+                    // Keep keyboard focus on the same panel control
+                    // across a payload re-render.
+                    const focusedKey=matrixHost.contains(document.activeElement)
+                        ? document.activeElement.dataset?.matrixKey : '';
+                    matrixHost.replaceChildren(priceMatrixView(priceState)); matrixHost.hidden=false;
+                    if(focusedKey) matrixHost.querySelector(
+                        `[data-matrix-key="${focusedKey}"]`)?.focus({preventScroll:true});
+                    // A live panel filter follows the new counts,
+                    // unless the owner is typing in the list.
+                    if(state.matrix&&state.view==='products'&&model
+                        &&!main.contains(document.activeElement?.closest?.('input,textarea,select,[contenteditable]'))) paint();
+                }
             }
             const signature=JSON.stringify([groups,quota,priceState,activityStale,receipts]);
             if (signature===activitySignature) return;
@@ -787,7 +1076,8 @@
         }
         function saveURL() {
             const url=new URL(location.href);
-            ['view','scope','q','channel','workbench_action','product_id','offer_id','case_id','conflict_id','hold_id','reference_id','risk','held'].forEach(key=>url.searchParams.delete(key));
+            ['view','scope','q','channel','workbench_action','product_id','offer_id','case_id','conflict_id','hold_id','reference_id','risk','held','matrix'].forEach(key=>url.searchParams.delete(key));
+            if(state.matrix)url.searchParams.set('matrix',matrixSpecKey(state.matrix));
             if(state.view!=='products')url.searchParams.set('view',state.view);
             if(state.scope!=='attention')url.searchParams.set('scope',state.scope);
             if(state.search)url.searchParams.set('q',state.search);
@@ -959,6 +1249,12 @@
             return ['اقدام بازی ثبت نشده','neutral'];
         }
         function matches(product) {
+            // Panel filter replaces every other list filter, so the
+            // shown count equals the panel count for that zone/cause.
+            if(state.matrix) {
+                const queue=currentMatrixQueue();
+                return Boolean(queue&&product.product_id&&queue.ids.has(String(product.product_id)));
+            }
             const text=normalize([product.name,product.channel,product.listing?.woo_product_id,...identities(product)].join(' '));
             if(state.search&&!text.includes(normalize(state.search)))return false;
             if(state.channel&&product.channel!==state.channel)return false;
@@ -1181,7 +1477,7 @@
             const action = next(product);
             return actionLabels[action] || 'در انتظار بررسی';
         }
-        function variantGroupCard(group, selectionChanged) {
+        function variantGroupCard(group, selectionChanged, highlightKeys=null) {
             const members = group.members;
             const first = members[0];
             const card = el('article', null, 'md-product-card md-variant-group-card');
@@ -1232,7 +1528,8 @@
             const toggles = [];
             members.forEach(member => {
                 const product = member.product; const st = product.status || {};
-                const row = el('div', null, 'md-variant-row');
+                const highlighted = Boolean(highlightKeys && highlightKeys.has(product.key));
+                const row = el('div', null, 'md-variant-row' + (highlighted ? ' md-matrix-match' : ''));
                 const supplier = Number(st.supplier_price);
                 const regular = Number(st.regular_price);
                 // Boolean flag only: the raw Telegram file id never
@@ -1241,7 +1538,7 @@
                 const photo = (product.image_media_url || st.image_media_url || st.has_photo)
                     ? 'عکس دارد' : 'عکس ندارد';
                 const facts = el('div', null, 'md-variant-facts');
-                facts.append(el('strong', `${`${member.id.kind} ${member.id.label}`.trim()}${member.duplicate ? ' · تکراری' : ''}`),
+                facts.append(el('strong', `${`${member.id.kind} ${member.id.label}`.trim()}${member.duplicate ? ' · تکراری' : ''}${highlighted ? ' · مشمول فیلتر پنل' : ''}`),
                     el('span', `قیمت تأمین‌کننده: ${Number.isFinite(supplier) && supplier > 0 ? `${fa(supplier)} تومان` : 'ثبت نشده'}`),
                     el('span', `قیمت عادی: ${Number.isFinite(regular) && regular > 0 ? `${fa(regular)} تومان` : 'ثبت نشده'}`),
                     el('span', photo),
@@ -1308,6 +1605,7 @@
                         if(entry.code)item.append(el('p',`دلیل: ${entry.code}`));
                         if(entry.decided_at)item.append(el('p',`تصمیم: ${model.formatDate(Math.floor(Number(entry.decided_at)))}${entry.decided_by?` — ${entry.decided_by}`:''}`));
                         if(cardProduct)item.append(button('باز کردن کارت کالا',()=>{
+                            exitMatrixForManualFilter();
                             state.scope='all';state.action='';state.search='';state.channel='';
                             state.focusType='product_id';state.focus=cardProduct.product_id;state.active=cardProduct.key;
                             navigate('products');
@@ -1347,8 +1645,9 @@
                 ['other','سایر',allProducts.filter(p=>!ready(p)&&!waiting(p)&&!priceBlocked(p)&&!published(p)).length],
                 ['all','همهٔ محصولات',allProducts.length]].forEach(([key,label,count])=>{
                 const item=button(`${label}  ${fa(count)}`,()=>{
+                    exitMatrixForManualFilter();
                     clearSelection();state.scope=key;state.action='';state.focus='';state.limit=24;saveURL();paint();
-                },'md-scope');item.setAttribute('aria-pressed',String(state.scope===key&&(!state.action||key==='published')));scopeBar.append(item);
+                },'md-scope');item.setAttribute('aria-pressed',String(!state.matrix&&state.scope===key&&(!state.action||key==='published')));scopeBar.append(item);
             });view.append(scopeBar);
             const filters=el('div',null,'md-filters');
             const search=el('input');search.type='search';search.value=state.search;search.placeholder='نام کالا، شناسه یا تأمین‌کننده…';
@@ -1371,11 +1670,11 @@
             [['','همهٔ ریسک‌ها'],['red','پرخطر'],['amber','ریسک متوسط'],['green','کم‌ریسک'],['none','بدون درجه‌بندی']].forEach(([key,label])=>{
                 const option=el('option',key?`${label} · ${fa(riskCounts[key])}`:label);option.value=key;risk.append(option);
             });risk.value=state.risk;
-            risk.addEventListener('change',()=>{clearSelection();state.risk=risk.value;state.limit=24;saveURL();paintList();});
+            risk.addEventListener('change',()=>{exitMatrixForManualFilter();clearSelection();state.risk=risk.value;state.limit=24;saveURL();paintList();});
             const heldWrap=el('label',null,'md-filter-held');
             const heldBox=el('input');heldBox.type='checkbox';heldBox.checked=state.held;
             heldBox.setAttribute('aria-label','فقط کالاهای توقف‌دار');
-            heldBox.addEventListener('change',()=>{clearSelection();state.held=heldBox.checked;state.limit=24;saveURL();paintList();});
+            heldBox.addEventListener('change',()=>{exitMatrixForManualFilter();clearSelection();state.held=heldBox.checked;state.limit=24;saveURL();paintList();});
             heldWrap.append(heldBox,el('span','فقط توقف‌دار','md-filter-held-text'));
             filters.append(search,action,channel,risk,heldWrap);view.append(filters);
             // Supplier link checks (round eight) and market agreement
@@ -1387,6 +1686,17 @@
             const focus=el('div',null,'md-active-filter');focus.hidden=!state.focus;
             if(state.focus)focus.append(el('span',`شناسه: ${state.focus}`),button('نمایش همه',()=>{clearSelection();state.focus='';saveURL();paint();},'md-link'));
             view.append(focus);
+            // Active panel filter chip: what is filtered, how many,
+            // in what order, and one clear button back to the prior
+            // view. Count text is filled by paintList.
+            const matrixChip=el('div',null,'md-matrix-chip');
+            matrixChip.id='md-matrix-chip';matrixChip.tabIndex=-1;
+            matrixChip.hidden=!state.matrix;
+            const matrixChipText=el('span',null,'md-matrix-chip-text');
+            matrixChipText.setAttribute('role','status');
+            if(state.matrix) matrixChip.append(matrixChipText,
+                button('حذف فیلتر و بازگشت به نمای قبلی',()=>clearMatrixFilter(true),'md-button md-matrix-chip-clear'));
+            view.append(matrixChip);
             const count=el('p',null,'md-result-count');count.setAttribute('role','status');
             const controls=el('div',null,'md-result-controls');
             const toggle=button('انتخاب کالاها',()=>{state.selecting=!state.selecting;clearSelection();paintList();});
@@ -1424,7 +1734,25 @@
             const loadMore=()=>{state.limit+=24;paintList();};
             const more=button('نمایش بیشتر',loadMore,'md-button md-more');
             const paintList=()=>{
-                const rows=candidates.filter(matches).sort((a,b)=>{
+                const matrixQueue=state.matrix?currentMatrixQueue():null;
+                const matrixOrder=new Map((matrixQueue?.rows||[])
+                    .map((row,index)=>[row.product_id,{...row,index}]));
+                let rows=candidates.filter(matches);
+                if(state.matrix) {
+                    // One card per panel product (a duplicated
+                    // product_id never inflates the count), ordered
+                    // by next-action severity, worst first.
+                    const seenIds=new Set();
+                    rows=rows.filter(product=>{
+                        const id=String(product.product_id||'');
+                        if(seenIds.has(id)) return false;
+                        seenIds.add(id);return true;
+                    }).sort((a,b)=>
+                        (matrixOrder.get(String(a.product_id))?.index??9999)
+                        -(matrixOrder.get(String(b.product_id))?.index??9999)
+                        ||model.actionRank(next(a))-model.actionRank(next(b))
+                        ||a.name.localeCompare(b.name,'fa'));
+                } else rows.sort((a,b)=>{
                     const holdA=model.autopilotHold?model.autopilotHold(a):null;
                     const holdB=model.autopilotHold?model.autopilotHold(b):null;
                     if (holdA&&holdB) return holdA.priority-holdB.priority;
@@ -1439,6 +1767,14 @@
                 const units=variantUnits(rows);
                 const groupCount=units.filter(unit=>unit.group).length;
                 count.textContent=`${fa(rows.length)} کالا`+(groupCount?` · ${fa(groupCount)} گروه نوع`:'');
+                if(state.matrix) {
+                    const expected=matrixQueue?.expected??rows.length;
+                    const missing=Math.max(0,expected-rows.length);
+                    matrixChipText.textContent=
+                        `فیلتر پنل ماتریس قیمت: ${matrixSpecLabel(state.matrix)} · ${fa(rows.length)} کالا`
+                        +(missing?` از ${fa(expected)} کالای پنل (${fa(missing)} کالا کارت متناظر در این فهرست ندارد)`:'')
+                        +' · مرتب بر اساس شدت اقدام بعدی، بدترین اول';
+                }
                 list.replaceChildren();
                 units.slice(0,state.limit).forEach(unit=>{
                     if(unit.group) {
@@ -1448,20 +1784,34 @@
                         try {
                             list.append(variantGroupCard(unit.group,
                                 state.selecting?(product,refresh)=>{ if(refresh){paintSelection();return true;}
-                                    return eligibleKeys.has(product.key); }:null));
+                                    return eligibleKeys.has(product.key); }:null,
+                                state.matrix?new Set(unit.group.members.map(m=>m.product.key)):null));
                         } catch (_) {
                             unit.group.members.forEach(member=>{
-                                try { list.append(productCard(member.product,
-                                    state.selecting&&eligibleKeys.has(member.product.key)?paintSelection:null)); }
+                                try { const card=productCard(member.product,
+                                    state.selecting&&eligibleKeys.has(member.product.key)?paintSelection:null);
+                                    if(state.matrix) card.classList.add('md-matrix-match');
+                                    list.append(card); }
                                 catch (__) {}
                             });
                         }
                     }
-                    else list.append(productCard(unit.product,
-                        state.selecting&&eligibleKeys.has(unit.product.key)?paintSelection:null));
+                    else { const card=productCard(unit.product,
+                        state.selecting&&eligibleKeys.has(unit.product.key)?paintSelection:null);
+                        if(state.matrix) card.classList.add('md-matrix-match');
+                        list.append(card); }
                 });
                 paintSelection();
-                if(!rows.length&&state.focusType==='offer_id'&&state.focus&&hooks.readOfferHistory) {
+                if(!rows.length&&state.matrix) {
+                    const expected=matrixQueue?.expected??0;
+                    const emptyView=empty(expected>0
+                        ? `${fa(expected)} کالا در پنل هست ولی کارت متناظر آن در این فهرست نیست.`
+                        : `در «${matrixSpecLabel(state.matrix)}» کالایی نیست؛ این ناحیه فعلاً خالی است.`,
+                        'فیلتر پنل فعال است؛ با حذف فیلتر به نمای قبلی برمی‌گردید.');
+                    emptyView.append(button('حذف فیلتر و بازگشت به نمای قبلی',
+                        ()=>clearMatrixFilter(true),'md-button'));
+                    list.append(emptyView);
+                } else if(!rows.length&&state.focusType==='offer_id'&&state.focus&&hooks.readOfferHistory) {
                     showOfferHistory(list,state.focus);
                 } else if(!rows.length) {
                     const readyScope = state.scope==='ready'&&!state.action&&!state.search&&!state.channel;
@@ -1477,13 +1827,14 @@
             };
             let searchTimer;
             search.addEventListener('input',()=>{
+                exitMatrixForManualFilter();
                 clearSelection();paintSelection();list.querySelectorAll('.md-select-product').forEach(input=>{if(!input.classList.contains('md-select-group'))input.checked=false;input.disabled=true;});
                 selectAll.disabled=true;
                 state.search=search.value;state.limit=24;clearTimeout(searchTimer);
                 searchTimer=setTimeout(()=>{selectAll.disabled=false;saveURL();paintList();},160);
             });
-            action.addEventListener('change',()=>{clearSelection();state.action=action.value;state.limit=24;saveURL();paintList();});
-            channel.addEventListener('change',()=>{clearSelection();state.channel=channel.value;state.limit=24;saveURL();paintList();});
+            action.addEventListener('change',()=>{exitMatrixForManualFilter();clearSelection();state.action=action.value;state.limit=24;saveURL();paintList();});
+            channel.addEventListener('change',()=>{exitMatrixForManualFilter();clearSelection();state.channel=channel.value;state.limit=24;saveURL();paintList();});
             view.append(controls,selection,list,more);paintList();
             if ('IntersectionObserver' in window) {
                 // Auto load-more on scroll (phone-width fix): when the
@@ -2283,12 +2634,14 @@
             batch.focus({preventScroll:true});
         }
         function showReviewResults() {
+            exitMatrixForManualFilter();
             clearSelection(true);
             state.scope='ready';state.action='';state.focus='';state.search='';state.channel='';
             navigate('products');
             hooks.refresh();
         }
         async function reviewInboxItem(kind,id,fallbackProduct='') {
+            exitMatrixForManualFilter();
             clearSelection(true);
             state.scope='all';state.action='';state.search='';state.channel='';state.risk='';state.held=false;
             state.focusType=kind;state.focus=id;

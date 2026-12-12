@@ -331,8 +331,9 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     #molavi-owner-workflow .md-result-controls {margin-top:10px;clear:both;}
 }
 
-/* Price-matrix status summary panel (2026-12-12): display-only, top of
-   the workbench, native tokens, wraps at phone width (360px). */
+/* Price-matrix status summary panel (2026-12-12): 100% interactive —
+   every informative part is a real button filtering the product list
+   (owner order 2026-12-12). Native tokens, wraps at 360px. */
 #molavi-owner-workflow .md-matrix-host {padding:14px 28px 0;background:var(--md-bg);}
 #molavi-owner-workflow .md-matrix {background:var(--md-paper);border:1px solid var(--md-line);border-radius:11px;overflow:clip;}
 #molavi-owner-workflow .md-matrix-summary {display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;min-height:44px;padding:10px 16px;cursor:pointer;overflow-wrap:anywhere;list-style:none;}
@@ -349,17 +350,21 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-matrix-title {font-weight:700;color:var(--md-green);}
 #molavi-owner-workflow .md-matrix-headline {color:var(--md-muted);font-size:12px;overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-matrix-body {display:grid;gap:12px;padding:0 16px 16px;min-width:0;}
-#molavi-owner-workflow .md-matrix-header {color:var(--md-muted);font-size:12px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-matrix-header {display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--md-muted);font-size:12px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-matrix-fact {min-height:44px;padding:6px 12px;border:1px solid #cad5cc;border-radius:999px;background:var(--md-soft);color:var(--md-green);font:inherit;font-size:12px;font-weight:700;cursor:pointer;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-matrix-fact-text {padding:6px 4px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-matrix [aria-pressed="true"] {outline:3px solid var(--md-green);outline-offset:-3px;box-shadow:inset 0 0 0 2px #fff;}
 #molavi-owner-workflow .md-matrix-empty {color:var(--md-muted);}
-#molavi-owner-workflow .md-matrix-bar {display:flex;width:100%;height:26px;border-radius:7px;overflow:hidden;background:#eef1ec;}
-#molavi-owner-workflow .md-matrix-segment {display:grid;place-items:center;min-width:0;height:100%;font-size:11px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;}
+#molavi-owner-workflow .md-matrix-bar {display:flex;width:100%;min-height:44px;border-radius:7px;overflow:hidden;background:#eef1ec;}
+#molavi-owner-workflow .md-matrix-segment {display:grid;place-items:center;min-width:44px;min-height:44px;padding:0 2px;border:0;font:inherit;font-size:11px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;cursor:pointer;}
+#molavi-owner-workflow .md-matrix-segment-empty {background:repeating-linear-gradient(45deg,#eef1ec,#eef1ec 6px,#dde3da 6px,#dde3da 12px)!important;color:var(--md-muted);box-shadow:inset 0 0 0 2px var(--md-line);}
 #molavi-owner-workflow .md-matrix-segment[data-zone="R1"] {background:#2e7d52;}
 #molavi-owner-workflow .md-matrix-segment[data-zone="R2"] {background:#c99a2e;color:#3d2c05;}
 #molavi-owner-workflow .md-matrix-segment[data-zone="R3"] {background:#b04a3a;}
 /* R4 grey darkened so white segment text clears 4.5:1 (4.78:1). */
 #molavi-owner-workflow .md-matrix-segment[data-zone="R4"] {background:#6b756d;}
 #molavi-owner-workflow .md-matrix-zones {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;}
-#molavi-owner-workflow .md-matrix-zone {display:grid;gap:2px;align-content:start;padding:10px;border:1px solid var(--md-line);border-block-start:3px solid var(--md-line);border-radius:8px;background:#fafbf8;min-width:0;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-matrix-zone {display:grid;gap:2px;align-content:start;min-height:44px;padding:10px;border:1px solid var(--md-line);border-block-start:3px solid var(--md-line);border-radius:8px;background:#fafbf8;min-width:0;overflow-wrap:anywhere;font:inherit;text-align:start;cursor:pointer;}
 #molavi-owner-workflow .md-matrix-zone[data-zone="R1"] {border-block-start-color:#2e7d52;}
 #molavi-owner-workflow .md-matrix-zone[data-zone="R2"] {border-block-start-color:#c99a2e;}
 #molavi-owner-workflow .md-matrix-zone[data-zone="R3"] {border-block-start-color:#b04a3a;}
@@ -369,18 +374,30 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-matrix-zone-meaning {color:var(--md-muted);font-size:11px;line-height:1.6;}
 #molavi-owner-workflow .md-matrix-subtitle {font-size:13px;color:var(--md-green);}
 #molavi-owner-workflow .md-matrix-causes {list-style:none;margin:0;padding:0;display:grid;gap:6px;}
-#molavi-owner-workflow .md-matrix-cause {display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,2fr) auto;align-items:center;gap:10px;font-size:12px;}
+#molavi-owner-workflow .md-matrix-cause-item {min-width:0;}
+#molavi-owner-workflow .md-matrix-cause {display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,2fr) auto;align-items:center;gap:10px;width:100%;min-height:44px;padding:6px 10px;border:1px solid transparent;border-radius:8px;background:transparent;font:inherit;font-size:12px;text-align:start;cursor:pointer;}
 #molavi-owner-workflow .md-matrix-cause-label {overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-matrix-cause-track {display:block;height:10px;border-radius:5px;background:#eef1ec;overflow:hidden;}
 #molavi-owner-workflow .md-matrix-cause-fill {display:block;height:100%;background:#b88b4a;border-radius:5px;}
 #molavi-owner-workflow .md-matrix-cause-count {font-weight:700;}
 #molavi-owner-workflow .md-matrix-pills {list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px;}
-#molavi-owner-workflow .md-matrix-pill {padding:4px 10px;border:1px solid #cad5cc;border-radius:999px;background:var(--md-soft);color:var(--md-green);font-size:11px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-matrix-pill-item {min-width:0;}
+#molavi-owner-workflow .md-matrix-pill {min-height:44px;padding:8px 14px;border:1px solid #cad5cc;border-radius:999px;background:var(--md-soft);color:var(--md-green);font:inherit;font-size:11px;overflow-wrap:anywhere;cursor:pointer;}
+#molavi-owner-workflow .md-matrix-pill[aria-expanded="true"] {outline:3px solid var(--md-green);outline-offset:-3px;}
+#molavi-owner-workflow .md-matrix-detail {display:grid;gap:8px;padding:10px 12px;border:1px solid var(--md-line);border-radius:8px;background:#fafbf8;font-size:12px;line-height:1.8;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-matrix-detail[hidden] {display:none;}
+#molavi-owner-workflow .md-matrix-detail-action {justify-self:start;min-height:44px;padding:8px 16px;border:1px solid #cad5cc;border-radius:999px;background:var(--md-green);color:#fff;font:inherit;font-size:12px;font-weight:700;cursor:pointer;}
+#molavi-owner-workflow .md-matrix-chip {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;padding:8px 12px;border:2px solid var(--md-green);border-radius:10px;background:var(--md-soft);font-size:12px;font-weight:700;overflow-wrap:anywhere;scroll-margin-top:100px;}
+#molavi-owner-workflow .md-matrix-chip[hidden] {display:none;}
+#molavi-owner-workflow .md-matrix-chip-clear {min-height:44px;}
+#molavi-owner-workflow .md-matrix-match {outline:2px solid #b88b4a;outline-offset:-2px;}
 #molavi-owner-workflow .md-matrix-judge {background:#f0f2ef;color:var(--md-ink);}
 @media(max-width:782px){
     #molavi-owner-workflow .md-matrix-host {padding:10px 12px 0;}
     #molavi-owner-workflow .md-matrix-zones {grid-template-columns:repeat(2,minmax(0,1fr));}
     #molavi-owner-workflow .md-matrix-summary {min-height:44px;padding-block:10px;}
-    #molavi-owner-workflow .md-matrix-cause {grid-template-columns:minmax(0,1fr) auto;}
+    #molavi-owner-workflow .md-matrix-cause {grid-template-columns:minmax(0,1fr) auto;min-height:44px;}
+    #molavi-owner-workflow .md-matrix-chip {align-items:stretch;}
+    #molavi-owner-workflow .md-matrix-chip-clear {width:100%;}
     #molavi-owner-workflow .md-matrix-cause-track {grid-column:1 / -1;order:3;}
 }

@@ -174,6 +174,18 @@ check_price_state($report['by_cause']===['regular_expired'=>1,'photo_missing'=>1
     'report counts by binding hold cause');
 check_price_state($report['legacy_provenance_count']===1&&$report['admittable_now']===1,'report counts legacy rows and admittable-now');
 check_price_state($report['rows'][0]['evidence']['supplier_post_url']==='https://t.me/supplierchan/123','report rows carry evidence links');
+// Interactive panel queues: rows carry binding distance + every
+// non-green cause with distance; an unmeasured margin is not flagged.
+$rowsById=[];foreach($report['rows'] as $row)$rowsById[$row['product_id']]=$row;
+check_price_state(($rowsById['p-photo']['binding_distance']??0)===1.0
+    &&($rowsById['p-photo']['causes']['photo_missing']??0)===1.0,'report row carries binding distance and cause distances');
+check_price_state(isset($rowsById['p-margin']['causes']['margin_below_12_advisory']),'measured thin margin is a margin cause');
+check_price_state(!isset($rowsById['p-exp']['causes']['margin_below_12_advisory'])
+    || is_numeric($rowsById['p-exp']['causes']['margin_below_12_advisory']),'cause distances are numeric');
+$noPrices=molavi_domain_price_state_report([molavi_domain_price_state_vector(array_replace(green_input($now),
+    ['product_id'=>'p-noprices','regular_amount'=>0,'sale_price'=>0]),$now)]);
+check_price_state(!isset($noPrices['rows'][0]['causes']['margin_below_12_advisory'])
+    &&!isset($noPrices['rows'][0]['causes']['no_spread']),'unmeasured margin is never a margin flag');
 $heldReport=molavi_domain_price_state_report([molavi_domain_price_state_vector(green_input($now),$now)],['global_hold'=>true]);
 check_price_state($heldReport['admittable_now']===0,'report admittable-now is 0 under global hold');
 

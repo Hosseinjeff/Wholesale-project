@@ -141,12 +141,16 @@ checkTrue(php.includes('SELECT COUNT(*) AS n FROM publication_holds'), 'holds co
 // proves the panel builds, zero segment has width 0, copy lands as text.
 class FakeEl {
     constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.style = {};
-        this.className = ''; this._text = ''; this.attrs = {}; }
+        this.className = ''; this._text = ''; this.attrs = {}; this.hidden = false;
+        this.classList = { add: c => { this.className = (this.className + ' ' + c).trim(); },
+            contains: c => this.className.split(' ').includes(c) }; }
     set textContent(v) { this._text = String(v); }
     get textContent() { return this._text + this.children.map(c => c.textContent).join(' '); }
     append(...kids) { this.children.push(...kids); }
     appendChild(kid) { this.children.push(kid); return kid; }
     setAttribute(k, v) { this.attrs[k] = v; }
+    replaceChildren(...kids) { this.children = [...kids]; this._text = ''; }
+    querySelectorAll() { return []; }
     addEventListener() {}
     find(cls) { const out = [];
         const walk = n => { if ((n.className || '').split(' ').includes(cls)) out.push(n); n.children.forEach(walk); };
@@ -157,17 +161,23 @@ const elStub = (tag, text, name) => { const n = new FakeEl(tag);
     if (name) n.className = name; return n; };
 const faStub = v => Number(v || 0).toLocaleString('fa-IR');
 const labelsStub = { supplier_missing: 'قیمت فروش نیست' };
+const queueConstOld = src.slice(src.indexOf('        const matrixQueueCauses='),
+    src.indexOf('        function priceMatrixQueue('));
 const { priceMatrixView } = new Function('el', 'fa', 'localDateTime', 'priceStateCauseLabels', 'location',
-    extractFunction(src, 'priceMatrixModel') + '\nlet matrixOpen=true;\n'
+    'state', 'applyMatrixFilter', 'clearMatrixFilter', 'navigate', 'reviewHold',
+    extractFunction(src, 'priceMatrixModel') + '\n' + queueConstOld
+    + extractFunction(src, 'priceMatrixQueue') + '\n'
+    + extractFunction(src, 'matrixSpecLabel') + '\nconst matrixSpecKey=spec=>spec?`${spec.kind}:${spec.key}`:\'\';\nlet matrixOpen=true;\n'
     + extractFunction(src, 'priceMatrixView') + '\nreturn { priceMatrixView };')(
     elStub, faStub, new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran' }),
-    labelsStub, { hostname: 'staging.molavisale.ir' });
+    labelsStub, { hostname: 'staging.molavisale.ir' },
+    { matrix: null }, () => {}, () => {}, () => {}, () => {});
 const panel = priceMatrixView({ ok: true, total: 176, by_region: { R1: 0, R2: 61, R3: 75, R4: 40 },
     by_cause: { supplier_missing: 34 }, admission_cap: 5, admission_remaining: 0,
     publication_holds_count: 0, generated_at: 1765550000 });
 const segments = panel.find('md-matrix-segment');
 check(segments.length, 4, 'render: 4 bar segments');
-check(segments[0].style.width, '0%', 'render: zero zone segment width 0');
+check(segments[0].style.flexGrow, '0', 'render: zero zone segment flex share 0');
 check(panel.find('md-matrix-zone').length, 4, 'render: 4 zone cards');
 checkTrue(panel.textContent.includes('قرنطینه قیمت نامعتبر · استیجینگ (بر اساس دامنه)'),
     'render: staging pill qualified by hostname');
@@ -175,7 +185,7 @@ checkTrue(panel.textContent.includes('پنجره قیمت بازار ۲۴ ساع
 checkTrue(panel.textContent.includes('پذیرش امروز ۵ از ۵'), 'render: admissions 5/5 in header');
 checkTrue(panel.textContent.includes('قیمت فروش نیست'), 'render: cause label');
 const panelLive = priceMatrixView({ ok: true, total: 1, by_region: { R1: 1 }, by_cause: {} });
-check(panelLive.find('md-matrix-segment')[0].style.width, '100%', 'render: single-zone bar full width');
+check(panelLive.find('md-matrix-segment')[0].style.flexGrow, '100', 'render: single-zone bar full share');
 
 // Honesty renders: unavailable payloads and unknown holds count.
 const panelDown = priceMatrixView({ ok: true, total: 9 });
@@ -196,9 +206,231 @@ const panelThin = priceMatrixView({ ok: true, total: 1000,
     by_region: { R1: 179, R2: 180, R3: 641, R4: 0 }, by_cause: {} });
 const thinSegments = panelThin.find('md-matrix-segment');
 check(thinSegments[0].textContent, '', 'render: 17.9% segment has no clipped label');
+check(thinSegments[3].textContent, '۰', 'render: zero segment labelled ۰');
 checkTrue(thinSegments[1].textContent.includes('٪'), 'render: 18% segment label shown');
 checkTrue(panelThin.find('md-matrix-zone')[0].textContent.includes('۱۷٫۹٪'),
     'render: thin zone card still carries count+%');
+
+
+// ---- Interactive queues: filtered count == panel count, ordering ----
+const queueConst = src.slice(src.indexOf('        const matrixQueueCauses='),
+    src.indexOf('        function priceMatrixQueue('));
+const { priceMatrixQueue } = new Function(queueConst
+    + extractFunction(src, 'priceMatrixQueue') + '\nreturn { priceMatrixQueue };')();
+
+// Live-shaped fixture (staging 2026-12-12 ~19:54): 177 total,
+// R1 0/R2 61/R3 76/R4 40; top causes as reported. Rows are generated
+// deterministically so every zone/cause count must match the panel.
+function liveShaped() {
+    const rows = []; let n = 0;
+    const add = (region, cause, count, distance, extraCauses) => {
+        for (let i = 0; i < count; i++) rows.push({
+            product_id: 'p' + (++n), name: 'کالا ' + n, region,
+            binding_cause: cause, binding_distance: distance,
+            causes: { [cause]: distance, ...(extraCauses || {}) },
+        });
+    };
+    add('R2', 'supplier_missing', 0, 1); // placeholder keeps shape clear
+    // R3 76: supplier_missing 35 (red), market_band_out 21, photo_unknown is amber -> R2 below
+    add('R3', 'supplier_missing', 35, 1);
+    add('R3', 'market_band_out', 21, 0.9, { photo_unknown: 0.5 });
+    add('R3', 'no_spread', 20, 1, { margin_below_12_advisory: 0.2 });
+    // R4 40: supplier_needs_review 24, provenance_unknown 12, legacy 4
+    add('R4', 'supplier_needs_review', 24, 0.8);
+    add('R4', 'provenance_unknown', 12, 0.8);
+    add('R4', 'legacy_provenance', 4, 0.8);
+    // R2 61: admission_cap_reached 30, photo_unknown 15, market_stale 10, margin 6
+    add('R2', 'admission_cap_reached', 30, 0.5);
+    add('R2', 'photo_unknown', 15, 0.5);
+    add('R2', 'market_stale', 10, 0.5, { regular_expired: 0.4 });
+    add('R2', 'margin_below_12_advisory', 6, 0.3);
+    const by_region = { R1: 0, R2: 61, R3: 76, R4: 40 };
+    const by_cause = {};
+    rows.forEach(r => { by_cause[r.binding_cause] = (by_cause[r.binding_cause] || 0) + 1; });
+    return { ok: true, total: 177, by_region, by_cause, rows,
+        admission_cap: 5, admission_remaining: 0, publication_holds_count: 0 };
+}
+const livePs = liveShaped();
+for (const zone of ['R1', 'R2', 'R3', 'R4']) {
+    const q = priceMatrixQueue(livePs, { kind: 'zone', key: zone });
+    check(q.rows.length, livePs.by_region[zone], `zone ${zone} filtered == panel count`);
+    check(q.expected, livePs.by_region[zone], `zone ${zone} expected == panel count`);
+}
+check(priceMatrixQueue(livePs, { kind: 'zone', key: 'holds' }).rows.length, 177,
+    'holds queue == R2+R3+R4');
+for (const [cause, count] of Object.entries(livePs.by_cause)) {
+    const q = priceMatrixQueue(livePs, { kind: 'cause', key: cause });
+    check(q.rows.length, count, `cause ${cause} filtered == panel count`);
+    check(q.expected, count, `cause ${cause} expected == panel count`);
+}
+// Decision-pill queues include non-binding dimension causes.
+check(priceMatrixQueue(livePs, { kind: 'queue', key: 'photo' }).rows.length, 36,
+    'photo queue = binding photo_unknown 15 + non-binding 21');
+check(priceMatrixQueue(livePs, { kind: 'queue', key: 'band' }).rows.length, 21, 'band queue');
+check(priceMatrixQueue(livePs, { kind: 'queue', key: 'stale' }).rows.length, 10, 'stale queue');
+check(priceMatrixQueue(livePs, { kind: 'queue', key: 'margin' }).rows.length, 26,
+    'margin queue = advisory 6 + no_spread 20');
+check(priceMatrixQueue(livePs, { kind: 'queue', key: 'renewal' }).rows.length, 10,
+    'renewal queue = regular_expired non-binding');
+check(priceMatrixQueue(livePs, { kind: 'queue', key: 'admission' }).rows.length, 30,
+    'admission queue = binding cap only');
+check(priceMatrixQueue(livePs, { kind: 'queue', key: 'bridge' }).rows.length, 0,
+    'bridge queue empty is honest zero');
+// Ordering: severity desc, deterministic under input shuffle.
+const zoneR3 = priceMatrixQueue(livePs, { kind: 'zone', key: 'R3' }).rows;
+checkTrue(zoneR3.every((r, i) => i === 0 || zoneR3[i - 1].severity >= r.severity),
+    'zone ordering severity descending');
+const shuffled = { ...livePs, rows: [...livePs.rows].reverse() };
+check(priceMatrixQueue(shuffled, { kind: 'zone', key: 'R3' }).rows.map(r => r.product_id),
+    zoneR3.map(r => r.product_id), 'ordering deterministic under shuffle');
+// Duplicate product_id never inflates the count; old payload fallback.
+const dupPs = { by_region: { R3: 1 }, by_cause: { photo_missing: 1 }, rows: [
+    { product_id: 'x', name: 'الف', region: 'R3', binding_cause: 'photo_missing' },
+    { product_id: 'x', name: 'الف', region: 'R3', binding_cause: 'photo_missing' }] };
+check(priceMatrixQueue(dupPs, { kind: 'zone', key: 'R3' }).rows.length, 1,
+    'duplicate product_id deduped (old payload, no distances)');
+check(priceMatrixQueue(dupPs, { kind: 'queue', key: 'photo' }).rows.length, 1,
+    'photo queue falls back to binding cause on old payload');
+
+// ---- Interactive render: real buttons, clicks, aria ----
+class FakeEl2 {
+    constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.style = {};
+        this.className = ''; this._text = ''; this.attrs = {}; this.listeners = {};
+        this.hidden = false; this.isConnected = true;
+        this.classList = { add: c => { this.className = (this.className + ' ' + c).trim(); },
+            contains: c => this.className.split(' ').includes(c) }; }
+    set textContent(v) { this._text = String(v); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(' '); }
+    append(...kids) { this.children.push(...kids); }
+    appendChild(kid) { this.children.push(kid); return kid; }
+    replaceChildren(...kids) { this.children = [...kids]; this._text = ''; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k]; }
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+    click() { (this.listeners.click || []).forEach(fn => fn({ currentTarget: this })); }
+    querySelectorAll(sel) { const out = [];
+        const walk = n => { if (sel === '[aria-expanded="true"]' && n.attrs['aria-expanded'] === 'true') out.push(n);
+            n.children.forEach(walk); };
+        walk(this); return out; }
+    find(cls) { const out = [];
+        const walk = n => { if ((n.className || '').split(' ').includes(cls)) out.push(n); n.children.forEach(walk); };
+        walk(this); return out; }
+}
+const elStub2 = (tag, text, name) => { const n = new FakeEl2(tag);
+    if (text !== undefined && text !== null) n.textContent = text;
+    if (name) n.className = name; return n; };
+const applied = []; const navigated = []; let holdsOpened = 0; let cleared = 0;
+const stateStub = { matrix: { kind: 'zone', key: 'R3' } };
+const { priceMatrixView: interactiveView } = new Function(
+    'el', 'fa', 'localDateTime', 'priceStateCauseLabels', 'location', 'state',
+    'applyMatrixFilter', 'clearMatrixFilter', 'navigate', 'reviewHold',
+    extractFunction(src, 'priceMatrixModel') + '\n' + queueConst
+    + extractFunction(src, 'priceMatrixQueue') + '\n'
+    + extractFunction(src, 'matrixSpecLabel') + '\nconst matrixSpecKey=spec=>spec?`${spec.kind}:${spec.key}`:\'\';\nlet matrixOpen=true;\n'
+    + extractFunction(src, 'priceMatrixView') + '\nreturn { priceMatrixView };')(
+    elStub2, faStub, new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran' }),
+    { supplier_missing: 'قیمت فروش نیست', admission_cap_reached: 'سقف پذیرش پر شده',
+      supplier_needs_review: 'تأمین‌کننده نیازمند بازبینی', market_band_out: 'اختلاف بازار بیرون باند',
+      photo_unknown: 'عکس نامشخص', provenance_unknown: 'منشأ نامشخص' },
+    { hostname: 'staging.molavisale.ir' }, stateStub,
+    spec => applied.push(spec), () => { cleared++; },
+    view => navigated.push(view), () => { holdsOpened++; });
+const ipanel = interactiveView(livePs);
+const isegments = ipanel.find('md-matrix-segment');
+check(isegments.map(s => s.tag), ['button', 'button', 'button', 'button'], 'bar segments are real buttons');
+check(isegments[0].style.flexGrow, '0', 'zero zone segment flex share 0');
+checkTrue(isegments[0].classList.contains('md-matrix-segment-empty'), 'zero zone segment dashed empty style');
+check(isegments[0].textContent, '۰', 'zero zone segment labelled ۰, still clickable');
+check(isegments[2].attrs['aria-pressed'], 'true', 'active zone segment aria-pressed');
+check(isegments[1].attrs['aria-pressed'], 'false', 'inactive zone segment aria-pressed false');
+isegments[0].click();
+check(applied[applied.length - 1], { kind: 'zone', key: 'R1' }, 'empty R1 segment click filters (honest empty)');
+const izones = ipanel.find('md-matrix-zone');
+check(izones.every(z => z.tag === 'button'), true, 'zone cards are real buttons');
+izones[3].click();
+check(applied[applied.length - 1], { kind: 'zone', key: 'R4' }, 'zone card click filters zone');
+const icauses = ipanel.find('md-matrix-cause');
+checkTrue(icauses.length >= 6 && icauses.every(c => c.tag === 'button'), 'cause rows are real buttons');
+icauses[0].click();
+check(applied[applied.length - 1].kind, 'cause', 'cause row click filters cause');
+const ipills = ipanel.find('md-matrix-pill');
+check(ipills.length, 12, '8 decision pills + 4 judge pills');
+checkTrue(ipills.every(p => p.tag === 'button'), 'all pills are real buttons');
+const pillByText = text => ipills.find(p => p.textContent.includes(text));
+pillByText('بدون عکس').click();
+check(applied[applied.length - 1], { kind: 'queue', key: 'photo' }, 'no-photo pill -> photo queue');
+checkTrue(pillByText('بدون عکس').textContent.includes('۳۶'), 'photo pill shows live queue count');
+pillByText('باند اختلاف').click();
+check(applied[applied.length - 1], { kind: 'queue', key: 'band' }, 'band pill -> band queue');
+pillByText('پنجره قیمت بازار').click();
+check(applied[applied.length - 1], { kind: 'queue', key: 'stale' }, '24h pill -> stale queue');
+pillByText('حاشیه ۱۲٪').click();
+check(applied[applied.length - 1], { kind: 'queue', key: 'margin' }, 'margin pill -> margin queue');
+pillByText('پل قیمت بازار').click();
+check(applied[applied.length - 1], { kind: 'queue', key: 'bridge' }, 'bridge pill -> bridge queue');
+pillByText('قرنطینه').click();
+check(navigated, ['references'], 'quarantine pill -> reference view');
+// Rule pills expand explanation instead of dead click.
+const renewalPill = pillByText('تمدید بدون شاهد');
+check(renewalPill.attrs['aria-expanded'], 'false', 'renewal pill aria-expanded false');
+renewalPill.click();
+check(renewalPill.attrs['aria-expanded'], 'true', 'renewal pill expands explanation');
+const detail = ipanel.find('md-matrix-detail')[0];
+checkTrue(!detail.hidden && detail.textContent.includes('شاهد تازه'), 'renewal explanation visible');
+const detailAction = ipanel.find('md-matrix-detail-action')[0];
+checkTrue(detailAction && detailAction.tag === 'button', 'renewal detail offers queue button');
+detailAction.click();
+check(applied[applied.length - 1], { kind: 'queue', key: 'renewal' }, 'renewal detail -> renewal queue');
+const silentPill = pillByText('قیمت ساخته');
+silentPill.click();
+check(silentPill.attrs['aria-expanded'], 'true', 'no-silent pill expands explanation');
+check(renewalPill.attrs['aria-expanded'], 'false', 'opening one explanation closes the other');
+checkTrue(detail.textContent.includes('بی‌صدا'), 'no-silent explanation visible');
+// Judge pills expand dated verdict detail.
+const judgePill = pillByText('امنیت: سالم با ریسک');
+judgePill.click();
+check(judgePill.attrs['aria-expanded'], 'true', 'judge pill expands');
+const judgeDetail = ipanel.find('md-matrix-detail')[1];
+checkTrue(!judgeDetail.hidden && judgeDetail.textContent.includes('۲۰۲۶-۱۲-۱۲'),
+    'judge detail dated 2026-12-12');
+checkTrue(judgeDetail.textContent.includes('کلید قدیمی'), 'security judge top risk shown');
+pillByText('قابلیت اتکا').click();
+checkTrue(judgeDetail.textContent.includes('فلیپ تولید هنوز انجام نشده'),
+    'reliability detail honest: production flip not done');
+// Header facts clickable.
+const facts = ipanel.find('md-matrix-fact');
+checkTrue(facts.length >= 4 && facts.every(f => f.tag === 'button'), 'header facts are buttons');
+facts[1].click();
+check(applied[applied.length - 1], { kind: 'zone', key: 'holds' }, 'holds fact -> holds filter');
+facts[2].click();
+check(holdsOpened, 1, 'publication holds fact opens system holds');
+facts[3].click();
+check(applied[applied.length - 1], { kind: 'queue', key: 'admission' }, 'admissions fact -> admission queue');
+facts[0].click();
+check(cleared, 1, 'total fact clears panel filter to full list');
+
+// Source wiring: composition, restore, scroll, manual exit, chip.
+['function applyMatrixFilter', 'function clearMatrixFilter', 'function exitMatrixForManualFilter',
+ 'state.matrixPrior=matrixPriorSnapshot()', 'Object.assign(state,state.matrixPrior)',
+ "document.getElementById('md-matrix-chip')", 'chip.scrollIntoView', 'chip.focus',
+ 'حذف فیلتر و بازگشت به نمای قبلی', 'مرتب بر اساس شدت اقدام بعدی، بدترین اول',
+ 'مشمول فیلتر پنل', "url.searchParams.set('matrix',matrixSpecKey(state.matrix))",
+].forEach(text => checkTrue(src.includes(text), 'wiring: ' + text));
+checkTrue((src.match(/exitMatrixForManualFilter\(\);/g) || []).length >= 6,
+    'manual scope/search/action/channel/risk/held exit panel mode');
+// CSS: 44px targets + pressed + chip + phone.
+['.md-matrix-segment {display:grid;place-items:center;min-width:44px;min-height:44px',
+ '.md-matrix-pill {min-height:44px', '.md-matrix-cause {display:grid',
+ 'min-height:44px;padding:6px 10px', '.md-matrix-zone {display:grid;gap:2px;align-content:start;min-height:44px',
+ '.md-matrix-fact {min-height:44px', '.md-matrix [aria-pressed="true"]',
+ '.md-matrix-chip {display:flex', '.md-matrix-chip-clear {width:100%;}',
+ '.md-matrix-detail[hidden] {display:none;}', '.md-matrix-match {outline:',
+].forEach(text => checkTrue(css.includes(text), 'css: ' + text));
+// PHP payload: per-cause distances + transient bump.
+checkTrue(php.includes("'binding_distance' =>"), 'payload rows carry binding_distance');
+checkTrue(php.includes("'causes' => $causes"), 'payload rows carry cause distances');
+checkTrue(php.includes('molavi_price_state_section_v3'), 'transient bumped so new fields show');
+
 
 if (failures.length) {
     console.log(`FAIL ${failures.length}/${count}`);
