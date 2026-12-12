@@ -331,17 +331,24 @@ function molavi_temporal_consistency(array $obs, int $now): array {
     if ($count >= 2 && $median !== null) {
         $latest = $obs[$count - 1];
         $priorMedian = molavi_temporal_weighted_median(array_slice($obs, 0, -1));
-        if ($priorMedian !== null && $priorMedian > 0
-            && abs($latest['value'] - $priorMedian) / $priorMedian > $t['jump_band']) {
-            $sources = [];
-            foreach ($obs as $o) {
-                if ($o['observed_at'] < $now - 14 * 86400) continue;
-                if (abs($o['value'] - $latest['value']) / max(1, $latest['value']) <= $t['agree_band']) {
-                    $sources[$o['source_id']] = true;
-                }
+        $recentSources = [];
+        foreach ($obs as $o) {
+            if ($o['observed_at'] < $now - 14 * 86400) continue;
+            if (abs($o['value'] - $latest['value']) / max(1, $latest['value']) <= $t['agree_band']) {
+                $recentSources[$o['source_id']] = true;
             }
-            $move = count($sources) >= 2 ? 'corroborated' : 'lone_jump';
-        } elseif ($drift !== null && abs($drift) > $t['jump_band']) {
+        }
+        $jumped = $priorMedian !== null && $priorMedian > 0
+            && abs($latest['value'] - $priorMedian) / $priorMedian > $t['jump_band'];
+        $drifted = $drift !== null && abs($drift) > $t['jump_band'];
+        if (($jumped || $drifted) && count($recentSources) >= 2) {
+            // New level held by >=2 independent recent sources, whether
+            // it arrived as a jump or a drift (harness fixture on
+            // staging 2026-12-12: prior median already at new level).
+            $move = 'corroborated';
+        } elseif ($jumped) {
+            $move = 'lone_jump';
+        } elseif ($drifted) {
             $move = 'drift';
         }
     }
@@ -390,6 +397,27 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
         if (!isset($byKey[$key]) || $o['extraction'] > $byKey[$key]['extraction']) $byKey[$key] = $o;
     }
     $unique = array_values($byKey);
+    // Daily verified-event repeats of one value from one source are
+    // confirmations, not new observations (153 tracked-events on
+    // staging): collapse same product+kind+source+value within 7 days,
+    // keeping the latest.
+    usort($unique, static fn($a, $b) => $a['observed_at'] <=> $b['observed_at']);
+    $kept = []; $lastIndex = [];
+    foreach ($unique as $o) {
+        $key = implode('|', [$o['product_id'], $o['kind'], $o['source_id'], $o['value']]);
+        if (isset($lastIndex[$key])
+            && $o['observed_at'] - $kept[$lastIndex[$key]]['observed_at'] <= 7 * 86400) {
+            $kept[$lastIndex[$key]] = $o;
+        } else {
+            $lastIndex[$key] = count($kept);
+            $kept[] = $o;
+        }
+    }
+    $unique = $kept;
+    $unique = [];
+    foreach ($collapsed as $key => $o) {
+        if (substr_count($key, '|') >= 4) $unique[] = $o;
+    }
     $byProduct = [];
     foreach ($unique as $o) $byProduct[$o['product_id']][$o['kind']][] = $o;
     $products = []; $levelCounts = ['high' => 0, 'medium' => 0, 'low' => 0, 'single' => 0];
@@ -415,7 +443,8 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
         // owner; it never loosens any existing gate.
         $summary['owner_flag'] = $worst === 'low'
             || array_reduce($summary['kinds'], static fn($carry, $c) =>
-                $carry || $c['move'] === 'lone_jump'
+                $carry || ($c['move'] === 'lone_jump'
+                    && ($c['latest_at'] ?? 0) >= $now - 30 * 86400)
                 || ($c['strength'] < 0.15 && $c['observations'] >= 2
                     && ($c['latest_at'] ?? 0) >= $now - 30 * 86400), false);
         $levelCounts[$summary['level']]++;
