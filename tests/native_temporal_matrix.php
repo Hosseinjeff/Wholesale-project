@@ -35,6 +35,16 @@ $lost = molavi_temporal_credibility(0.60, 0, 20);
 check_temporal($lost < 0.35, 'refutations lower credibility');
 check_temporal(molavi_temporal_credibility($prior, 1, 0) - $prior < 0.15,
     'one confirmation cannot swing credibility fully');
+// Slice 2.1 — history anchored at the prior: a lone refutation must
+// never raise a low-prior source above its prior (plain Laplace gave
+// 0.267 for prior 0.25), and a lone confirmation must raise it.
+check_temporal(molavi_temporal_credibility(0.25, 0, 1) < 0.25
+    && abs(molavi_temporal_credibility(0.25, 0, 1) - 0.2333) < 0.001,
+    'refutation-only history lowers low prior, never raises it');
+check_temporal(molavi_temporal_credibility(0.25, 1, 0) > 0.25
+    && molavi_temporal_credibility(0.95, 0, 1) < 0.95
+    && molavi_temporal_credibility(0.95, 1, 0) > 0.95,
+    'confirmations raise and refutations lower at any prior');
 
 // 3 — Extraction confidence: method order + ambiguity discounts.
 check_temporal(molavi_temporal_extraction_confidence('structured_api', null)
@@ -256,6 +266,44 @@ if (class_exists('SQLite3')) {
     check_temporal($badSource !== null && $badSource['credibility'] < $badSource['prior']
         && $badSource['moved'] === true && $learned['sources_moved'] !== [],
         'learned credibility below prior, shown as moved');
+    // Slice 2.1 — aggregation pairs ONE prior per source with the
+    // learned value from that prior + counters (no max-over-
+    // observations beside a different prior), and extraction
+    // counters stay scoped to source+method (catalog listing_fetch
+    // history must not spill onto torob/basalam listing_fetch).
+    $paired = molavi_temporal_build(['Products' => [], 'Offers' => []],
+        ['quotes_by_product' => ['p9' => [
+            ['merchant' => 'ترب', 'provider' => 'serper', 'url' => 'https://torob.com/p/1',
+             'regular_unit_price' => 100000, 'pack_count' => 1, 'verified' => 'snippet',
+             'verification_status' => 'verified', 'verified_at' => $now],
+            ['merchant' => 'ترب', 'provider' => 'serper', 'url' => 'https://torob.com/p/2',
+             'regular_unit_price' => 101000, 'pack_count' => 1, 'verified' => 'scraped',
+             'verification_status' => 'verified', 'verified_at' => $now - 86400],
+            ['merchant' => 'باسلام', 'provider' => 'basalam', 'url' => 'https://basalam.com/p/1',
+             'regular_unit_price' => 100500, 'pack_count' => 1, 'verified' => 'source',
+             'verification_status' => 'verified', 'verified_at' => $now]]],
+         'tracked' => [], 'events' => [], 'matches' => [],
+         'counters' => [
+            'source' => ['torob.com' => ['confirmations' => 0, 'refutations' => 2]],
+            'extraction' => ['catalog|listing_fetch' =>
+                ['confirmations' => 0, 'refutations' => 2, 'multiplier' => 0.5]]]],
+        $now, ['p9' => 'x']);
+    $torob = null; $basalam = null;
+    foreach ($paired['sources'] as $sourceRow) {
+        if ($sourceRow['source_id'] === 'torob.com') $torob = $sourceRow;
+        if ($sourceRow['source_id'] === 'basalam.com') $basalam = $sourceRow;
+    }
+    check_temporal($torob !== null && $torob['prior'] === 0.25
+        && $torob['credibility'] === round(molavi_temporal_credibility(0.25, 0, 2), 3)
+        && $torob['credibility'] < $torob['prior'],
+        'source prior and learned credibility paired per source_id');
+    check_temporal($torob !== null && $basalam !== null
+        && (float)$torob['extraction_multiplier'] === 1.0
+        && (float)$basalam['extraction_multiplier'] === 1.0,
+        'catalog extraction counter does not spill onto other sources');
+    check_temporal(!isset($counters['extraction']['listing_fetch'])
+        && !isset($counters['extraction']['page_read']),
+        'no method-only extraction counters persisted');
     $db->close();
 }
 echo 'TEMPORAL PASS ' . ($GLOBALS['passed'] ?? 0) . " FAIL 0\n";

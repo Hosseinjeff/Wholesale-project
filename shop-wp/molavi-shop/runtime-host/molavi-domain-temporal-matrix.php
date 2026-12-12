@@ -71,14 +71,19 @@ function molavi_temporal_source_prior(string $sourceType, string $sourceId, stri
 }
 
 /**
- * Credibility = prior blended with confirmation history. History is
- * Laplace-smoothed and its blend weight caps at 0.6, so a source earns
- * trust gradually and loses it gradually; one event never decides.
+ * Credibility = prior blended with confirmation history. The history
+ * term is anchored at the prior (2 pseudo-events at the prior rate),
+ * so confirmations always raise credibility above the prior and
+ * refutations always lower it below — symmetric around the prior for
+ * any prior, including low ones (slice 2.1: plain Laplace (c+1)/(n+2)
+ * pulled a 0.25-prior source UP to 0.267 on a lone refutation). The
+ * blend weight caps at 0.6, so a source earns trust gradually and
+ * loses it gradually; one event never decides.
  */
 function molavi_temporal_credibility(float $prior, float $confirmations, float $refutations): float {
     $events = max(0.0, $confirmations) + max(0.0, $refutations);
     if ($events === 0) return $prior;
-    $history = (max(0.0, $confirmations) + 1) / ($events + 2);
+    $history = (max(0.0, $confirmations) + 2 * $prior) / ($events + 2);
     $blend = min(0.6, $events / ($events + 4));
     return max(0.05, min(0.98, $prior * (1 - $blend) + $history * $blend));
 }
@@ -421,8 +426,11 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
                     (float)($o['prior'] ?? $o['credibility']),
                     (float)$o['confirmations'], (float)$o['refutations']), 3);
             }
-            $extraction = $counters['extraction'][$o['source_id'] . '|' . $o['method']]
-                ?? $counters['extraction'][$o['method']] ?? null;
+            // Slice 2.1: extraction counters are scoped to
+            // source+method only — a method-only counter (e.g. catalog
+            // identity_changed on listing_fetch) must never spill onto
+            // every other source using that method.
+            $extraction = $counters['extraction'][$o['source_id'] . '|' . $o['method']] ?? null;
             if (is_array($extraction)) {
                 $o['extraction_multiplier'] = round(max(0.35, min(1.0,
                     (float)($extraction['multiplier'] ?? 1.0))), 3);
@@ -498,6 +506,14 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
     }
     usort($products, static fn($a, $b) => $b['observations'] <=> $a['observations']);
     // Source credibility table from the observations themselves.
+    // Slice 2.1: ONE prior per source_id, paired with the learned
+    // value computed from that same prior + the source counters.
+    // Per-observation priors vary by method (snippet discount), so
+    // max-over-observations credibility beside a first-observation
+    // prior reported a learned value the formula never produced for
+    // that prior (torob 0.321 beside prior 0.25). The canonical
+    // prior is the most conservative (lowest) prior the source was
+    // observed at — fail-closed, order-independent.
     $sources = [];
     foreach ($unique as $o) {
         $id = $o['source_id'];
@@ -512,12 +528,20 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
         }
         $sources[$id]['observations']++;
         $sources[$id]['products'][$o['product_id']] = true;
-        $sources[$id]['credibility'] = max($sources[$id]['credibility'], $o['credibility']);
+        $sources[$id]['prior'] = min($sources[$id]['prior'],
+            (float)($o['prior'] ?? $o['credibility']));
+        $sources[$id]['confirmations'] = max($sources[$id]['confirmations'],
+            (float)($o['confirmations'] ?? 0));
+        $sources[$id]['refutations'] = max($sources[$id]['refutations'],
+            (float)($o['refutations'] ?? 0));
         $sources[$id]['extraction_multiplier'] = min(
             $sources[$id]['extraction_multiplier'], (float)($o['extraction_multiplier'] ?? 1.0));
     }
     $sourceRows = [];
     foreach ($sources as $s) {
+        $s['credibility'] = round(molavi_temporal_credibility(
+            (float)$s['prior'], (float)$s['confirmations'],
+            (float)$s['refutations']), 3);
         $s['products'] = count($s['products']);
         $s['level'] = molavi_temporal_level((float)$s['credibility']);
         // Learned movement vs the type prior, for the panel/report.
@@ -581,7 +605,7 @@ function molavi_temporal_build(array $tables, array $store, int $now, array $nam
  * Learning: confirmation/refutation events are append-only and
  * deduped by event_key; persisted counters are recomputed from the
  * events (replayable, undo-safe). Credibility = type prior blended
- * with Laplace history, blend capped at 0.6 (design §3) — a new
+ * with prior-anchored history, blend capped at 0.6 (design §3) — a new
  * source starts low. Extraction-wrong judgments feed the extraction
  * counters of that source+method, never source credibility; the
  * three weights stay separate and visible.
@@ -772,7 +796,7 @@ function molavi_temporal_obs_from_ledger_row(array $row, string $productId, int 
  * matches, match_events, conflicts, channel_by_product, ledger_obs
  * (prebuilt observations for cross-source agreement).
  * Weights: owner judgments/picks 1.0, system events 0.5 — the owner
- * dominates; the Laplace blend caps total movement anyway.
+ * dominates; the anchored blend caps total movement anyway.
  */
 function molavi_temporal_learning_events(array $in): array {
     $out = [];
@@ -1053,12 +1077,12 @@ function molavi_temporal_credibility_sync(SQLite3 $db, array $events, int $now):
          FROM temporal_credibility_events WHERE method != ''
            AND (extraction_confirmations > 0 OR extraction_refutations > 0)
          GROUP BY source_id, method");
-    $methodTotals = [];
+    // Slice 2.1: extraction counters exist ONLY per source+method.
+    // No method-only totals row: it spilled one source's extraction
+    // history (catalog identity_changed) onto every source sharing
+    // the method. Events with no source_id feed no counter.
     foreach ($extractionRows as $row) {
         $method = (string)$row['method'];
-        $methodTotals[$method]['c'] = ($methodTotals[$method]['c'] ?? 0) + (float)$row['c'];
-        $methodTotals[$method]['r'] = ($methodTotals[$method]['r'] ?? 0) + (float)$row['r'];
-        $methodTotals[$method]['n'] = ($methodTotals[$method]['n'] ?? 0) + (int)$row['n'];
         if ((string)$row['source_id'] === '') continue;
         molavi_domain_sql($db,
             'INSERT INTO temporal_extraction_counters
@@ -1068,15 +1092,6 @@ function molavi_temporal_credibility_sync(SQLite3 $db, array $events, int $now):
              (float)$row['c'], (float)$row['r'],
              molavi_temporal_extraction_multiplier((float)$row['c'], (float)$row['r']),
              (int)$row['n'], $now]);
-    }
-    foreach ($methodTotals as $method => $totals) {
-        molavi_domain_sql($db,
-            'INSERT INTO temporal_extraction_counters
-             (counter_key,source_id,method,confirmations,refutations,multiplier,events,updated_at)
-             VALUES (?,?,?,?,?,?,?,?)',
-            [$method, '', $method, (float)$totals['c'], (float)$totals['r'],
-             molavi_temporal_extraction_multiplier((float)$totals['c'], (float)$totals['r']),
-             (int)$totals['n'], $now]);
     }
     return [$inserted, molavi_temporal_counters_read($db)];
 }
@@ -1093,6 +1108,8 @@ function molavi_temporal_counters_read(SQLite3 $db): array {
             'events' => (int)$row['events']];
     }
     foreach (molavi_domain_rows($db, 'SELECT * FROM temporal_extraction_counters') as $row) {
+        // Slice 2.1: ignore any legacy method-only counter row.
+        if ((string)($row['source_id'] ?? '') === '') continue;
         $counters['extraction'][(string)$row['counter_key']] = [
             'confirmations' => (float)$row['confirmations'],
             'refutations' => (float)$row['refutations'],
