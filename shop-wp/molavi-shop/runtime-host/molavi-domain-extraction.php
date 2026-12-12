@@ -1682,6 +1682,9 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
         $reasons[] = 'variant price scope is ambiguous';
     }
     $reasons = array_values(array_unique(array_filter($reasons, static fn($r) => $r !== '')));
+    // Python mirror parity: size blocks keep variation_type empty (size lives
+    // in volume/weight + variant_label), so Product ID identity matches.
+    if ($sizeBlock) $variationType = '';
     $product = [
         'name' => $name,
         'brand' => molavi_domain_extract_strip((string) (!empty($item['brand']) ? $item['brand'] : '')),
