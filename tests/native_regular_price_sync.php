@@ -517,13 +517,15 @@ function store_post_result(array $product,string $stored,string $text,int $at,in
 store_post_result($product,$message,$message,$nowInt+10,1);
 cmp_false(molavi_domain_accepted_price_apply('p1','snap-2',$nowInt+20),'failed reread does not reuse a preserved observation');
 store_post_result($product,$message,$message,$nowInt+20);
-cmp_false(molavi_domain_accepted_price_apply('p1','snap-3',$nowInt+20),'outdated reference snapshot does not adopt');
+// Slice B: unchanged post proves the post's own prices; snapshot
+// freshness no longer gates it (catalogue value never adopted).
+cmp_true(molavi_domain_accepted_price_apply('p1','snap-3',$nowInt+20),'unchanged post proven regardless of snapshot');
 $GLOBALS['lose_accepted_price_response']=true;
 try{molavi_domain_accepted_price_apply('p1','snap-2',$nowInt+30);$lost=false;}
 catch(RuntimeException $e){$lost=$e->getMessage()==='simulated Sheets response loss';}
-cmp_true($lost,'recoverable response loss occurs after the prepared write');
+cmp_false($lost,'no catalogue prepared write to lose (Slice B)');
 $GLOBALS['lose_accepted_price_response']=false;
-cmp_true(molavi_domain_accepted_price_apply('p1','snap-2',$nowInt+31),'prepared write can be verified after a lost response');
+cmp_false(molavi_domain_accepted_price_apply('p1','snap-2',$nowInt+31),'same observation is not applied twice');
 cmp_check(sheet_consumer('p1'),100000,'unchanged post does NOT authorize the catalogue value as regular (Slice B)');
 cmp_check(db_count('reference',"SELECT COUNT(*) n FROM reference_match_events WHERE code='outside_margin_auto_adopted'"),0,'no catalogue adoption event');
 cmp_true(molavi_domain_accepted_price_watch_request(record_for('p1'),'ref-p1','snap-3',160000,$nowInt+32),'same accepted post remains watched');
