@@ -133,7 +133,13 @@ class RpmTests(RouterFixture):
             {m["model"]: m["rpm"] for m in GROQ_MODELS},
             {GROQ_120B: 30, "openai/gpt-oss-20b": 30,
              "qwen/qwen3.8-27b": 30})
-        self.assertTrue(all(m["rpm"] == 3 for m in GOOGLE_KEY_MODELS))
+        # Per-model RPM: 3.1-flash-lite's verified 12, the rest 3.
+        self.assertEqual(
+            {m["model"].split("/", 1)[1]: m["rpm"]
+             for m in GOOGLE_KEY_MODELS if m["model"].startswith("G-01/")},
+            {"gemini-3.1-flash-lite": 12, "gemini-3.5-flash-lite": 3,
+             "gemini-3.6-flash": 3, "gemini-4-hydrogen": 3,
+             "gemini-3.8-flash": 3})
         self.assertTrue(all(m["rpm"] == 20 for m in OPENROUTER_MODELS))
         self.assertEqual(POLLINATIONS_MODELS[0]["rpm"], 1)
 

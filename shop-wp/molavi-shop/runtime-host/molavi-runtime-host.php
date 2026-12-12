@@ -84,15 +84,61 @@ function molavi_runtime_reconcile_reference_maintenance(int $now): int {
     return $result['changes'];
 }
 
+/** Runtime tick lock with ownership + heartbeat.
+ * The old lock was a bare timestamp stolen after 100s, and every tick's
+ * finally deleted it unconditionally. A batch tick legitimately runs far
+ * longer than 100s, so the next minute's tick stole the lock, claimed
+ * another batch concurrently, and the older tick then deleted the newer
+ * tick's lock on exit — cascading overlap and duplicate claims once the
+ * 15-minute job leases expired. Now: the lock carries an owner token,
+ * progress heartbeats renew it, it is only stealable after 16 minutes
+ * without a heartbeat, and only its owner releases it. */
+const MOLAVI_RUNTIME_LOCK_STALE_SECONDS = 960;
+function molavi_runtime_lock_parse($value): array {
+    if(is_numeric($value))return [(int)$value,''];
+    $parts=explode(':',(string)$value,2);
+    return [(int)($parts[0]??0),(string)($parts[1]??'')];
+}
+function molavi_runtime_lock_acquire(int $now): bool {
+    $token=bin2hex(random_bytes(12));
+    if(add_option('molavi_runtime_host_lock',$now.':'.$token,'',false)){
+        $GLOBALS['molavi_runtime_lock_token']=$token;
+        $GLOBALS['molavi_runtime_lock_heartbeat_at']=$now;
+        return true;
+    }
+    $current=get_option('molavi_runtime_host_lock');
+    [$lockedAt]=molavi_runtime_lock_parse($current);
+    if($now-$lockedAt<MOLAVI_RUNTIME_LOCK_STALE_SECONDS)return false;
+    if(get_option('molavi_runtime_host_lock')!==$current)return false;
+    delete_option('molavi_runtime_host_lock');
+    if(!add_option('molavi_runtime_host_lock',$now.':'.$token,'',false))return false;
+    $GLOBALS['molavi_runtime_lock_token']=$token;
+    $GLOBALS['molavi_runtime_lock_heartbeat_at']=$now;
+    return true;
+}
+function molavi_runtime_lock_heartbeat(): void {
+    $token=$GLOBALS['molavi_runtime_lock_token']??null;
+    if(!is_string($token)||$token==='')return;
+    $now=time();
+    if($now-(int)($GLOBALS['molavi_runtime_lock_heartbeat_at']??0)<60)return;
+    [, $owner]=molavi_runtime_lock_parse(get_option('molavi_runtime_host_lock'));
+    if($owner!==$token)return;
+    update_option('molavi_runtime_host_lock',$now.':'.$token,false);
+    $GLOBALS['molavi_runtime_lock_heartbeat_at']=$now;
+}
+function molavi_runtime_lock_release(): void {
+    $token=$GLOBALS['molavi_runtime_lock_token']??null;
+    if(is_string($token)&&$token!==''){
+        [, $owner]=molavi_runtime_lock_parse(get_option('molavi_runtime_host_lock'));
+        if($owner===$token)delete_option('molavi_runtime_host_lock');
+    }
+    unset($GLOBALS['molavi_runtime_lock_token'],$GLOBALS['molavi_runtime_lock_heartbeat_at']);
+}
 function molavi_runtime_tick():void {
     $state=molavi_runtime_state();$now=time();$state['last_tick']=$now;
     molavi_runtime_save_state($state);
     if(!$state['enabled']||!molavi_runtime_configured())return;
-    if(!add_option('molavi_runtime_host_lock',$now,'',false)){
-        $locked=(int)get_option('molavi_runtime_host_lock');
-        if($now-$locked<100)return;delete_option('molavi_runtime_host_lock');
-        if(!add_option('molavi_runtime_host_lock',$now,'',false))return;
-    }
+    if(!molavi_runtime_lock_acquire($now))return;
     try {
         if(function_exists('molavi_reprice_tick') && get_option('molavi_state_active',false)){
             try {molavi_reprice_tick();}
@@ -132,6 +178,7 @@ function molavi_runtime_tick():void {
             if($nativeJobs['claimed']||$nativeJobs['error'])update_option('molavi_native_jobs_receipt_v1',[
                 'at'=>$now,'claimed'=>$nativeJobs['claimed'],'completed'=>$nativeJobs['completed'],'error'=>$nativeJobs['error']],false);
         }
+        molavi_runtime_lock_heartbeat();
         $tasks=[];
         if((int)$state['sheet_at']<=$now)$tasks[]='sheet_sync';
         if((int)$state['reference_at']<=$now){
@@ -151,6 +198,7 @@ function molavi_runtime_tick():void {
                 molavi_runtime_save_state($state);
             }else $tasks[]='reference_refresh';
         }
+        molavi_runtime_lock_heartbeat();
         // Price-management package Slice 2: prioritized re-read queue.
         // Dispatches the top supplier job and forces the top due market
         // lookup before the market/link ticks below consume them; same
@@ -207,6 +255,7 @@ function molavi_runtime_tick():void {
             &&molavi_domain_route_enabled('GET','/pipeline/supplier-link-checks')){
             try{molavi_domain_price_bridge_tick($now);}catch(Throwable $e){error_log('[molavi-native] price_bridge_pending');}
         }
+        molavi_runtime_lock_heartbeat();
         if(function_exists('molavi_domain_autopilot_tick')&&get_option('molavi_state_active',false)){
             try{molavi_domain_autopilot_tick($now);}catch(Throwable $e){error_log('[molavi-native] autopilot_pending');}
         }
@@ -240,7 +289,7 @@ function molavi_runtime_tick():void {
             $state['failures']=0;$state['last_error']='';$state['last_error_detail']='';
         }else{$state['failures']++;$state['last_error']=is_wp_error($response)?sanitize_key($response->get_error_code()):'http_'.wp_remote_retrieve_response_code($response);$state['last_error_detail']=is_wp_error($response)?substr($response->get_error_message(),0,300):'';}
         molavi_runtime_save_state($state);
-    } finally {delete_option('molavi_runtime_host_lock');}
+    } finally {molavi_runtime_lock_release();}
 }
 add_action('molavi_runtime_tick','molavi_runtime_tick');
 add_action('rest_api_init',static function():void {

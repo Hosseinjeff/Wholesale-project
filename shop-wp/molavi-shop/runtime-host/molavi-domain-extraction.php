@@ -2191,6 +2191,10 @@ function molavi_domain_extract_process_batch_products(string $batchId, array $me
         static fn($messageId) => ['id' => $messageId, 'batch_id' => $batchId],
         molavi_domain_extract_list_batch_message_ids($batchId));
     foreach ($items as $message) {
+        // Renew the job lease per message: a large batch outlives the
+        // 15-minute lease, and expiry mid-batch caused duplicate claims.
+        if (function_exists('molavi_domain_worker_progress'))
+            molavi_domain_worker_progress($GLOBALS['molavi_native_job_current'] ?? null);
         $message = is_array($message) ? $message : [];
         $message['batch_id'] = $batchId;
         $ok = false;

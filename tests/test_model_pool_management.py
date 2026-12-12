@@ -29,23 +29,44 @@ QWEN = "qwen/qwen3.8-27b"
 NIM_MINIMAX = "minimaxai/minimax-m3.1-flash"
 NIM_GLM = "z-ai/glm-5.3-flash"
 CLOUDFLARE = "@cf/meta/llama-3.1-8b-fast-v2"
+GOOGLE_31 = "gemini-3.1-flash-lite"
 GOOGLE_LITE = "gemini-3.5-flash-lite"
-GOOGLE_GEMMA = "gemma-4-26b"
 # Indexed Google keys (owner key-indexing plan 2026-12-01): each lane is
 # "<index>/<model>" and sits right after the workspace Google slots.
+G01_31 = "G-01/gemini-3.1-flash-lite"
 G01_LITE = "G-01/gemini-3.5-flash-lite"
+G01_36 = "G-01/gemini-3.6-flash"
+G01_H2 = "G-01/gemini-4-hydrogen"
 G01_38 = "G-01/gemini-3.8-flash"
+G02_31 = "G-02/gemini-3.1-flash-lite"
 G02_LITE = "G-02/gemini-3.5-flash-lite"
+G02_36 = "G-02/gemini-3.6-flash"
+G02_H2 = "G-02/gemini-4-hydrogen"
 G02_38 = "G-02/gemini-3.8-flash"
+G03_31 = "G-03/gemini-3.1-flash-lite"
 G03_LITE = "G-03/gemini-3.5-flash-lite"
+G03_36 = "G-03/gemini-3.6-flash"
+G03_H2 = "G-03/gemini-4-hydrogen"
 G03_38 = "G-03/gemini-3.8-flash"
+G04_31 = "G-04/gemini-3.1-flash-lite"
 G04_LITE = "G-04/gemini-3.5-flash-lite"
+G04_36 = "G-04/gemini-3.6-flash"
+G04_H2 = "G-04/gemini-4-hydrogen"
 G04_38 = "G-04/gemini-3.8-flash"
+G05_31 = "G-05/gemini-3.1-flash-lite"
 G05_LITE = "G-05/gemini-3.5-flash-lite"
+G05_36 = "G-05/gemini-3.6-flash"
+G05_H2 = "G-05/gemini-4-hydrogen"
 G05_38 = "G-05/gemini-3.8-flash"
+G06_31 = "G-06/gemini-3.1-flash-lite"
 G06_LITE = "G-06/gemini-3.5-flash-lite"
+G06_36 = "G-06/gemini-3.6-flash"
+G06_H2 = "G-06/gemini-4-hydrogen"
 G06_38 = "G-06/gemini-3.8-flash"
+G07_31 = "G-07/gemini-3.1-flash-lite"
 G07_LITE = "G-07/gemini-3.5-flash-lite"
+G07_36 = "G-07/gemini-3.6-flash"
+G07_H2 = "G-07/gemini-4-hydrogen"
 G07_38 = "G-07/gemini-3.8-flash"
 OPENROUTER_NEMOTRON = "nvidia/nemotron-3.5-lightning:free"
 OPENROUTER_LIQUID = "liquid/lfm-3-1.7b:free"
@@ -138,11 +159,14 @@ class OrderTests(RouterFixture):
             GROQ_120B, GROQ_20B, QWEN,
             NIM_MINIMAX, NIM_GLM,
             CLOUDFLARE,
-            GOOGLE_LITE, GOOGLE_GEMMA,
-            G01_LITE, G01_38, G02_LITE, G02_38,
-            G03_LITE, G03_38, G04_LITE, G04_38,
-            G05_LITE, G05_38, G06_LITE, G06_38,
-            G07_LITE, G07_38,
+            GOOGLE_31, GOOGLE_LITE,
+            G01_31, G01_LITE, G01_36, G01_H2, G01_38,
+            G02_31, G02_LITE, G02_36, G02_H2, G02_38,
+            G03_31, G03_LITE, G03_36, G03_H2, G03_38,
+            G04_31, G04_LITE, G04_36, G04_H2, G04_38,
+            G05_31, G05_LITE, G05_36, G05_H2, G05_38,
+            G06_31, G06_LITE, G06_36, G06_H2, G06_38,
+            G07_31, G07_LITE, G07_36, G07_H2, G07_38,
             OPENROUTER_NEMOTRON, OPENROUTER_LIQUID,
             POLLINATIONS,
         ])
@@ -158,7 +182,7 @@ class OrderTests(RouterFixture):
                         order.index(OPENROUTER_NEMOTRON))
         # The indexed key lanes are overflow after the workspace Google
         # slots, before OpenRouter's scarce shared lane.
-        self.assertLess(order.index(GOOGLE_GEMMA), order.index(G01_LITE))
+        self.assertLess(order.index(GOOGLE_LITE), order.index(G01_31))
         self.assertLess(order.index(G07_38),
                         order.index(OPENROUTER_NEMOTRON))
 
@@ -169,11 +193,14 @@ class OrderTests(RouterFixture):
             GROQ_120B, NIM_MINIMAX, OPENROUTER_NEMOTRON,
             GROQ_20B, QWEN, NIM_GLM, OPENROUTER_LIQUID,
             CLOUDFLARE,
-            GOOGLE_LITE, GOOGLE_GEMMA,
-            G01_LITE, G01_38, G02_LITE, G02_38,
-            G03_LITE, G03_38, G04_LITE, G04_38,
-            G05_LITE, G05_38, G06_LITE, G06_38,
-            G07_LITE, G07_38,
+            GOOGLE_31, GOOGLE_LITE,
+            G01_31, G01_LITE, G01_36, G01_H2, G01_38,
+            G02_31, G02_LITE, G02_36, G02_H2, G02_38,
+            G03_31, G03_LITE, G03_36, G03_H2, G03_38,
+            G04_31, G04_LITE, G04_36, G04_H2, G04_38,
+            G05_31, G05_LITE, G05_36, G05_H2, G05_38,
+            G06_31, G06_LITE, G06_36, G06_H2, G06_38,
+            G07_31, G07_LITE, G07_36, G07_H2, G07_38,
             POLLINATIONS,
         ])
         self.assertNotIn(RESERVED, order)
@@ -183,7 +210,7 @@ class OrderTests(RouterFixture):
                         order.index(CLOUDFLARE))
         # The indexed key lanes are overflow after the workspace Google
         # slots here too.
-        self.assertLess(order.index(GOOGLE_GEMMA), order.index(G01_LITE))
+        self.assertLess(order.index(GOOGLE_LITE), order.index(G01_31))
         self.assertLess(order.index(G07_38), order.index(POLLINATIONS))
 
     def test_extract_and_match_orders_differ(self):
@@ -272,13 +299,27 @@ class RoutingTests(RouterFixture):
             ("openai", QWEN), ("openai", NIM_MINIMAX),
             ("openai", NIM_GLM), ("cloudflare", CLOUDFLARE),
             ("google", "extract"), ("google", "extract"),
-            ("google-key", G01_LITE), ("google-key", G01_38),
-            ("google-key", G02_LITE), ("google-key", G02_38),
-            ("google-key", G03_LITE), ("google-key", G03_38),
-            ("google-key", G04_LITE), ("google-key", G04_38),
-            ("google-key", G05_LITE), ("google-key", G05_38),
-            ("google-key", G06_LITE), ("google-key", G06_38),
-            ("google-key", G07_LITE), ("google-key", G07_38),
+            ("google-key", G01_31), ("google-key", G01_LITE),
+            ("google-key", G01_36), ("google-key", G01_H2),
+            ("google-key", G01_38),
+            ("google-key", G02_31), ("google-key", G02_LITE),
+            ("google-key", G02_36), ("google-key", G02_H2),
+            ("google-key", G02_38),
+            ("google-key", G03_31), ("google-key", G03_LITE),
+            ("google-key", G03_36), ("google-key", G03_H2),
+            ("google-key", G03_38),
+            ("google-key", G04_31), ("google-key", G04_LITE),
+            ("google-key", G04_36), ("google-key", G04_H2),
+            ("google-key", G04_38),
+            ("google-key", G05_31), ("google-key", G05_LITE),
+            ("google-key", G05_36), ("google-key", G05_H2),
+            ("google-key", G05_38),
+            ("google-key", G06_31), ("google-key", G06_LITE),
+            ("google-key", G06_36), ("google-key", G06_H2),
+            ("google-key", G06_38),
+            ("google-key", G07_31), ("google-key", G07_LITE),
+            ("google-key", G07_36), ("google-key", G07_H2),
+            ("google-key", G07_38),
             ("openai", OPENROUTER_NEMOTRON),
         ])
 

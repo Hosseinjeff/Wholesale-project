@@ -178,14 +178,15 @@ class QuotaTests(unittest.TestCase):
         self.assertFalse(caps.BY_MODEL[POLLINATIONS]["reasons"])
 
     def test_key_lane_budgets_match_the_router(self):
-        for lane in GOOGLE_KEY_LANES:
-            for model in lane["models"]:
-                full_id = f"{lane['index']}/{model}"
-                entry = caps.BY_MODEL[full_id]
-                self.assertEqual(entry["rpm"], lane["rpm"])
-                self.assertEqual(entry["rpd"], lane["rpd"])
-                self.assertEqual(entry["connector"], lane["connector"])
-                self.assertEqual(entry["key"], lane["index"])
+        # The registry must mirror the router's effective per-model
+        # budgets — including per-model overrides (3.1-flash-lite's
+        # verified rpm 12 / rpd 450), not just the lane defaults.
+        for entry in GOOGLE_KEY_MODELS:
+            registry = caps.BY_MODEL[entry["model"]]
+            self.assertEqual(registry["rpm"], entry["rpm"])
+            self.assertEqual(registry["rpd"], entry["rpd"])
+            self.assertEqual(registry["connector"], entry["connector"])
+            self.assertEqual(registry["key"], entry["index"])
 
 
 class ValidatePoolTests(RouterFixture):
@@ -237,7 +238,7 @@ class ValidatePoolTests(RouterFixture):
                          ["pool/task_orders are not dicts"])
         # An empty pool is valid shapes but missing every key lane.
         violations = caps.validate_pool({}, {})
-        self.assertEqual(len(violations), 14)
+        self.assertEqual(len(violations), 35)  # 7 indexes x 5 models
         self.assertTrue(all("missing from pool" in v for v in violations))
 
 
