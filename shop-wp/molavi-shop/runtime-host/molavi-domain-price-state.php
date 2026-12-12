@@ -699,6 +699,10 @@ function molavi_domain_price_state_report(array $states, array $meta = []): arra
     $admissionRemaining = isset($meta['admission_remaining']) && is_numeric($meta['admission_remaining'])
         ? (int)$meta['admission_remaining'] : null;
     $basalamUsed = isset($meta['basalam_used']) && is_numeric($meta['basalam_used']) ? (int)$meta['basalam_used'] : null;
+    $admissionCap = isset($meta['admission_cap']) && is_numeric($meta['admission_cap'])
+        ? max(0, (int)$meta['admission_cap']) : null;
+    $publicationHolds = isset($meta['publication_holds_count']) && is_numeric($meta['publication_holds_count'])
+        ? max(0, (int)$meta['publication_holds_count']) : null;
     $basalamCap = isset($meta['basalam_cap']) && is_numeric($meta['basalam_cap']) ? (int)$meta['basalam_cap'] : $t['basalam_daily_cap'];
     return [
         'ok' => true,
@@ -711,6 +715,8 @@ function molavi_domain_price_state_report(array $states, array $meta = []): arra
         'admittable_now' => $globalHold ? 0 : ($admissionRemaining !== null ? min($byRegion['R1'], $admissionRemaining) : $byRegion['R1']),
         'global_hold' => $globalHold,
         'admission_remaining' => $admissionRemaining,
+        'admission_cap' => $admissionCap,
+        'publication_holds_count' => $publicationHolds,
         'pipeline_health' => [
             'basalam_used' => $basalamUsed,
             'basalam_cap' => $basalamCap,
@@ -798,6 +804,8 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
     $meta = [
         'global_hold' => !empty($ctx['global_hold']),
         'admission_remaining' => $ctx['admission_remaining'] ?? null,
+        'admission_cap' => $ctx['admission_cap'] ?? null,
+        'publication_holds_count' => $ctx['publication_holds_count'] ?? null,
         'basalam_used' => $ctx['basalam_used'] ?? null,
         'basalam_cap' => $ctx['basalam_cap'] ?? null,
     ];
@@ -849,7 +857,7 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
  * to an invented value, and never fails the caller. A failed compute
  * returns the same unavailable marker the dashboard already renders.
  */
-define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v1');
+define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v2');
 define('MOLAVI_PRICE_STATE_SECTION_TTL', 300); // 5 minutes; failures 60s.
 
 /**
@@ -867,6 +875,7 @@ function molavi_domain_price_state_live_ctx(array $tables, int $now): array {
     $offers = function_exists('molavi_domain_records') ? molavi_domain_records($tables['Offers'] ?? []) : [];
     $ctx = ['suppliers' => [], 'markets' => [], 'overrides' => [],
         'global_hold' => false, 'admission_remaining' => null,
+        'admission_cap' => null, 'publication_holds_count' => null,
         'basalam_used' => null, 'basalam_cap' => null];
     // Suppliers: saved price evidence (state + verified_at) per product.
     try {
@@ -895,8 +904,12 @@ function molavi_domain_price_state_live_ctx(array $tables, int $now): array {
     // Global hold: any publication hold row blocks all admissions.
     try {
         if (function_exists('molavi_domain_read')) {
-            $ctx['global_hold'] = (bool)molavi_domain_read('pipeline', static fn(SQLite3 $db) =>
-                molavi_domain_row($db, 'SELECT 1 FROM publication_holds LIMIT 1'));
+            $holdRow = molavi_domain_read('pipeline', static fn(SQLite3 $db) =>
+                molavi_domain_row($db, 'SELECT COUNT(*) AS n FROM publication_holds'));
+            if (is_array($holdRow) && isset($holdRow['n'])) {
+                $ctx['publication_holds_count'] = max(0, (int)$holdRow['n']);
+                $ctx['global_hold'] = $ctx['publication_holds_count'] > 0;
+            }
         }
     } catch (Throwable $e) { /* stays false */ }
     // Admission remaining: today's rollout allowance.
@@ -914,6 +927,7 @@ function molavi_domain_price_state_live_ctx(array $tables, int $now): array {
                 molavi_domain_autopilot_admission_rollout($db, $dayStart, $cap, (float)$now));
             if (is_array($rollout) && isset($rollout['remaining'])) {
                 $ctx['admission_remaining'] = max(0, (int)$rollout['remaining']);
+                $ctx['admission_cap'] = max(0, $cap);
             }
         }
     } catch (Throwable $e) { /* stays null: the report uses the R1 count */ }

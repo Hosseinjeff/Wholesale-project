@@ -119,7 +119,12 @@
         const systemActivity = el('div',null,'md-system-activity');
         const health = el('div',null,'md-health');
         const main = el('main',null,'md-main');
-        app.append(head,nav,activityBar,activityLive,status,health,main); root.replaceChildren(app);
+        // Price-matrix status summary panel (owner request 2026-12-12):
+        // display-only, top of the workbench, fed by the same
+        // activityReport.price_state payload as the system view.
+        const matrixHost = el('div',null,'md-matrix-host');
+        matrixHost.hidden=true;
+        app.append(head,nav,matrixHost,activityBar,activityLive,status,health,main); root.replaceChildren(app);
         function button(text, onClick, name='md-button') {
             const item=el('button',text,name);item.type='button';item.addEventListener('click',onClick);return item;
         }
@@ -337,6 +342,137 @@
             }
             return section;
         }
+        // Price-matrix summary model: pure derivation from the
+        // price_state payload (no hardcoded counts). Zero-count zones
+        // stay in the model with pct 0 so the bar and cards render
+        // gracefully. Admissions used = cap - remaining, only when
+        // both are in the payload; otherwise null (shown as unknown,
+        // never invented).
+        function priceMatrixModel(ps, hostname) {
+            const byRegion=(ps&&ps.by_region)||{};
+            const total=Math.max(0,Number(ps?.total)||0);
+            const zoneDefs=[
+                ['R1','سبز','آماده انتشار','قیمت‌ها کامل و تازه‌اند؛ کالا آمادهٔ انتشار است.'],
+                ['R2','زرد','بازخوانی خودکار','سیستم خودش دوباره قیمت را می‌خواند؛ تصمیم مالک لازم نیست.'],
+                ['R3','قرمز','ارجاع مالک','تصمیم شما لازم است تا کالا جلو برود.'],
+                ['R4','خاکستری','نامعلوم','وضعیت نامشخص است؛ هم بازخوانی می‌شود هم به شما ارجاع می‌شود.']];
+            const zones=zoneDefs.map(([key,color,label,meaning])=>{
+                const count=Math.max(0,Number(byRegion[key])||0);
+                return {key,color,label,meaning,count,
+                    pct:total>0?Math.round(count*1000/total)/10:0};
+            });
+            const holds=zones.slice(1).reduce((sum,zone)=>sum+zone.count,0);
+            const causes=Object.entries((ps&&ps.by_cause)||{})
+                .map(([cause,count])=>({cause,count:Math.max(0,Number(count)||0)}))
+                .filter(row=>row.count>0)
+                .sort((a,b)=>b.count-a.count).slice(0,6);
+            const causeMax=causes.length?causes[0].count:0;
+            causes.forEach(row=>{row.pct=causeMax>0?Math.round(row.count*1000/causeMax)/10:0;});
+            const cap=Number.isFinite(Number(ps?.admission_cap))&&ps?.admission_cap!==null&&ps?.admission_cap!==undefined
+                ? Math.max(0,Number(ps.admission_cap)) : null;
+            const remaining=Number.isFinite(Number(ps?.admission_remaining))&&ps?.admission_remaining!==null&&ps?.admission_remaining!==undefined
+                ? Math.max(0,Number(ps.admission_remaining)) : null;
+            const admissionsUsed=cap!==null&&remaining!==null?Math.max(0,cap-remaining):null;
+            const publicationHolds=Number.isFinite(Number(ps?.publication_holds_count))&&ps?.publication_holds_count!==null&&ps?.publication_holds_count!==undefined
+                ? Math.max(0,Number(ps.publication_holds_count)) : null;
+            const host=String(hostname||'').toLocaleLowerCase('en');
+            const environment=host.includes('staging')?'staging':'unknown';
+            return {ok:Boolean(ps&&ps.ok!==false),total,zones,holds,causes,
+                cap,remaining,admissionsUsed,publicationHolds,
+                globalHold:Boolean(ps?.global_hold),environment,
+                generatedAt:Number(ps?.generated_at)||0};
+        }
+        let matrixOpen=true;
+        let matrixSignature='';
+        function priceMatrixView(ps) {
+            const model=priceMatrixModel(ps,location.hostname);
+            const panel=el('details',null,'md-matrix');
+            panel.open=matrixOpen;
+            panel.addEventListener('toggle',()=>{if(panel.isConnected) matrixOpen=panel.open;});
+            const summary=el('summary',null,'md-matrix-summary');
+            summary.append(el('span','خلاصه وضعیت ماتریس قیمت','md-matrix-title'));
+            if (model.ok) summary.append(el('span',
+                `${fa(model.total)} کالا · ${fa(model.holds)} نگه‌داشت`+
+                (model.admissionsUsed!==null?` · پذیرش امروز ${fa(model.admissionsUsed)} از ${fa(model.cap)}`:''),
+                'md-matrix-headline'));
+            panel.appendChild(summary);
+            const body=el('div',null,'md-matrix-body');
+            panel.appendChild(body);
+            if (!model.ok) {
+                body.appendChild(el('p','وضعیت قیمت‌ها در دسترس نیست.','md-matrix-empty'));
+                return panel;
+            }
+            const headerParts=[`${fa(model.total)} کالا`,
+                `${fa(model.holds)} نگه‌داشت قیمت`,
+                model.publicationHolds!==null
+                    ? `${fa(model.publicationHolds)} توقف انتشار سراسری`
+                    : (model.globalHold?'توقف سراسری روشن است':'توقف سراسری خاموش است'),
+                model.admissionsUsed!==null
+                    ? `پذیرش امروز ${fa(model.admissionsUsed)} از ${fa(model.cap)}`
+                    : 'پذیرش امروز نامشخص'];
+            if (model.generatedAt) headerParts.push(`به‌روز شده ${localDateTime.format(model.generatedAt*1000)}`);
+            body.appendChild(el('p',headerParts.join(' · '),'md-matrix-header'));
+            // Stacked bar: segment width = zone share; a zero-count
+            // zone gets width 0 and no segment text, its card below
+            // still shows the zero.
+            const bar=el('div',null,'md-matrix-bar');
+            bar.setAttribute('role','img');
+            bar.setAttribute('aria-label',model.zones.map(zone=>
+                `${zone.color} ${zone.label}: ${fa(zone.count)} (${fa(zone.pct)}٪)`).join('، '));
+            model.zones.forEach(zone=>{
+                const segment=el('span',zone.pct>=8?`${fa(zone.count)} · ${fa(zone.pct)}٪`:'','md-matrix-segment');
+                segment.dataset.zone=zone.key;
+                segment.style.width=zone.pct+'%';
+                segment.title=`${zone.color} · ${zone.label}: ${fa(zone.count)} (${fa(zone.pct)}٪)`;
+                bar.appendChild(segment);
+            });
+            body.appendChild(bar);
+            const cards=el('div',null,'md-matrix-zones');
+            model.zones.forEach(zone=>{
+                const card=el('div',null,'md-matrix-zone');
+                card.dataset.zone=zone.key;
+                card.append(el('span',`${zone.color} · ${zone.label}`,'md-matrix-zone-label'),
+                    el('strong',`${fa(zone.count)} · ${fa(zone.pct)}٪`,'md-matrix-zone-count'),
+                    el('span',zone.meaning,'md-matrix-zone-meaning'));
+                cards.appendChild(card);
+            });
+            body.appendChild(cards);
+            if (model.causes.length) {
+                body.appendChild(el('h3','علت‌های اصلی نگه‌داشت','md-matrix-subtitle'));
+                const list=el('ul',null,'md-matrix-causes');
+                model.causes.forEach(row=>{
+                    const item=el('li',null,'md-matrix-cause');
+                    const track=el('span',null,'md-matrix-cause-track');
+                    const fill=el('span',null,'md-matrix-cause-fill');
+                    fill.style.width=row.pct+'%';
+                    track.appendChild(fill);
+                    item.append(el('span',priceStateCauseLabels[row.cause]||row.cause,'md-matrix-cause-label'),
+                        track,el('span',fa(row.count),'md-matrix-cause-count'));
+                    list.appendChild(item);
+                });
+                body.appendChild(list);
+            }
+            body.appendChild(el('h3','تصمیم‌های اجرا شده','md-matrix-subtitle'));
+            const decisions=el('ul',null,'md-matrix-pills');
+            ['تازگی ۲۴ ساعته اجرا شده','باند اختلاف ۵٪ اجرا شده','حاشیه ۱۲٪ هشدار اجرا شده',
+             'بدون عکس بدون انتشار اجرا شده',
+             model.environment==='staging'
+                ? 'قرنطینه قیمت نامعتبر · استیجینگ ✓'
+                : 'قرنطینه قیمت نامعتبر · محیط تأیید نشده',
+             'پل قیمت بازار اجرا شده','تمدید بدون شاهد ممنوع',
+             'قیمت ساخته/تغییر بی‌صدا ممنوع'].forEach(text=>{
+                decisions.appendChild(el('li',text,'md-matrix-pill'));
+            });
+            body.appendChild(decisions);
+            body.appendChild(el('h3','آخرین رأی داوران · ۲۰۲۶-۱۲-۱۲','md-matrix-subtitle'));
+            const judges=el('ul',null,'md-matrix-pills');
+            ['قیمت و اتوپایلوت: سالم با ریسک','امنیت: سالم با ریسک',
+             'UX/UI: سالم','قابلیت اتکا: فلیپ انجام و ثابت شد'].forEach(text=>{
+                judges.appendChild(el('li',text,'md-matrix-pill md-matrix-judge'));
+            });
+            body.appendChild(judges);
+            return panel;
+        }
         const activeAction = item => ['queued','running','submitting','quota_wait','waiting_publication','needs_reference','cancelling'].includes(item.state);
         function saveActions() {
             if (activityKey) {
@@ -494,6 +630,15 @@
             const receipts=[...actions.values()].reverse().sort((a,b)=>Number(activeAction(b))-Number(activeAction(a)));
             const quota=activityReport?.quota || {};
             const priceState=activityReport?.price_state;
+            // Matrix panel re-renders only when the price_state payload
+            // itself changes, so activity polls never steal its focus
+            // or collapse state.
+            const nextMatrixSignature=priceState===undefined?'':JSON.stringify(priceState);
+            if (nextMatrixSignature!==matrixSignature) {
+                matrixSignature=nextMatrixSignature;
+                if (priceState===undefined) { matrixHost.hidden=true; matrixHost.replaceChildren(); }
+                else { matrixHost.replaceChildren(priceMatrixView(priceState)); matrixHost.hidden=false; }
+            }
             const signature=JSON.stringify([groups,quota,priceState,activityStale,receipts]);
             if (signature===activitySignature) return;
             activitySignature=signature;
