@@ -264,6 +264,29 @@ check($siblings[0]['price_scope'], 'shared', 'sibling stamp shared scope');
 check($siblings[1]['unnamed_variant_count'], 1, 'sibling stamp unnamed remainder');
 check($siblings[1]['variant_list_complete'], false, 'sibling stamp incomplete list');
 
+/* Variant V2: product_state carries sheet group columns + display fields */
+$v2state = molavi_domain_product_state([
+    'Product ID' => 'p1', 'Product Name' => 'آبمیوه سون طعم انبه',
+    'Channel Username' => '@supplier', 'Status' => 'imported',
+    'Latest Offer ID' => 'o1', 'Sale Price' => 18500,
+    'Variant Group ID' => 'g1', 'Base Name' => 'آبمیوه سون',
+    'Variant Kind' => 'طعم', 'Variant Label' => 'انبه',
+    'Price Mode' => 'unknown', 'Group Source' => 'migration',
+    'Variation Type' => 'انبه', 'Stock Status' => 'Available',
+    'Volume' => '220 میل', 'Image File ID' => 'img1',
+]);
+check($v2state['variant_group_id'], 'g1', 'V2 state variant_group_id');
+check($v2state['base_name'], 'آبمیوه سون', 'V2 state base_name');
+check($v2state['variant_kind'], 'طعم', 'V2 state variant_kind');
+check($v2state['variant_label'], 'انبه', 'V2 state variant_label');
+check($v2state['price_mode'], 'unknown', 'V2 state price_mode unknown preserved');
+check($v2state['supplier_price'], 18500, 'V2 state supplier_price from Sale Price');
+check($v2state['volume'], '220 میل', 'V2 state volume for size grouping');
+$v2empty = molavi_domain_product_state(['Product ID' => 'p2', 'Product Name' => 'کالا']);
+check($v2empty['variant_group_id'], '', 'V2 state empty group id when sheet columns empty');
+check($v2empty['price_mode'], '', 'V2 state empty price mode, never invented');
+
+
 if ($failures) {
     echo 'FAIL ' . count($failures) . "/$count\n" . implode("\n", $failures) . "\n";
     exit(1);

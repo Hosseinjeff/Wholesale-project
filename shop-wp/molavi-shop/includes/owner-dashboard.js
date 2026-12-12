@@ -872,6 +872,157 @@
                     button('بررسی دوباره',()=>showOfferHistory(list,offerId)));
             }
         }
+
+        // ---- Variant V2: one group card per variant family ----
+        // Sheet Variant Group ID wins when present. When the group
+        // columns are empty (backfill not yet owner-approved), display
+        // grouping is derived deterministically read-only with the same
+        // rules as catalog/sync.py derive_variant_group_backfill:
+        // explicit kind marker at the end of the name, or a size family
+        // (same channel + title, distinct volume/weight labels).
+        // Duplicate labels, mixed assortments and unnamed counts never
+        // group. Nothing is written back; equal prices never prove a
+        // shared price (price mode stays نامشخص without sheet evidence).
+        const variantKindNorm = kind => ({'مزه':'طعم','تم':'طرح'})[kind] || kind;
+        function variantIdentity(product) {
+            const st = product.status || {};
+            if (st.variant_group_id && (st.variant_label || st.variation_type)) {
+                return {key:`sheet:${st.variant_group_id}`, base:st.base_name || product.name,
+                    kind:variantKindNorm(st.variant_kind || ''), label:st.variant_label || st.variation_type,
+                    priceMode:st.price_mode || '', derived:false};
+            }
+            const name = String(product.name || '').trim();
+            const marker = name.match(/\s+(طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s+([^\n]+?)\s*$/);
+            if (marker) {
+                const label = marker[2].replace(/\s+/g,' ').replace(/^[:：،,;]+|[:：،,;]+$/g,'').trim();
+                if (!label || ['جور','میکس','ترکیبی'].includes(label)
+                    || /^(?:در\s*)?[0-9۰-۹]+\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?=$|[^\w])/.test(label)) return null;
+                const base = name.slice(0, marker.index).replace(/[\s:：،,;]+$/,'');
+                if (!base) return null;
+                const kind = variantKindNorm(marker[1]);
+                return {key:`derived:${normalize(product.channel)}|${normalize(base)}|${kind}`,
+                    base, kind, label, priceMode:'', derived:true};
+            }
+            if (/(?:^|[^\w])(?:جور|میکس|ترکیبی)(?=$|[^\w])/.test(name)) return null;
+            if (/(?:در\s*)?[0-9۰-۹]+\s*(?:طعم|مزه|رنگ|طرح|تم)(?=$|[^\w])/.test(name)) return null;
+            const sizeLabel = String(st.volume || st.weight || '').trim();
+            if (sizeLabel && !st.variation_type) {
+                return {key:`derived-size:${normalize(product.channel)}|${normalize(name)}|سایز`,
+                    base:name, kind:'سایز', label:sizeLabel, priceMode:'', derived:true, size:true};
+            }
+            return null;
+        }
+        function variantUnits(rows) {
+            const groups = new Map();
+            rows.forEach(product => {
+                const id = variantIdentity(product);
+                if (!id) return;
+                if (!groups.has(id.key)) groups.set(id.key, []);
+                groups.get(id.key).push({product, id});
+            });
+            const grouped = new Map(); // product.key -> {id, members}
+            groups.forEach(members => {
+                if (members.length < 2) return;
+                const labels = members.map(m => normalize(m.id.label));
+                if (new Set(labels).size !== labels.length) return; // duplicate label: needs dedupe, never hide a card
+                members.forEach(m => grouped.set(m.product.key, {id:m.id, members}));
+            });
+            const units = []; const seen = new Set();
+            rows.forEach(product => {
+                const group = grouped.get(product.key);
+                if (!group) { units.push({product}); return; }
+                if (seen.has(group.id.key)) return;
+                seen.add(group.id.key);
+                units.push({group});
+            });
+            return units;
+        }
+        function variantPriceMode(members) {
+            const modes = [...new Set(members.map(m => m.id.priceMode).filter(Boolean))];
+            if (modes.length === 1 && modes[0] === 'shared') return 'هم‌قیمت';
+            if (modes.some(mode => ['per_variant','mixed'].includes(mode))) return 'قیمت متفاوت';
+            const prices = members.map(m => Number(m.product.status?.supplier_price))
+                .filter(value => Number.isFinite(value) && value > 0);
+            if (prices.length === members.length && new Set(prices).size > 1) return 'قیمت متفاوت';
+            return 'نامشخص';
+        }
+        function variantHoldCause(product) {
+            const hold = model.autopilotHold ? model.autopilotHold(product) : null;
+            if (hold?.reason) return hold.reason;
+            const blocker = product.status?.sale_offer_blocker;
+            const blockers = {supplier_price:'قیمت تأمین‌کننده کامل نیست', regular_price:'قیمت عادی کامل نیست',
+                no_spread:'قیمت عادی از قیمت تأمین‌کننده بیشتر نیست', thin_spread:'اختلاف قیمت برای تخفیف کافی نیست'};
+            if (blocker && blockers[blocker]) return blockers[blocker];
+            if (published(product)) return 'منتشرشده';
+            const action = next(product);
+            return actionLabels[action] || 'در انتظار بررسی';
+        }
+        function variantGroupCard(group, selectionChanged) {
+            const members = group.members;
+            const first = members[0];
+            const card = el('article', null, 'md-product-card md-variant-group-card');
+            card.dataset.variantGroup = first.id.key;
+            const header = el('header', null, 'md-card-header');
+            const identity = el('div', null, 'md-product-identity');
+            identity.append(el('h2', first.id.base),
+                el('p', first.product.channel || 'تأمین‌کننده ثبت نشده'));
+            const eligibleMembers = members.filter(m => selectionChanged && selectionChanged(m.product));
+            if (eligibleMembers.length) {
+                const checkbox = el('input', null, 'md-select-product md-select-group');
+                checkbox.type = 'checkbox';
+                checkbox.setAttribute('aria-label', `انتخاب همهٔ نوع‌های ${first.id.base}`);
+                checkbox.checked = eligibleMembers.every(m => state.selected.has(m.product.key));
+                checkbox.addEventListener('change', () => {
+                    eligibleMembers.forEach(m => checkbox.checked
+                        ? state.selected.add(m.product.key) : state.selected.delete(m.product.key));
+                    selectionChanged(null, true);
+                });
+                header.append(checkbox);
+            }
+            header.append(identity,
+                el('span', `گروه ${fa(members.length)} نوع${first.id.kind ? ` · ${first.id.kind}` : ''} · ${variantPriceMode(members)}`, 'md-badge'));
+            card.append(header);
+            if (first.id.derived) card.append(el('p',
+                'گروه‌بندی نمایشی از نام کالا؛ هنوز در شیت ثبت نشده است.', 'md-variant-derived-note'));
+            const worst = members.find(m => !published(m.product) && next(m.product) !== 'next');
+            if (worst) card.append(el('p',
+                `کار بعدی: ${actionLabels[next(worst.product)] || variantHoldCause(worst.product)} — ${worst.id.kind} ${worst.id.label}`,
+                'md-variant-next'));
+            const list = el('div', null, 'md-variant-rows');
+            const toggles = [];
+            members.forEach(member => {
+                const product = member.product; const st = product.status || {};
+                const row = el('div', null, 'md-variant-row');
+                const supplier = Number(st.supplier_price);
+                const regular = Number(st.regular_price);
+                const photo = (product.image_media_url || st.image_media_url || st.image_file_id || st.image_file_id_record)
+                    ? 'عکس دارد' : 'عکس ندارد';
+                const facts = el('div', null, 'md-variant-facts');
+                facts.append(el('strong', `${member.id.kind} ${member.id.label}`),
+                    el('span', `قیمت تأمین‌کننده: ${Number.isFinite(supplier) && supplier > 0 ? `${fa(supplier)} تومان` : 'ثبت نشده'}`),
+                    el('span', `قیمت عادی: ${Number.isFinite(regular) && regular > 0 ? `${fa(regular)} تومان` : 'ثبت نشده'}`),
+                    el('span', photo),
+                    el('span', variantHoldCause(product)));
+                const host = el('div', null, 'md-variant-card-host'); host.hidden = true;
+                const toggle = button('باز کردن کارت این نوع', () => {
+                    if (!host.childNodes.length) host.append(productCard(product,
+                        selectionChanged && selectionChanged(product) ? () => selectionChanged(null, true) : null));
+                    host.hidden = !host.hidden;
+                    toggle.textContent = host.hidden ? 'باز کردن کارت این نوع' : 'بستن کارت این نوع';
+                }, 'md-button');
+                toggles.push({toggle, host});
+                row.append(facts, toggle, host);
+                list.append(row);
+            });
+            const expandAll = button('نمایش کارت همهٔ نوع‌ها', () => {
+                const opening = toggles.some(item => item.host.hidden);
+                toggles.forEach(item => { if (item.host.hidden === opening) item.toggle.click(); });
+                expandAll.textContent = opening ? 'بستن کارت همهٔ نوع‌ها' : 'نمایش کارت همهٔ نوع‌ها';
+            }, 'md-link');
+            card.append(list, expandAll);
+            return card;
+        }
+
         function productsView() {
             const view=el('section',null,'md-products');
             const title=el('div',null,'md-page-heading');
@@ -1041,10 +1192,17 @@
                 eligible=rows.filter(product=>reopenable(product)||dismissal(product)?.task_key);
                 const eligibleKeys=new Set(eligible.map(product=>product.key));
                 state.selected=new Set([...state.selected].filter(key=>eligibleKeys.has(key)));
-                count.textContent=`${fa(rows.length)} کالا`;
+                const units=variantUnits(rows);
+                const groupCount=units.filter(unit=>unit.group).length;
+                count.textContent=`${fa(rows.length)} کالا`+(groupCount?` · ${fa(groupCount)} گروه نوع`:'');
                 list.replaceChildren();
-                rows.slice(0,state.limit).forEach(product=>list.append(productCard(
-                    product,state.selecting&&eligibleKeys.has(product.key)?paintSelection:null)));
+                units.slice(0,state.limit).forEach(unit=>{
+                    if(unit.group) list.append(variantGroupCard(unit.group,
+                        state.selecting?(product,refresh)=>{ if(refresh){paintSelection();return true;}
+                            return eligibleKeys.has(product.key); }:null));
+                    else list.append(productCard(unit.product,
+                        state.selecting&&eligibleKeys.has(unit.product.key)?paintSelection:null));
+                });
                 paintSelection();
                 if(!rows.length&&state.focusType==='offer_id'&&state.focus&&hooks.readOfferHistory) {
                     showOfferHistory(list,state.focus);
@@ -1058,7 +1216,7 @@
                     }
                     list.append(emptyView);
                 }
-                more.hidden=rows.length<=state.limit;
+                more.hidden=units.length<=state.limit;
             };
             let searchTimer;
             search.addEventListener('input',()=>{

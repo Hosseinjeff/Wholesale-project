@@ -67,7 +67,7 @@ function molavi_inventory_management_screen(): void {
     } elseif ($events['events']===[]) {
         echo '<p>' . esc_html('هنوز اصلاح یا توقفی ثبت نشده است.') . '</p>';
     } else {
-        echo '<table class="widefat striped"><thead><tr><th>زمان</th><th>بچ</th><th>عمل</th><th>تغییر واحد</th><th>دلیل</th><th>یادداشت</th></tr></thead><tbody>';
+        echo '<div class="md-table-scroll" style="overflow-x:auto;max-width:100%"><table class="widefat striped"><thead><tr><th>زمان</th><th>بچ</th><th>عمل</th><th>تغییر واحد</th><th>دلیل</th><th>یادداشت</th></tr></thead><tbody>';
         foreach ($events['events'] as $event) {
             if (!is_array($event)) { continue; }
             echo '<tr><td>' . esc_html((string)($event['created_at'] ?? '')) . '</td><td>'
@@ -77,7 +77,7 @@ function molavi_inventory_management_screen(): void {
                 . esc_html((string)($event['reason'] ?? '')) . '</td><td>'
                 . esc_html((string)($event['note'] ?? '')) . '</td></tr>';
         }
-        echo '</tbody></table>';
+        echo '</tbody></table></div>';
     }
     echo '</div>';
 }

@@ -475,3 +475,21 @@
 #molavi-owner-workflow .molavi-autopilot-log-row:first-of-type { border-top:0; padding-top:.1rem; }
 #molavi-owner-workflow .molavi-autopilot-log-row .button { margin:.3rem 0 0 .4rem; }
 #molavi-owner-workflow .molavi-risk-pending { color:#9c1c1c; }
+
+@media (max-width:782px) {
+    /* Phone-width tap targets (audit 2026-12-12). This block is last in
+       the file so it also beats the later 2.45rem rule that overrode
+       .molavi-ai-quick-actions button's earlier 2.75rem. */
+    #molavi-owner-workflow details > summary { min-height:44px; padding-block:10px; }
+    #molavi-owner-workflow :is(.molavi-review-actions,.molavi-ai-quick-actions,.molavi-product-actions,.molavi-reextract-actions) > button { min-height:44px; }
+    #molavi-owner-workflow .molavi-ai-reference-chooser :is(select,button) { min-height:44px; }
+    /* Price-pick labels: a mis-tap picks the wrong regular price. */
+    #molavi-owner-workflow .molavi-market-choice { min-height:44px; align-items:center; padding-block:8px; }
+    #molavi-owner-workflow .molavi-market-choice-form fieldset { gap:8px; }
+    #molavi-owner-workflow .molavi-reextract-channel { min-height:44px; padding-block:8px; }
+    #molavi-owner-workflow :is(.molavi-bulk-select-all,.molavi-ai-case-select,.molavi-hold-select,.molavi-media-dismiss-select,.molavi-operation-dismiss-select) { min-height:44px; padding-block:10px; }
+    #molavi-owner-workflow .molavi-source-thumbnail { flex-basis:44px; width:44px; height:44px; }
+    #molavi-owner-workflow .molavi-market-comparison { grid-template-columns:minmax(0,1fr); }
+    #molavi-owner-workflow :is(input:not([type="checkbox"]):not([type="radio"]),select,textarea) { min-height:44px; font-size:16px; }
+    #molavi-owner-workflow .button { min-height:44px; }
+}

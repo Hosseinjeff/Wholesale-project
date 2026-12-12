@@ -272,3 +272,34 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-unreviewed {align-self:center;color:#9c1c1c;font-size:11px;font-weight:600;}
 #molavi-owner-workflow .md-filter-held {display:flex;align-items:center;gap:.3rem;white-space:nowrap;}
 @media(max-width:782px){#molavi-owner-workflow .md-page-heading{flex-wrap:wrap;gap:8px;}}
+
+/* Variant V2 group card: stacked rows, never a wide table (UX judge). */
+#molavi-owner-workflow .md-variant-rows {display:grid;gap:8px;}
+#molavi-owner-workflow .md-variant-row {display:grid;gap:8px;padding:10px;border:1px solid var(--md-line);border-radius:9px;background:var(--md-soft);}
+#molavi-owner-workflow .md-variant-facts {display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-variant-facts strong {font-size:14px;}
+#molavi-owner-workflow .md-variant-facts span {color:var(--md-muted);font-size:12px;}
+#molavi-owner-workflow .md-variant-derived-note,#molavi-owner-workflow .md-variant-next {margin:0;color:var(--md-muted);font-size:12px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-variant-card-host > .md-product-card {background:var(--md-paper);}
+#molavi-owner-workflow .md-table-scroll {overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;}
+@media(max-width:782px){
+    /* Phone-width tap targets (audit 2026-12-12, selectors re-verified
+       on daily): every interactive element >=44px, inputs 16px so iOS
+       Safari does not zoom on focus. */
+    #molavi-owner-workflow.molavi-dashboard :is(.md-button,.button){min-height:44px;padding-block:10px;}
+    #molavi-owner-workflow.molavi-dashboard :is(input:not([type="checkbox"]):not([type="radio"]),select,textarea){min-height:44px;font-size:16px;}
+    #molavi-owner-workflow .md-scopes{gap:8px;}
+    #molavi-owner-workflow .md-scope{min-height:44px;padding:10px 14px;}
+    #molavi-owner-workflow .md-link{display:inline-flex;align-items:center;min-height:44px;padding-block:10px;}
+    #molavi-owner-workflow .md-utility-link{display:inline-flex;align-items:center;min-height:44px;padding-block:10px;}
+    #molavi-owner-workflow .md-card-tab{min-width:44px;padding-inline:8px;}
+    #molavi-owner-workflow .md-header-actions,#molavi-owner-workflow .md-bulk-actions{gap:8px;}
+    #molavi-owner-workflow :is(.md-activity-history,.md-identifiers,.md-workflow-group)>summary{min-height:44px;padding-block:10px;}
+    #molavi-owner-workflow .md-filter-held{min-height:44px;padding-block:8px;}
+    /* Card/group select checkbox: 44px hit area, tick stays centred. */
+    #molavi-owner-workflow.molavi-dashboard .md-card-header>.md-select-product{flex-basis:44px;width:44px;min-width:44px;max-width:44px;height:44px;min-height:44px;}
+    #molavi-owner-workflow .md-navigation{scroll-padding-inline:17px;}
+    #molavi-owner-workflow :is(.md-product-card,.md-card-panel,.md-section-body){scroll-margin-top:100px;}
+    #molavi-owner-workflow .md-section-body{overflow-x:auto;}
+    #molavi-owner-workflow .md-variant-row .md-button{width:100%;}
+}

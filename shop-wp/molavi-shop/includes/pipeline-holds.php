@@ -192,7 +192,7 @@ function molavi_paid_orders_screen(): void {
     } else {
         $stockLots=$stock['lots'];
         if ($focusedOrderId === 0) {
-        echo '<table class="widefat striped"><thead><tr><th>شناسه بچ</th><th>SKU</th><th>تأمین‌کننده</th><th>خرید</th><th>دریافت</th><th>تعداد</th><th>در دسترس</th><th>بهای واحد (تومان)</th><th>تولید</th><th>انقضا</th><th>وضعیت</th></tr></thead><tbody>';
+        echo '<div class="md-table-scroll" style="overflow-x:auto;max-width:100%"><table class="widefat striped"><thead><tr><th>شناسه بچ</th><th>SKU</th><th>تأمین‌کننده</th><th>خرید</th><th>دریافت</th><th>تعداد</th><th>در دسترس</th><th>بهای واحد (تومان)</th><th>تولید</th><th>انقضا</th><th>وضعیت</th></tr></thead><tbody>';
         foreach ($stock['lots'] as $lot) {
             if (!is_array($lot)) { continue; }
             echo '<tr><td>' . esc_html((string)($lot['lot_id'] ?? '')) . '</td><td>' . esc_html((string)($lot['sku'] ?? ''))
@@ -202,7 +202,7 @@ function molavi_paid_orders_screen(): void {
                 . '</td><td>' . esc_html((string)($lot['production_date'] ?? '')) . '</td><td>' . esc_html((string)($lot['expiry_date'] ?? ''))
                 . '</td><td>' . esc_html((string)($lot['state'] ?? 'review')) . '</td></tr>';
         }
-        echo '</tbody></table>';
+        echo '</tbody></table></div>';
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
         wp_nonce_field('molavi_receive_stock_lot');
         echo '<input type="hidden" name="action" value="molavi_receive_stock_lot">';
@@ -256,14 +256,14 @@ function molavi_paid_orders_screen(): void {
                 . ' · <a href="' . esc_url($wooEditUrl) . '">' . esc_html('بازگشت به سفارش ووکامرس') . '</a></p>';
         }
         echo '<p>' . esc_html($labels[$plan['state'] ?? ''] ?? 'نیازمند بررسی') . '</p>';
-        echo '<table class="widefat striped"><thead><tr><th>SKU</th><th>تعداد مشتری</th><th>موجودی رزروشده</th><th>کسری</th></tr></thead><tbody>';
+        echo '<div class="md-table-scroll" style="overflow-x:auto;max-width:100%"><table class="widefat striped"><thead><tr><th>SKU</th><th>تعداد مشتری</th><th>موجودی رزروشده</th><th>کسری</th></tr></thead><tbody>';
         foreach (($plan['lines'] ?? []) as $line) {
             if (!is_array($line)) { continue; }
             echo '<tr><td>' . esc_html((string)($line['sku'] ?? '')) . '</td><td>' . esc_html((string)($line['customer_units'] ?? ''))
                 . '</td><td>' . esc_html((string)($line['owned_units_reserved'] ?? '')) . '</td><td>'
                 . esc_html((string)($line['shortfall_units'] ?? '')) . '</td></tr>';
         }
-        echo '</tbody></table>';
+        echo '</tbody></table></div>';
         $workflow=is_array($plan['workflow'] ?? null) ? $plan['workflow'] : null;
         $workflowProcurement=is_array($workflow['procurement'] ?? null) ? $workflow['procurement'] : [];
         $resolutions=is_array($workflow['resolutions'] ?? null) ? $workflow['resolutions'] : [];

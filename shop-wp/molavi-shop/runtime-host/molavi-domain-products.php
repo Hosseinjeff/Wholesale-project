@@ -196,7 +196,23 @@ function molavi_domain_product_state(array $record,array $evidence=[],array $iss
         'supplier_price_verified_at'=>(string)(($evidence['verified_at']??'')?:''),'supplier_price_update_due'=>$supplierDue,
         'source_integrity_issues'=>$issues,'source_integrity_update_due'=>(bool)$issues,
         'update_needed'=>in_array(strtolower(trim($status)),['needs_review','held','blocked'],true)||$referenceDue||$supplierDue||(bool)$issues,
-        'review_reason'=>(string)($record['Reference Review Reason']??'')];
+        'review_reason'=>(string)($record['Reference Review Reason']??''),
+        // Variant V2 workbench group card: sheet group columns (may be
+        // empty until backfill is owner-approved) + the fields the
+        // dashboard needs for deterministic read-only display grouping
+        // and per-variant rows. Display only; no price is derived here.
+        'variant_group_id'=>trim((string)($record['Variant Group ID']??'')),
+        'base_name'=>trim((string)($record['Base Name']??'')),
+        'variant_kind'=>trim((string)($record['Variant Kind']??'')),
+        'variant_label'=>trim((string)($record['Variant Label']??'')),
+        'price_mode'=>trim((string)($record['Price Mode']??'')),
+        'group_source'=>trim((string)($record['Group Source']??'')),
+        'variation_type'=>trim((string)($record['Variation Type']??'')),
+        'supplier_price'=>molavi_domain_py_value($record['Sale Price']??null),
+        'stock_status'=>trim((string)($record['Stock Status']??'')),
+        'volume'=>trim((string)($record['Volume']??'')),
+        'weight'=>trim((string)($record['Weight']??'')),
+        'image_file_id_record'=>trim((string)($record['Image File ID']??''))];
     return $state;
 }
 function molavi_domain_current_products(?array $tables=null,?float $clock=null,bool $withRecords=false): array {

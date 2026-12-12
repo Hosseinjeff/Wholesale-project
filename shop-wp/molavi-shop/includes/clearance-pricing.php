@@ -84,7 +84,7 @@ function molavi_clearance_pricing_screen(): void {
     echo '<h2>' . esc_html('محاسبه‌های اخیر') . '</h2>';
     if ($result['proposals']===[]) { echo '<p>' . esc_html('هنوز پیشنهادی ثبت نشده است.') . '</p>'; }
     else {
-        echo '<table class="widefat striped"><thead><tr><th>زمان</th><th>بچ</th><th>وضعیت</th><th>قیمت پیشنهادی (تومان)</th><th>هشدار بهای خرید</th><th>یادداشت</th></tr></thead><tbody>';
+        echo '<div class="md-table-scroll" style="overflow-x:auto;max-width:100%"><table class="widefat striped"><thead><tr><th>زمان</th><th>بچ</th><th>وضعیت</th><th>قیمت پیشنهادی (تومان)</th><th>هشدار بهای خرید</th><th>یادداشت</th></tr></thead><tbody>';
         foreach ($result['proposals'] as $proposal) {
             if (!is_array($proposal) || !is_array($proposal['result'] ?? null)) { continue; }
             $calculation=$proposal['result'];
@@ -96,7 +96,7 @@ function molavi_clearance_pricing_screen(): void {
                 . esc_html(isset($calculation['suggested_price_toman']) ? (string)$calculation['suggested_price_toman'] : '—') . '</td><td>'
                 . esc_html($alert) . '</td><td>' . esc_html((string)($proposal['note'] ?? '')) . '</td></tr>';
         }
-        echo '</tbody></table>';
+        echo '</tbody></table></div>';
     }
     echo '</div>';
 }
