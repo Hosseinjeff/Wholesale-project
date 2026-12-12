@@ -24,7 +24,7 @@ $root=__DIR__.'/../shop-wp/molavi-shop/runtime-host/';
 foreach(['state-host','domain-core','domain-schemas','domain-bot-capabilities','domain-dashboard-activity',
     'domain-reference-scheduler','domain-market-prices','domain-reference-parser','domain-products',
     'domain-publication-recovery','domain-reconciliation','domain-sale-offers','domain-market-agreement',
-    'domain-publisher','domain-price-state'] as $part) require $root.'molavi-'.$part.'.php';
+    'domain-publisher','domain-price-state','domain-price-reread'] as $part) require $root.'molavi-'.$part.'.php';
 function check_price_state(bool $condition,string $label): void {
     if(!$condition)throw new RuntimeException($label);
     $GLOBALS['passed']=($GLOBALS['passed']??0)+1;echo 'PASS '.$label."\n";
@@ -246,4 +246,99 @@ check_price_state($withPrecomputed['price_state']===$precomputed,
 $noReport=molavi_domain_dashboard_activity($now,[],null,[],null);
 check_price_state(!array_key_exists('price_state',$noReport),
     'dashboard activity is unchanged when no tables and no precomputed report are supplied');
+// 17 — Slice 2: prioritized re-read queue + budget plan + receipts + tick.
+$queueStates=[
+    // tier 4: unverified regular, nothing else wrong
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-unverified','regular_state'=>'unverified']),$now),
+    // tier 2: blocked supplier
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-blocked','supplier_state'=>'blocked','supplier_verified_at'=>$now-15*86400]),$now),
+    // tier 1: offer expiring in 2 days, supplier in warning
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-near','supplier_state'=>'warning','supplier_verified_at'=>$now-12*86400,
+         'offer_expires_at'=>$now+2*86400]),$now),
+    // tier 0: revision mismatch (version-based: re-read before judging)
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-revision','revision_mismatch'=>true]),$now),
+    // tier 1: regular just expired (12h ago)
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-just','regular_state'=>'expired','regular_expires_at'=>$now-12*3600,
+         'offer_expires_at'=>$now+10*86400]),$now),
+    // deleted post: referral, never a job
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-deleted','deleted_post'=>true,'supplier_state'=>'blocked',
+         'supplier_verified_at'=>$now-20*86400]),$now),
+    // out of stock: no supplier job (a re-read cannot fix it)
+    molavi_domain_price_state_vector(array_replace(green_input($now),
+        ['product_id'=>'p-oos','out_of_stock'=>true,'supplier_state'=>'blocked',
+         'supplier_verified_at'=>$now-20*86400]),$now),
+];
+$queue=molavi_domain_price_reread_queue($queueStates,$now);
+$queueOrder=array_map(static fn($j)=>$j['product_id'].':'.$j['kind'].':'.$j['tier'],$queue['jobs']);
+check_price_state($queueOrder[0]==='p-revision:supplier:0'
+    &&$queue['jobs'][1]['tier']===1&&$queue['jobs'][2]['tier']===1
+    &&in_array('p-blocked:supplier:2',$queueOrder,true)
+    &&$queueOrder[count($queueOrder)-1]==='p-unverified:market:4',
+    'reread queue orders revision, near-expiry/just-expired, blocked, then the rest');
+check_price_state(count($queue['referrals'])===1&&$queue['referrals'][0]['product_id']==='p-deleted'
+    &&!in_array('p-deleted:supplier:2',$queueOrder,true)
+    &&!in_array('p-oos:supplier:2',$queueOrder,true),
+    'deleted post is an owner referral and out-of-stock gets no supplier job');
+$plan=molavi_domain_price_reread_plan($queue,['basalam_remaining'=>1]);
+check_price_state($plan['market_deferred']===$plan['market_jobs']-1&&$plan['market_forced_today_max']===1
+    &&$plan['supplier_drain_minutes']>0&&$plan['torob_pacing_seconds']===45,
+    'budget plan defers market jobs past the remaining Basalam budget');
+$GLOBALS['options']['molavi_price_reread_receipts']=[];
+molavi_domain_price_reread_receipt(['at'=>$now,'product_id'=>'p-x','kind'=>'market','result'=>'forced']);
+check_price_state(molavi_domain_price_reread_recently_dispatched('p-x','market',$now)===true
+    &&molavi_domain_price_reread_recently_dispatched('p-x','market',$now+7200)===false,
+    'receipt ring dedupes dispatch inside the window only');
+// Tick: force the top due market lookup; respect backoff; respect budget.
+$tickRecord=array_replace($record,['Consumer Price'=>'','Actual Price'=>'']);
+$tickTables=['Products'=>molavi_domain_rows_from_records($headers,[$tickRecord]),
+    'Offers'=>molavi_domain_rows_from_records(['Offer ID','Product ID','Consumer Price','Actual Price',
+    'Owner Decision ID','Owner Decision At','Source Timestamp Basis'],[$offer])];
+$GLOBALS['sheets']=$tickTables;
+$refDb=new SQLite3($rootState.'/reference.sqlite3');
+$refDb->exec("CREATE TABLE IF NOT EXISTS market_price_lookups (lookup_key TEXT PRIMARY KEY,
+    identity_json TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'queued', next_at INTEGER NOT NULL, attempted_at INTEGER,
+    checked_at INTEGER, candidates_json TEXT NOT NULL DEFAULT '[]', selected_url TEXT,
+    selected_by TEXT, selected_at INTEGER)");
+$refDb->exec("CREATE TABLE IF NOT EXISTS market_price_budget (day TEXT PRIMARY KEY, used INTEGER NOT NULL)");
+$identity=molavi_domain_market_identity($tickRecord);
+$lookupKey=molavi_domain_hash($identity);
+$refDb->exec('DELETE FROM market_price_lookups');$refDb->exec('DELETE FROM market_price_budget');
+$stmt=$refDb->prepare("INSERT INTO market_price_lookups(lookup_key,identity_json,active,priority,state,next_at)
+    VALUES(?,?,1,0,'queued',?)");
+$stmt->bindValue(1,$lookupKey);$stmt->bindValue(2,molavi_domain_json($identity));$stmt->bindValue(3,$now-60);
+$stmt->execute();$refDb->close();
+$GLOBALS['options']['molavi_price_reread_queue']=[];
+$GLOBALS['options']['molavi_price_reread_receipts']=[];
+$tick=molavi_domain_price_reread_tick($now);
+$refDb=new SQLite3($rootState.'/reference.sqlite3');
+$forcedPriority=(int)$refDb->querySingle("SELECT priority FROM market_price_lookups WHERE lookup_key='".$lookupKey."'");
+check_price_state($tick['ok']===true&&($tick['market_dispatch']['result']??'')==='forced'&&$forcedPriority===1
+    &&($tick['supplier_dispatch']['kind']??'')==='supplier',
+    'reread tick dispatches supplier job and forces the top due market lookup');
+$refDb->exec("UPDATE market_price_lookups SET priority=0,next_at=".($now+900));
+$refDb->close();
+$GLOBALS['options']['molavi_price_reread_queue']=[];
+$GLOBALS['options']['molavi_price_reread_receipts']=[];
+$tickBackoff=molavi_domain_price_reread_tick($now);
+check_price_state(($tickBackoff['market_dispatch']['result']??'')==='backoff_respected',
+    'reread tick never overrides a quota/no-match backoff');
+$refDb=new SQLite3($rootState.'/reference.sqlite3');
+$refDb->exec("UPDATE market_price_lookups SET priority=0,next_at=".($now-60));
+$refDb->exec("INSERT INTO market_price_budget(day,used) VALUES('".gmdate('Y-m-d',$now)."',50)");
+$refDb->close();
+$GLOBALS['options']['molavi_price_reread_queue']=[];
+$GLOBALS['options']['molavi_price_reread_receipts']=[];
+$tickBudget=molavi_domain_price_reread_tick($now);
+$refDb=new SQLite3($rootState.'/reference.sqlite3');
+$budgetPriority=(int)$refDb->querySingle("SELECT priority FROM market_price_lookups WHERE lookup_key='".$lookupKey."'");
+$refDb->close();
+check_price_state(($tickBudget['market_dispatch']['result']??'')==='budget_spent'&&$budgetPriority===0,
+    'reread tick defers unpinned market forcing when the Basalam budget is spent');
 echo 'PRICE_STATE PASS '.($GLOBALS['passed']??0)." FAIL 0\n";

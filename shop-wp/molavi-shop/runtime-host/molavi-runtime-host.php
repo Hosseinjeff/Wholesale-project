@@ -151,6 +151,15 @@ function molavi_runtime_tick():void {
                 molavi_runtime_save_state($state);
             }else $tasks[]='reference_refresh';
         }
+        // Price-management package Slice 2: prioritized re-read queue.
+        // Dispatches the top supplier job and forces the top due market
+        // lookup before the market/link ticks below consume them; same
+        // native-route gate, budgets and backoffs stay authoritative in
+        // the existing readers. No decision rule changes here.
+        if(function_exists('molavi_domain_price_reread_tick')&&get_option('molavi_state_active',false)
+            &&molavi_domain_route_enabled('GET','/pipeline/supplier-link-checks')){
+            try{molavi_domain_price_reread_tick($now);}catch(Throwable $e){error_log('[molavi-native] price_reread_pending');}
+        }
         if(function_exists('molavi_domain_market_tick')&&get_option('molavi_state_active',false)
             &&molavi_domain_route_enabled('GET','/reference/item-reviews')){
             try{molavi_domain_market_tick($now);}catch(Throwable $e){error_log('[molavi-native] market_price_refresh_pending');}

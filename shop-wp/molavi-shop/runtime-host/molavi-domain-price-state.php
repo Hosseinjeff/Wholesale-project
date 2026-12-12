@@ -447,6 +447,14 @@ function molavi_domain_price_state_vector(array $in, int $now): array {
         'reread_limit_note' => $rereadLimitNote,
         'reason' => $reason,
         'admittable' => $region === 'R1' && !$globalHold,
+        // Raw timing stamps for the Slice 2 re-read queue (priority is a
+        // function of deadlines and evidence age, not of levels alone).
+        'timing' => [
+            'regular_expires_at' => $regularExpires,
+            'supplier_verified_at' => $supplierAt ?? 0,
+            'market_checked_at' => $marketCheckedAt,
+            'offer_expires_at' => $offerExpires === null ? 0 : (int)$offerExpires,
+        ],
         'evidence' => [
             'supplier_post_url' => $supplierUrl,
             'market_urls' => $marketUrls,
@@ -740,8 +748,8 @@ function molavi_domain_price_state_reconcile(array $report, ?array $baseline = n
  * Missing per-product context degrades to the safe defaults in
  * molavi_domain_price_state_from_evidence(); nothing is invented.
  */
-function molavi_domain_price_state_scan_tables(array $tables, int $now, array $ctx = []): array {
-    if (!function_exists('molavi_domain_records')) return ['ok' => false, 'error' => 'records_unavailable'];
+function molavi_domain_price_state_scan_states(array $tables, int $now, array $ctx = []): array {
+    if (!function_exists('molavi_domain_records')) return [];
     $products = molavi_domain_records($tables['Products'] ?? []);
     $offers = molavi_domain_records($tables['Offers'] ?? []);
     $offersById = [];
@@ -765,10 +773,42 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
         $productCtx = $meta + ($ctx['overrides'][$id] ?? []);
         $states[] = molavi_domain_price_state_from_evidence($record, $offer, $supplier, $market, $productCtx, $now);
     }
+    return $states;
+}
+
+function molavi_domain_price_state_scan_tables(array $tables, int $now, array $ctx = []): array {
+    if (!function_exists('molavi_domain_records')) return ['ok' => false, 'error' => 'records_unavailable'];
+    $meta = [
+        'global_hold' => !empty($ctx['global_hold']),
+        'admission_remaining' => $ctx['admission_remaining'] ?? null,
+        'basalam_used' => $ctx['basalam_used'] ?? null,
+        'basalam_cap' => $ctx['basalam_cap'] ?? null,
+    ];
+    $states = molavi_domain_price_state_scan_states($tables, $now, $ctx);
     $report = molavi_domain_price_state_report($states, $meta);
     $report['generated_at'] = $now;
     $report['baseline'] = molavi_domain_price_state_baseline();
     $report['reconciliation'] = molavi_domain_price_state_reconcile($report, $report['baseline']);
+    // Slice 2: the prioritized re-read queue summary rides the same
+    // report (dashboard + digest), top jobs only; the full queue lives
+    // in the molavi_price_reread_queue option the tick maintains.
+    if (function_exists('molavi_domain_price_reread_queue')) {
+        try {
+            $queue = molavi_domain_price_reread_queue($states, $now);
+            $basalamCap = $meta['basalam_cap'] ?? molavi_domain_price_state_thresholds()['basalam_daily_cap'];
+            $report['reread_queue'] = [
+                'counts' => $queue['counts'],
+                'jobs_total' => $queue['jobs_total'],
+                'top' => array_slice($queue['jobs'], 0, 20),
+                'referrals' => array_slice($queue['referrals'], 0, 20),
+                'plan' => function_exists('molavi_domain_price_reread_plan')
+                    ? molavi_domain_price_reread_plan($queue, [
+                        'basalam_remaining' => $meta['basalam_used'] === null
+                            ? (int)$basalamCap : max(0, (int)$basalamCap - (int)$meta['basalam_used'])])
+                    : null,
+            ];
+        } catch (Throwable $e) { /* queue summary is best-effort */ }
+    }
     return $report;
 }
 
