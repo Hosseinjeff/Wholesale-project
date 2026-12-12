@@ -1378,6 +1378,33 @@ def verdict_route():
     return response
 
 
+def _extract_cache_usable(text):
+    """Only cache/replay extraction text the WP parser can actually use.
+
+    A cached reply whose items carry no name/title froze nine batches for
+    days: every retry re-parsed the identical bad text. Validate on both
+    read (poisoned entries fall through to a fresh model call) and write."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return False
+    if isinstance(data, dict):
+        arrays = [data[key] for key in ('products', 'items')
+                  if isinstance(data.get(key), list)]
+        if len(arrays) != 1:
+            return False
+        data = arrays[0]
+    if not isinstance(data, list):
+        return False
+    for item in data:
+        if not isinstance(item, dict):
+            return False
+        name = (item.get('name') or item.get('product_name')
+                or item.get('title') or item.get('product_title'))
+        if not isinstance(name, str) or not name.strip():
+            return False
+    return True
+
 @app.route("/pipeline/extract", methods=["POST"])
 def extract_route():
     """One extraction model call for WordPress orchestration (Slice 2 transport).
@@ -1422,7 +1449,8 @@ def extract_route():
             cached = router.cached(cache_key)
         except Exception:
             cached = None
-        if isinstance(cached, dict) and isinstance(cached.get('text'), str) and cached['text'].strip():
+        if (isinstance(cached, dict) and isinstance(cached.get('text'), str)
+                and cached['text'].strip() and _extract_cache_usable(cached['text'])):
             response = jsonify({"ok": True, "text": cached['text'], "cached": True})
             response.headers['Cache-Control'] = 'no-store'
             return response
@@ -1435,7 +1463,7 @@ def extract_route():
     except Exception:
         logger.exception('Extraction generation failed')
         return jsonify({"ok": False, "error": "extract_unavailable"}), 503
-    if router is not None:
+    if router is not None and _extract_cache_usable(text):
         try:
             router.cache(cache_key, {'text': text})
         except Exception:
@@ -1981,7 +2009,6 @@ def _batch_sources_reconciled(store, queue, job_id):
                     or set(case_ids)!=offer_cases):
                 return False
     return True
-
 
 @app.route('/pipeline/reconcile-publication-backlog', methods=['POST','OPTIONS'])
 def reconcile_publication_backlog_route():

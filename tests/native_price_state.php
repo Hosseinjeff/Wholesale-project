@@ -25,7 +25,7 @@ foreach(['state-host','domain-core','domain-schemas','domain-bot-capabilities','
     'domain-reference-scheduler','domain-market-prices','domain-reference-parser','domain-products',
     'domain-publication-recovery','domain-reconciliation','domain-sale-offers','domain-market-agreement',
     'domain-publisher','domain-price-state','domain-price-reread','domain-price-bridge',
-    'domain-product-images','domain-autopilot'] as $part) require $root.'molavi-'.$part.'.php';
+    'domain-product-images','domain-autopilot','domain-extraction'] as $part) require $root.'molavi-'.$part.'.php';
 function check_price_state(bool $condition,string $label): void {
     if(!$condition)throw new RuntimeException($label);
     $GLOBALS['passed']=($GLOBALS['passed']??0)+1;echo 'PASS '.$label."\n";
@@ -410,4 +410,25 @@ $notRenewed=molavi_domain_price_state_vector(array_replace(green_input($now),
 check_price_state($notRenewed['region']==='R2'&&$notRenewed['binding_cause']==='regular_expired'
     &&$notRenewed['admittable']===false,
     'renewal: expired regular price is never auto-renewed (fresh read only)');
+
+// 20 — Extraction fix: pool models get no Google schema and returned
+// `title` instead of `name`; the parser rejected every item and the
+// Railway cache replayed the bad text forever (9 batch_unverified holds).
+check_price_state(str_contains(MOLAVI_EXTRACT_MESSAGE_PROMPT,'never title or product_name')
+    &&str_contains(MOLAVI_EXTRACT_MESSAGE_PROMPT,'stock_status'),
+    'extraction prompt names the exact record keys');
+$extractContent="کیکس مکس شیشه ای،۱۲ عددی\nقیمت فروش ما: ۶۵/۰۰۰ تومان\nقیمت مصرف کننده: ۹۰/۰۰۰ تومان";
+$extractRaw='[{"title":"کیکس مکس شیشه ای،۱۲ عددی","brand":"کیکس","package_count":12,'
+    .'"sale_price":65000,"consumer_price":90000,"stock":"In Stock","confidence":0.9}]';
+$extractProducts=molavi_domain_extract_parse_message_products($extractRaw,$extractContent,'bonakdarjavan');
+check_price_state(count($extractProducts)===1
+    &&$extractProducts[0]['name']==='کیکس مکس شیشه ای،۱۲ عددی',
+    'extraction title alias parses to the product name');
+check_price_state(($extractProducts[0]['stock_status']??'')!=='Unknown',
+    'extraction stock alias maps to stock_status');
+$namelessThrew=false;
+try{molavi_domain_extract_parse_message_products('[{"brand":"کیکس","sale_price":65000}]',
+    $extractContent,'bonakdarjavan');}
+catch(Throwable $e){$namelessThrew=str_contains($e->getMessage(),'product name is missing');}
+check_price_state($namelessThrew,'extraction nameless item still rejected (no invented name)');
 echo 'PRICE_STATE PASS '.($GLOBALS['passed']??0)." FAIL 0\n";
