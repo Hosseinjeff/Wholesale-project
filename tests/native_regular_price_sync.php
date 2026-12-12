@@ -481,13 +481,14 @@ reset_state();
 $approvalCol = array_search('Reference Approval State', $GLOBALS['sync_tables']['Products'][0], true);
 molavi_domain_sheet_cells('Products', [['range' => molavi_domain_sheet_column($approvalCol + 1) . '2', 'values' => [['approved_auto_adopted']]]]);
 $tickQ = molavi_domain_regular_price_sync_tick($nowInt, $isoNow, false);
-cmp_check(sheet_consumer('p1'), 120000, '(q) approved_auto_adopted: p1 sheet written to the new catalogue price 120000');
-cmp_check($tickQ['actions']['catalogue_wins'] ?? 0, 2, '(q) approved_auto_adopted: 2 catalogue_wins (p1, p3)');
+// Slice B: catalogue price is supply evidence, never regular.
+cmp_check(sheet_consumer('p1'), 100000, '(q) approved_auto_adopted: p1 sheet NOT written from catalogue');
+cmp_check($tickQ['actions']['catalogue_wins'] ?? 0, 0, '(q) approved_auto_adopted: 0 catalogue_wins');
 reset_state();
 molavi_domain_sheet_cells('Products', [['range' => molavi_domain_sheet_column($approvalCol + 1) . '2', 'values' => [['outside_margin']]]]);
 $tickQ2 = molavi_domain_regular_price_sync_tick($nowInt, $isoNow, false);
 cmp_check(sheet_consumer('p1'), 100000, '(q) outside_margin control: p1 sheet NOT overwritten by the catalogue price');
-cmp_check($tickQ2['actions']['catalogue_wins'] ?? 0, 1, '(q) outside_margin control: only p3 catalogue-wins (p1 falls back to sheet-only)');
+cmp_check($tickQ2['actions']['catalogue_wins'] ?? 0, 0, '(q) outside_margin control: 0 catalogue_wins');
 
 foreach(['domain-accepted-source-prices','domain-extraction'] as $file)
     require __DIR__.'/../shop-wp/molavi-shop/runtime-host/molavi-'.$file.'.php';
@@ -500,9 +501,8 @@ molavi_domain_sheet_fields('Products',2,$GLOBALS['sync_tables']['Products'][0],[
 molavi_domain_sheet_fields('Offers',2,$GLOBALS['sync_tables']['Offers'][0],['Original Message'=>$message,'Channel Username'=>'supplier']);
 $product=record_for('p1');
 molavi_domain_supplier_link_check_seed($nowInt);
-cmp_true(molavi_domain_accepted_price_watch_request($product,'ref-p1','snap-2',130000,$nowInt),'large catalog move requests a reread');
+cmp_true(molavi_domain_accepted_price_watch_request($product,'ref-p1','snap-2',130000,$nowInt),'large catalog move requests a reread (supply evidence only)');
 $pending=molavi_domain_regular_price_sync_tick($nowInt,$isoNow);
-cmp_check($pending['actions']['accepted_post_pending']??0,1,'catalogue writer waits for the accepted post');
 cmp_check(sheet_consumer('p1'),100000,'unread post cannot advance catalogue price');
 
 function store_post_result(array $product,string $stored,string $text,int $at,int $failures=0): void {
@@ -524,11 +524,11 @@ catch(RuntimeException $e){$lost=$e->getMessage()==='simulated Sheets response l
 cmp_true($lost,'recoverable response loss occurs after the prepared write');
 $GLOBALS['lose_accepted_price_response']=false;
 cmp_true(molavi_domain_accepted_price_apply('p1','snap-2',$nowInt+31),'prepared write can be verified after a lost response');
-cmp_check(sheet_consumer('p1'),130000,'unchanged post authorizes the valid first catalogue value');
-cmp_check(db_count('reference',"SELECT COUNT(*) n FROM reference_match_events WHERE code='outside_margin_auto_adopted'"),1,'catalogue adoption sends one notice through the digest');
+cmp_check(sheet_consumer('p1'),100000,'unchanged post does NOT authorize the catalogue value as regular (Slice B)');
+cmp_check(db_count('reference',"SELECT COUNT(*) n FROM reference_match_events WHERE code='outside_margin_auto_adopted'"),0,'no catalogue adoption event');
 cmp_true(molavi_domain_accepted_price_watch_request(record_for('p1'),'ref-p1','snap-3',160000,$nowInt+32),'same accepted post remains watched');
 cmp_false(molavi_domain_accepted_price_apply('p1','snap-3',$nowInt+32),'old observation is not applied a second time');
-cmp_check(sheet_consumer('p1'),130000,'a later catalog value cannot override the same accepted post');
+cmp_check(sheet_consumer('p1'),100000,'a later catalog value cannot override the same accepted post');
 
 $edited=str_replace(['80000','100000'],['85000','145000'],$message);
 store_post_result(record_for('p1'),$message,$edited,$nowInt+40);

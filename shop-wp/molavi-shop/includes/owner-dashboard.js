@@ -159,6 +159,47 @@
         const matrixHost = el('div',null,'md-matrix-host');
         matrixHost.hidden=true;
         app.append(head,nav,matrixHost,activityBar,activityLive,status,health,main); root.replaceChildren(app);
+        // Calm workbench (Mohammad 2026-12-12 20:21): sections are
+        // collapsible, default closed except the primary/current one,
+        // and the owner's open/closed choice persists per browser.
+        function sectionDefaultOpen(isPrimary,persisted) {
+            return persisted===null||persisted===undefined
+                ? Boolean(isPrimary) : Boolean(persisted);
+        }
+        const sectionStoreKey='molavi.sections.'+(hooks.actionStore||'workbench');
+        function persistedSectionOpen(key) {
+            try {
+                const all=JSON.parse(localStorage.getItem(sectionStoreKey)||'{}');
+                return Object.hasOwn(all,key)?Boolean(all[key]):null;
+            } catch (_) { return null; }
+        }
+        function bindPersistedSection(details,key,isPrimary=false) {
+            details.open=sectionDefaultOpen(isPrimary,persistedSectionOpen(key));
+            details.addEventListener('toggle',()=>{
+                if (!details.isConnected) return;
+                try {
+                    const all=JSON.parse(localStorage.getItem(sectionStoreKey)||'{}');
+                    all[key]=details.open;
+                    localStorage.setItem(sectionStoreKey,JSON.stringify(all));
+                } catch (_) {}
+            });
+            return details;
+        }
+        // Back to top: floating 44px, appears after scroll, smooth
+        // unless reduced motion, RTL-safe inline-end placement.
+        const backToTop=el('button','↑','md-back-to-top');backToTop.type='button';
+        backToTop.addEventListener('click',()=>{
+            const reduced=window.matchMedia
+                &&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            window.scrollTo({top:0,behavior:reduced?'auto':'smooth'});
+        });
+        backToTop.setAttribute('aria-label','بازگشت به بالا');
+        backToTop.title='بازگشت به بالا';
+        backToTop.hidden=true;
+        const syncBackToTop=()=>{backToTop.hidden=window.scrollY<600;};
+        window.addEventListener('scroll',syncBackToTop,{passive:true});
+        syncBackToTop();
+        app.append(backToTop);
         function button(text, onClick, name='md-button') {
             const item=el('button',text,name);item.type='button';item.addEventListener('click',onClick);return item;
         }
@@ -584,13 +625,13 @@
                 matrixQueueCache={key,queue:matrixQueueState(ps,state.matrix)};
             return matrixQueueCache.queue;
         }
-        let matrixOpen=true;
         let matrixSignature='';
         function priceMatrixView(ps) {
             const model=priceMatrixModel(ps);
             const panel=el('details',null,'md-matrix');
-            panel.open=matrixOpen;
-            panel.addEventListener('toggle',()=>{if(panel.isConnected) matrixOpen=panel.open;});
+            // Headline stays visible in the summary; body default
+            // closed (calm first view), owner choice persists.
+            bindPersistedSection(panel,'matrix',false);
             const summary=el('summary',null,'md-matrix-summary');
             summary.append(el('span','خلاصه وضعیت ماتریس قیمت','md-matrix-title'));
             if (model.ok) summary.append(el('span',
@@ -1721,8 +1762,9 @@
             // one-click reversal here via model.reverseMessageConflict.
             const conflictDigest=model.data.autopilot?.conflict_digest||null;
             if(conflictDigest&&Number(conflictDigest.total_new)>0){
-                const conflictSection=el('section',null,'card molavi-product-subsection');
-                conflictSection.append(el('h2','تعارض پیام‌ها'));
+                const conflictSection=el('details',null,'card molavi-product-subsection md-collapsible');
+                bindPersistedSection(conflictSection,'message-conflicts',false);
+                conflictSection.append(el('summary',`تعارض پیام‌ها · ${fa(conflictDigest.total_new)} مورد تازه`,'md-collapsible-summary'));
                 const conflictParts=[['auto_settled','خودکار حل شد'],['unresolved','در انتظار تصمیم شما'],['skipped','خودکار حل نشد — دلیل']];
                 const conflictSummary=conflictParts
                     .filter(([key])=>conflictDigest.sections?.[key]?.total_new>0)
@@ -2109,6 +2151,7 @@
         }
         function decisionHistorySection(product) {
             const details=el('details',null,'md-history');
+            bindPersistedSection(details,'history:'+String(product.product_id||''),false);
             const summary=el('summary','سابقهٔ تصمیم و قیمت — چرا این قیمت؟','md-history-summary');
             details.append(summary);
             const host=el('div',null,'md-history-host');

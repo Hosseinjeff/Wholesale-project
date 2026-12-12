@@ -174,7 +174,7 @@ const { priceMatrixView } = new Function('el', 'fa', 'localDateTime', 'priceStat
     'state', 'applyMatrixFilter', 'clearMatrixFilter', 'navigate', 'reviewHold',
     extractFunction(src, 'priceMatrixModel') + '\n' + queueConstOld
     + extractFunction(src, 'priceMatrixQueue') + '\n'
-    + extractFunction(src, 'matrixSpecLabel') + '\nconst matrixSpecKey=spec=>spec?`${spec.kind}:${spec.key}`:\'\';\nlet matrixOpen=true;\n'
+    + extractFunction(src, 'matrixSpecLabel') + '\nconst matrixSpecKey=spec=>spec?`${spec.kind}:${spec.key}`:\'\';\nconst bindPersistedSection=(details,key,isPrimary)=>{details.open=Boolean(isPrimary);return details;};\n'
     + extractFunction(src, 'priceMatrixView') + '\nreturn { priceMatrixView };')(
     elStub, faStub, new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran' }),
     labelsStub, k => labelsStub[k] || k, { hostname: 'staging.molavisale.ir' },
@@ -338,7 +338,7 @@ const { priceMatrixView: interactiveView } = new Function(
     'applyMatrixFilter', 'clearMatrixFilter', 'navigate', 'reviewHold',
     extractFunction(src, 'priceMatrixModel') + '\n' + queueConst
     + extractFunction(src, 'priceMatrixQueue') + '\n'
-    + extractFunction(src, 'matrixSpecLabel') + '\nconst matrixSpecKey=spec=>spec?`${spec.kind}:${spec.key}`:\'\';\nlet matrixOpen=true;\n'
+    + extractFunction(src, 'matrixSpecLabel') + '\nconst matrixSpecKey=spec=>spec?`${spec.kind}:${spec.key}`:\'\';\nconst bindPersistedSection=(details,key,isPrimary)=>{details.open=Boolean(isPrimary);return details;};\n'
     + extractFunction(src, 'priceMatrixView') + '\nreturn { priceMatrixView };')(
     elStub2, faStub, new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran' }),
     { supplier_missing: 'قیمت فروش نیست', admission_cap_reached: 'سقف پذیرش پر شده',

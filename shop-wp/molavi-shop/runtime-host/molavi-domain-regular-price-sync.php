@@ -287,7 +287,8 @@ function molavi_domain_regular_price_sync_ledger_row(string $productId, array $d
     if ($action === 'catalogue_only' || $action === 'catalogue_wins') {
         $sheetSource = 'catalogue';
         $sheetWrittenAt = (float)$now;
-    } elseif ($action === 'human_wins' || $action === 'human_retained') {
+    } elseif ($action === 'human_wins' || $action === 'human_retained'
+        || ($action === 'sheet_only' && ($decision['reason'] ?? '') === 'sheet_only_human')) {
         $sheetSource = 'human';
         // The system's last write is unchanged: the human wrote the sheet,
         // the system did not. Keep the previous sheet_written_at so the

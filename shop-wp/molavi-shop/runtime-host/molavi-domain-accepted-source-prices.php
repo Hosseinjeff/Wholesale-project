@@ -83,11 +83,12 @@ function molavi_domain_accepted_price_plan(array $watch,array $product,?array $c
         'old_cost'=>$cost,'old_regular'=>$regular,'origin'=>'telegram',
         'regular_proven'=>$regular>0&&$regular===(int)$watch['regular_price']];
     if($check['outcome']==='unchanged'&&$check['reason_code']==='identical'){
-        if($watch['state']==='watching')return $plan;
         if($watch['state']==='following')return null;
-        $candidate=(int)$watch['catalogue_price'];
-        if($cost<=0||$candidate<=$cost)return null;
-        return array_replace($plan,['regular'=>$candidate,'origin'=>'catalogue','regular_proven'=>true]);
+        // Slice B standing rule: Rezvan is a supplier; an unchanged
+        // post proves the POST's own prices, never the catalogue
+        // price. The catalogue candidate is supply evidence only and
+        // must not become the regular price here.
+        return array_replace($plan,['regular_proven'=>$regular>0]);
     }
     if(!in_array($check['outcome'],['changed','unchanged'],true))return null;
     $beforeSpec=$afterSpec=[];

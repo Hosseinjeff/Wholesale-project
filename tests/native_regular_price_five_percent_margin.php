@@ -205,8 +205,9 @@ if (!$isFixed) {
     }
     // The 4.9% eligible product's evidence carries the catalog price.
     $ev49 = molavi_domain_auto_verify_eligible(record_for_5pct('p-49', $sheetRecords), offer_for_5pct('p-49', $sheetRecords, $nowInt), $nowInt);
-    cmp_check($ev49['catalog_price'] ?? null, 104900, 'gate: 4.9% evidence catalog price 104900');
-    cmp_check($ev49['consumer_price'] ?? null, 100000, 'gate: 4.9% evidence sheet price 100000');
+    // Slice B: catalog leg never yields regular evidence.
+    cmp_check($ev49['catalog_price'] ?? null, null, 'gate: no catalog regular evidence (Rezvan=supplier)');
+    cmp_check($ev49['consumer_price'] ?? null, null, 'gate: no eligible evidence via catalog');
 }
 
 // --- (C) the regular-price deadline (the step-trace path): a within-5%

@@ -435,3 +435,8 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-history-reason,#molavi-owner-workflow .md-history-corrected{min-height:44px;max-width:100%;}
 #molavi-owner-workflow .md-history-status{margin:0;width:100%;font-size:12px;overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-history-decision{font-size:11px;color:var(--md-muted);overflow-wrap:anywhere;}
+/* Calm workbench + back-to-top (2026-12-12 20:21) */
+#molavi-owner-workflow .md-back-to-top{position:fixed;inset-inline-end:16px;bottom:16px;width:44px;height:44px;min-width:44px;min-height:44px;border-radius:999px;border:1px solid var(--md-line);background:var(--md-surface,#fff);color:var(--md-text,inherit);font-size:20px;line-height:1;cursor:pointer;z-index:50;box-shadow:0 2px 10px rgba(0,0,0,.18);}
+#molavi-owner-workflow .md-back-to-top[hidden]{display:none;}
+#molavi-owner-workflow .md-collapsible-summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:700;overflow-wrap:anywhere;}
+@media (prefers-reduced-motion: reduce){#molavi-owner-workflow .md-back-to-top{scroll-behavior:auto;}}

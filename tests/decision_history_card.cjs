@@ -73,6 +73,23 @@ checkTrue(api.includes("'/pipeline/product-history'")
 checkTrue(api.indexOf('molavi_reference_owner()') < api.indexOf("'/pipeline/product-history'"),
     'owner check precedes history handler');
 
+// Calm workbench (20:21): default closed except primary, persisted,
+// back-to-top 44px after scroll, reduced-motion aware.
+const { sectionDefaultOpen } = new Function(
+    extractFunction(src, 'sectionDefaultOpen') + '\nreturn { sectionDefaultOpen };')();
+check(sectionDefaultOpen(false, null), false, 'non-primary section default closed');
+check(sectionDefaultOpen(true, null), true, 'primary section default open');
+check(sectionDefaultOpen(false, true), true, 'persisted open wins');
+check(sectionDefaultOpen(true, false), false, 'persisted closed wins over primary');
+for (const needle of ['bindPersistedSection(panel,\'matrix\',false)',
+    "bindPersistedSection(conflictSection,'message-conflicts',false)",
+    'md-back-to-top', 'بازگشت به بالا', 'prefers-reduced-motion',
+    'window.scrollY<600', 'localStorage.setItem(sectionStoreKey']) {
+    checkTrue(src.includes(needle), `ux needle: ${needle}`);
+}
+checkTrue(css.includes('.md-back-to-top{position:fixed;inset-inline-end:16px')
+    && css.includes('width:44px;height:44px'), 'back-to-top floating 44px RTL-safe');
+
 if (failures.length) {
     console.error(failures.join('\n'));
     console.error(`DECISION_HISTORY_CARD FAIL ${failures.length}/${count}`);
