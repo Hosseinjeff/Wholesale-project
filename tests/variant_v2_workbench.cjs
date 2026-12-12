@@ -76,6 +76,75 @@ check(sheetUnits.length, 1, 'sheet group id groups');
 check(sheetUnits[0].group.members[0].id.derived, false, 'sheet group not derived');
 check(variantPriceMode(sheetUnits[0].group.members), 'هم‌قیمت', 'sheet shared mode shows هم‌قیمت');
 
+// Partial shared evidence never proves هم‌قیمت: one member recorded
+// shared, the rest blank, equal prices -> نامشخص.
+const partialShared = ['انبه', 'انار', 'هلو'].map((label, i) => product(`آبمیوه سون طعم ${label}`, {
+    variant_group_id: 'g2', base_name: 'آبمیوه سون', variant_kind: 'طعم',
+    variant_label: label, price_mode: i === 0 ? 'shared' : '', supplier_price: 18500 }));
+check(variantPriceMode(variantUnits(partialShared)[0].group.members), 'نامشخص',
+    'partial shared evidence stays نامشخص, never هم‌قیمت');
+
+// Recorded shared contradicted by visibly differing prices is a
+// conflict badge, never هم‌قیمت.
+const sharedDiffering = ['انبه', 'انار'].map((label, i) => product(`آبمیوه سون طعم ${label}`, {
+    variant_group_id: 'g3', base_name: 'آبمیوه سون', variant_kind: 'طعم',
+    variant_label: label, price_mode: 'shared', supplier_price: i ? 19500 : 18500 }));
+check(variantPriceMode(variantUnits(sharedDiffering)[0].group.members), 'تعارض قیمت',
+    'shared record vs differing prices shows تعارض قیمت');
+// Same for a shared record beside a per-variant record.
+const sharedPerVariant = ['انبه', 'انار'].map((label, i) => product(`آبمیوه سون طعم ${label}`, {
+    variant_group_id: 'g4', base_name: 'آبمیوه سون', variant_kind: 'طعم',
+    variant_label: label, price_mode: i ? 'per_variant' : 'shared', supplier_price: 18500 }));
+check(variantPriceMode(variantUnits(sharedPerVariant)[0].group.members), 'تعارض قیمت',
+    'shared record vs per-variant record shows تعارض قیمت');
+// Every member recorded shared with a missing price still هم‌قیمت
+// (complete recorded evidence, nothing visibly differing).
+const sharedMissingPrice = ['انبه', 'انار'].map((label, i) => product(`آبمیوه سون طعم ${label}`, {
+    variant_group_id: 'g5', base_name: 'آبمیوه سون', variant_kind: 'طعم',
+    variant_label: label, price_mode: 'shared', supplier_price: i ? '' : 18500 }));
+check(variantPriceMode(variantUnits(sharedMissingPrice)[0].group.members), 'هم‌قیمت',
+    'all-shared with one missing price stays هم‌قیمت');
+
+// Sheet group key carries the channel: same group id, two suppliers,
+// never one card.
+const crossChannel = [
+    product('آبمیوه سون طعم انبه', { variant_group_id: 'g6', base_name: 'آبمیوه سون',
+        variant_kind: 'طعم', variant_label: 'انبه' }, '@supplier-a'),
+    product('آبمیوه سون طعم انار', { variant_group_id: 'g6', base_name: 'آبمیوه سون',
+        variant_kind: 'طعم', variant_label: 'انار' }, '@supplier-b')];
+check(variantUnits(crossChannel).filter(u => u.group).length, 0,
+    'same sheet group id across channels does not group');
+check(variantUnits(crossChannel).length, 2, 'cross-channel rows stay individual cards');
+
+// Base/kind mismatch inside one sheet group: refuse to merge.
+const baseMismatch = ['انبه', 'انار'].map((label, i) => product(`کالا طعم ${label}`, {
+    variant_group_id: 'g7', base_name: i ? 'آبمیوه رانی' : 'آبمیوه سون',
+    variant_kind: 'طعم', variant_label: label }));
+check(variantUnits(baseMismatch).filter(u => u.group).length, 0,
+    'base-name mismatch inside sheet group blocks grouping');
+const kindMismatch = ['انبه', 'قرمز'].map((label, i) => product(`کالا ${label}`, {
+    variant_group_id: 'g8', base_name: 'آبمیوه سون',
+    variant_kind: i ? 'رنگ' : 'طعم', variant_label: label }));
+check(variantUnits(kindMismatch).filter(u => u.group).length, 0,
+    'kind mismatch inside sheet group blocks grouping');
+// Empty base/kind is unrecorded, not a mismatch: sheet group still groups.
+const emptyBase = ['انبه', 'انار'].map(label => product(`آبمیوه سون طعم ${label}`, {
+    variant_group_id: 'g9', variant_label: label }));
+check(variantUnits(emptyBase).filter(u => u.group).length, 1,
+    'sheet group with empty base/kind still groups');
+
+// Duplicate or missing product.key: never silently drop a card.
+const dupKey = ['انبه', 'انار', 'هلو'].map(label => product(`آبمیوه سون طعم ${label}`));
+dupKey[1].key = dupKey[0].key;
+const dupKeyUnits = variantUnits(dupKey);
+check(dupKeyUnits.length, 3, 'duplicate product.key keeps every card');
+check(dupKeyUnits.filter(u => u.group).length, 0, 'duplicate product.key blocks grouping');
+const missingKey = ['انبه', 'انار'].map(label => product(`آبمیوه سون طعم ${label}`));
+delete missingKey[0].key;
+const missingKeyUnits = variantUnits(missingKey);
+check(missingKeyUnits.length, 2, 'missing product.key keeps every card');
+check(missingKeyUnits.filter(u => u.group).length, 0, 'missing product.key blocks grouping');
+
 // Duplicate label: never hide a card behind a group (needs dedupe).
 const dup = [product('آبمیوه موکوکوکو طعم انبه'), product('آبمیوه موکوکوکو طعم انبه'),
     product('آبمیوه موکوکوکو طعم انار')];
@@ -103,11 +172,169 @@ checkTrue(src.includes('باز کردن کارت این نوع'), 'per-variant c
 checkTrue(src.includes('گروه‌بندی نمایشی از نام کالا؛ هنوز در شیت ثبت نشده است'),
     'derived grouping is labelled as not in the sheet');
 
+// DOM interaction regression (judges 2026-12-12): render the real
+// variantGroupCard against a minimal fake DOM and drive the group
+// select-all checkbox. The old bug: the group checkbox carried class
+// md-select-product with no value (defaults "on"), so value-based
+// sync unchecked it while members were selected and it could never
+// deselect the group; per-variant toggles never resynced it.
+class FakeEl {
+    constructor(tag) {
+        this.tagName = tag; this.children = []; this.dataset = {};
+        this.className = ''; this.textContent = ''; this.hidden = false;
+        this.checked = false; this.indeterminate = false; this.value = 'on';
+        this.listeners = {}; this.attrs = {};
+    }
+    get childNodes() { return this.children; }
+    get classList() {
+        const self = this;
+        return { contains: c => self.className.split(/\s+/).includes(c) };
+    }
+    append(...nodes) { nodes.forEach(n => this.children.push(n)); }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+    dispatch(t) { (this.listeners[t] || []).forEach(fn => fn({ currentTarget: this })); }
+    click() {
+        if (this.tagName === 'input' && this.type === 'checkbox') this.checked = !this.checked;
+        this.dispatch('click');
+        if (this.tagName === 'input' && this.type === 'checkbox') this.dispatch('change');
+    }
+    querySelectorAll(sel) {
+        const m = sel.match(/^\.([\w-]+)(?::not\(\.([\w-]+)\))?$/);
+        if (!m) throw new Error('fake DOM selector unsupported: ' + sel);
+        const out = [];
+        const walk = n => n.children.forEach(c => {
+            if (c.classList.contains(m[1]) && !(m[2] && c.classList.contains(m[2]))) out.push(c);
+            walk(c);
+        });
+        walk(this);
+        return out;
+    }
+    findAll(pred) {
+        const out = [];
+        const walk = n => n.children.forEach(c => { if (pred(c)) out.push(c); walk(c); });
+        walk(this);
+        return out;
+    }
+}
+{
+    const domState = { selected: new Set() };
+    const fa = value => Number(value || 0).toLocaleString('fa-IR');
+    const el = (tag, text, name) => {
+        const item = new FakeEl(tag);
+        if (text !== undefined && text !== null) item.textContent = String(text);
+        if (name) item.className = name;
+        return item;
+    };
+    const button = (text, onClick, name = 'md-button') => {
+        const item = el('button', text, name);
+        item.addEventListener('click', onClick);
+        return item;
+    };
+    // Minimal faithful productCard stub: real checkbox semantics
+    // (value = product.key, change updates selection + callback).
+    const productCard = (product, selectionChanged) => {
+        const card = el('article', null, 'md-product-card');
+        if (selectionChanged) {
+            const checkbox = el('input', null, 'md-select-product');
+            checkbox.type = 'checkbox'; checkbox.value = product.key;
+            checkbox.checked = domState.selected.has(product.key);
+            checkbox.addEventListener('change', () => {
+                if (checkbox.checked) domState.selected.add(product.key);
+                else domState.selected.delete(product.key);
+                selectionChanged();
+            });
+            card.append(checkbox);
+        }
+        return card;
+    };
+    const domPieces = ['variantHoldCause', 'syncVariantGroupSelection', 'variantGroupCard']
+        .map(name => extractFunction(src, name));
+    const { syncVariantGroupSelection, variantGroupCard } = new Function(
+        'el', 'button', 'fa', 'state', 'published', 'next', 'actionLabels', 'model',
+        'productCard', 'variantPriceMode',
+        domPieces.join('\n') + '\nreturn { syncVariantGroupSelection, variantGroupCard };')(
+        el, button, fa, domState, () => false, () => 'references',
+        { references: 'بررسی مشخصات' }, { autopilotHold: null }, productCard, variantPriceMode);
+
+    const domProducts = flavours.map((label, i) => product(
+        `آبمیوه شیشه ای موکوکوکو(تیکه نارگیل) طعم ${label}`,
+        { supplier_price: 55000, has_photo: i === 0 }));
+    const domGroup = variantUnits(domProducts)[0].group;
+    const eligibleKeys = new Set(domProducts.slice(0, 2).map(p => p.key));
+    const listRoot = new FakeEl('div');
+    // Same callback shape paintList passes; refresh = paintSelection,
+    // whose group sync is syncVariantGroupSelection.
+    const selectionChanged = (product, refresh) => {
+        if (refresh) { syncVariantGroupSelection(listRoot, domState.selected); return true; }
+        return eligibleKeys.has(product.key);
+    };
+    const card = variantGroupCard(domGroup, selectionChanged);
+    listRoot.append(card);
+    const groupBox = listRoot.querySelectorAll('.md-select-group')[0];
+    checkTrue(groupBox, 'group card renders a group select-all checkbox');
+    check(groupBox.checked, false, 'group checkbox starts unchecked');
+    check(groupBox.indeterminate, false, 'group checkbox starts not indeterminate');
+    const label = card.findAll(n => n.classList.contains('md-variant-select-label'))[0];
+    checkTrue(label, 'group select-all has a visible label');
+    check(label && label.textContent, 'انتخاب ۲ نوع قابل اقدام از ۵',
+        'label names eligible count out of group size');
+    check(label && label.htmlFor, groupBox.id, 'label is bound to the group checkbox');
+    // Value-based sync must exclude the group checkbox entirely.
+    check(listRoot.querySelectorAll('.md-select-product:not(.md-select-group)')
+        .includes(groupBox), false, 'value sync selector excludes group checkbox');
+    checkTrue(src.includes("querySelectorAll('.md-select-product:not(.md-select-group)')"),
+        'select-all handler excludes group checkbox from value sync');
+    checkTrue(src.includes('syncVariantGroupSelection(list,state.selected)'),
+        'paintSelection syncs group checkboxes from eligible members');
+    // Photo flag rendering: has_photo true/false, no raw id involved.
+    const factsText = card.findAll(n => n.classList.contains('md-variant-facts'))
+        .map(n => n.children.map(c => c.textContent).join(' '));
+    checkTrue(factsText[0].includes('عکس دارد'), 'has_photo true row shows عکس دارد');
+    checkTrue(factsText[1].includes('عکس ندارد'), 'has_photo false row shows عکس ندارد');
+    checkTrue(!src.includes('image_file_id_record'), 'dashboard never reads raw image_file_id_record');
+
+    groupBox.click(); // select all eligible
+    check([...domState.selected].sort(), [...eligibleKeys].sort(),
+        'group checkbox selects exactly the eligible members');
+    check(groupBox.checked, true, 'group checkbox stays checked after sync (desync regression)');
+    check(groupBox.indeterminate, false, 'fully selected group is not indeterminate');
+    groupBox.click(); // deselect all — impossible under the old bug
+    check(domState.selected.size, 0, 'group checkbox deselects the group');
+    check(groupBox.checked, false, 'group checkbox unchecked after deselect');
+
+    domState.selected.add(domProducts[0].key);
+    syncVariantGroupSelection(listRoot, domState.selected);
+    check(groupBox.checked, false, 'partial selection: group unchecked');
+    check(groupBox.indeterminate, true, 'partial selection: group indeterminate');
+    domState.selected.add(domProducts[1].key);
+    syncVariantGroupSelection(listRoot, domState.selected);
+    check(groupBox.checked, true, 'completing selection checks the group box');
+    check(groupBox.indeterminate, false, 'completing selection clears indeterminate');
+
+    // Per-variant toggle resyncs the group box through paintSelection.
+    const toggle = card.findAll(n => n.tagName === 'button'
+        && n.textContent === 'باز کردن کارت این نوع')[0];
+    toggle.click();
+    const memberBox = card.querySelectorAll('.md-select-product:not(.md-select-group)')[0];
+    checkTrue(memberBox, 'expanded variant card has its own checkbox');
+    check(memberBox.checked, true, 'member checkbox reflects selection');
+    memberBox.click(); // uncheck one member
+    check(domState.selected.has(domProducts[0].key), false, 'member toggle deselects member');
+    check(groupBox.checked, false, 'member toggle unchecks group box');
+    check(groupBox.indeterminate, true, 'member toggle sets group indeterminate');
+}
+
+// Render-error isolation + label CSS are wired in paintList/CSS.
+checkTrue(src.includes('catch (_) {') && src.includes('unit.group.members.forEach(member=>'),
+    'paintList falls back to individual cards on group render error');
+
 // Phone-width CSS: 44px targets, 16px inputs, cascade trap beaten.
 const dashCss = read('shop-wp/molavi-shop/includes/owner-dashboard.css');
 const flowCss = read('shop-wp/molavi-shop/includes/owner-workflows.css');
 for (const needle of ['.md-scope{min-height:44px', '.md-link{display:inline-flex;align-items:center;min-height:44px',
     '.md-card-header>.md-select-product{flex-basis:44px', 'scroll-margin-top:100px',
+    '.md-variant-select-label{min-height:44px;}',
     'font-size:16px', '.md-table-scroll {overflow-x:auto'])
     checkTrue(dashCss.includes(needle), 'dashboard CSS has ' + needle);
 for (const needle of ['details > summary { min-height:44px',

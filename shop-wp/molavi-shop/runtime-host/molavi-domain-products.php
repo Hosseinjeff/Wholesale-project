@@ -186,6 +186,11 @@ function molavi_domain_product_state(array $record,array $evidence=[],array $iss
     $referenceDue=in_array($approval,['outside_margin','reference_missing','price_unavailable','reference_identity_changed'],true);
     $result=$approval==='approved_within_margin'?'due_no_update_within_margin':($referenceDue?'update_required':($approval!==''?'checked':'not_checked'));
     $supplierState=(string)($evidence['state']??'');$supplierDue=in_array($supplierState,['blocked','needs_review'],true);
+    // Photo flag only: the raw Telegram file id never leaves the
+    // server, and an undownloadable I-prefix id (bot token cannot
+    // fetch it) does not count as a photo.
+    $imageFileId=trim((string)($record['Image File ID']??''));
+    $hasPhoto=$imageFileId!==''&&!str_starts_with($imageFileId,'I');
     $state=['status_schema_version'=>2,'product_id'=>(string)($record['Product ID']??''),'product_name'=>(string)($record['Product Name']??''),
         'channel'=>(string)($record['Channel Username']??''),'status'=>$status,'latest_offer_id'=>(string)($record['Latest Offer ID']??''),
         'source_post_url'=>(string)($record['Source Post URL']??''),'reference_snapshot_id'=>(string)($record['Reference Snapshot ID']??''),
@@ -206,13 +211,11 @@ function molavi_domain_product_state(array $record,array $evidence=[],array $iss
         'variant_kind'=>trim((string)($record['Variant Kind']??'')),
         'variant_label'=>trim((string)($record['Variant Label']??'')),
         'price_mode'=>trim((string)($record['Price Mode']??'')),
-        'group_source'=>trim((string)($record['Group Source']??'')),
         'variation_type'=>trim((string)($record['Variation Type']??'')),
         'supplier_price'=>molavi_domain_py_value($record['Sale Price']??null),
-        'stock_status'=>trim((string)($record['Stock Status']??'')),
         'volume'=>trim((string)($record['Volume']??'')),
         'weight'=>trim((string)($record['Weight']??'')),
-        'image_file_id_record'=>trim((string)($record['Image File ID']??''))];
+        'has_photo'=>$hasPhoto];
     return $state;
 }
 function molavi_domain_current_products(?array $tables=null,?float $clock=null,bool $withRecords=false): array {

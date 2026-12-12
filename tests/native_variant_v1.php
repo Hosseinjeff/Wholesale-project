@@ -282,9 +282,22 @@ check($v2state['variant_label'], 'انبه', 'V2 state variant_label');
 check($v2state['price_mode'], 'unknown', 'V2 state price_mode unknown preserved');
 check($v2state['supplier_price'], 18500, 'V2 state supplier_price from Sale Price');
 check($v2state['volume'], '220 میل', 'V2 state volume for size grouping');
+/* Photo: boolean flag only, raw file id never in the payload, and an
+ * undownloadable I-prefix id does not count as a photo. Unused
+ * group_source/stock_status are dropped from the payload. */
+check($v2state['has_photo'], true, 'V2 state has_photo boolean for recorded photo');
+check_true(!array_key_exists('image_file_id_record', $v2state),
+    'V2 state carries no raw image_file_id_record');
+check_true(!array_key_exists('group_source', $v2state), 'V2 state drops unused group_source');
+check_true(!array_key_exists('stock_status', $v2state), 'V2 state drops unused stock_status');
+check(molavi_domain_product_state(['Image File ID' => 'Iabc123'])['has_photo'], false,
+    'I-prefix undownloadable id is not a photo');
+check(molavi_domain_product_state(['Image File ID' => 'Mabc123'])['has_photo'], true,
+    'M-prefix downloadable id is a photo');
 $v2empty = molavi_domain_product_state(['Product ID' => 'p2', 'Product Name' => 'کالا']);
 check($v2empty['variant_group_id'], '', 'V2 state empty group id when sheet columns empty');
 check($v2empty['price_mode'], '', 'V2 state empty price mode, never invented');
+check($v2empty['has_photo'], false, 'V2 state has_photo false without a photo');
 
 
 if ($failures) {

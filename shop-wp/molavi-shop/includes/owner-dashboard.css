@@ -280,6 +280,7 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-variant-facts strong {font-size:14px;}
 #molavi-owner-workflow .md-variant-facts span {color:var(--md-muted);font-size:12px;}
 #molavi-owner-workflow .md-variant-derived-note,#molavi-owner-workflow .md-variant-next {margin:0;color:var(--md-muted);font-size:12px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-variant-select-label {display:flex;align-items:center;color:var(--md-muted);font-size:12px;cursor:pointer;}
 #molavi-owner-workflow .md-variant-card-host > .md-product-card {background:var(--md-paper);}
 #molavi-owner-workflow .md-table-scroll {overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;}
 @media(max-width:782px){
@@ -302,4 +303,5 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     #molavi-owner-workflow :is(.md-product-card,.md-card-panel,.md-section-body){scroll-margin-top:100px;}
     #molavi-owner-workflow .md-section-body{overflow-x:auto;}
     #molavi-owner-workflow .md-variant-row .md-button{width:100%;}
+    #molavi-owner-workflow .md-variant-select-label{min-height:44px;}
 }

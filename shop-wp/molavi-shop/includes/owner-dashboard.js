@@ -887,7 +887,9 @@
         function variantIdentity(product) {
             const st = product.status || {};
             if (st.variant_group_id && (st.variant_label || st.variation_type)) {
-                return {key:`sheet:${st.variant_group_id}`, base:st.base_name || product.name,
+                // Channel is part of the key: the same sheet group id
+                // under two suppliers is two families, never one card.
+                return {key:`sheet:${normalize(product.channel)}|${st.variant_group_id}`, base:st.base_name || '',
                     kind:variantKindNorm(st.variant_kind || ''), label:st.variant_label || st.variation_type,
                     priceMode:st.price_mode || '', derived:false};
             }
@@ -913,8 +915,16 @@
             return null;
         }
         function variantUnits(rows) {
+            // Key-uniqueness guard: a missing or duplicated product.key
+            // can never be addressed by the grouped map, so such a row
+            // stays an individual card instead of silently vanishing.
+            const keyCounts = new Map();
+            rows.forEach(product => {
+                if (product.key) keyCounts.set(product.key, (keyCounts.get(product.key) || 0) + 1);
+            });
             const groups = new Map();
             rows.forEach(product => {
+                if (!product.key || keyCounts.get(product.key) > 1) return;
                 const id = variantIdentity(product);
                 if (!id) return;
                 if (!groups.has(id.key)) groups.set(id.key, []);
@@ -925,6 +935,11 @@
                 if (members.length < 2) return;
                 const labels = members.map(m => normalize(m.id.label));
                 if (new Set(labels).size !== labels.length) return; // duplicate label: needs dedupe, never hide a card
+                // A sheet group whose rows disagree on a recorded base
+                // name or kind is corrupt grouping data: refuse to
+                // merge the cards. Empty means unrecorded, not mismatch.
+                if (new Set(members.map(m => normalize(m.id.base)).filter(Boolean)).size > 1) return;
+                if (new Set(members.map(m => normalize(m.id.kind)).filter(Boolean)).size > 1) return;
                 members.forEach(m => grouped.set(m.product.key, {id:m.id, members}));
             });
             const units = []; const seen = new Set();
@@ -938,13 +953,35 @@
             return units;
         }
         function variantPriceMode(members) {
-            const modes = [...new Set(members.map(m => m.id.priceMode).filter(Boolean))];
-            if (modes.length === 1 && modes[0] === 'shared') return 'هم‌قیمت';
-            if (modes.some(mode => ['per_variant','mixed'].includes(mode))) return 'قیمت متفاوت';
+            // هم‌قیمت is a recorded fact, not an inference: it needs
+            // EVERY member recorded shared AND no visibly differing
+            // price. Partial shared evidence proves nothing, and a
+            // shared record contradicted by differing prices (or a
+            // per-variant record) is a conflict to surface, never
+            // هم‌قیمت.
+            const modes = members.map(m => m.id.priceMode || '');
             const prices = members.map(m => Number(m.product.status?.supplier_price))
                 .filter(value => Number.isFinite(value) && value > 0);
-            if (prices.length === members.length && new Set(prices).size > 1) return 'قیمت متفاوت';
+            const differing = new Set(prices).size > 1;
+            const recordedDiffering = modes.some(mode => ['per_variant','mixed'].includes(mode));
+            if (modes.some(mode => mode === 'shared') && (differing || recordedDiffering))
+                return 'تعارض قیمت';
+            if (modes.every(mode => mode === 'shared')) return 'هم‌قیمت';
+            if (differing || recordedDiffering) return 'قیمت متفاوت';
             return 'نامشخص';
+        }
+        // Group select-all sync: the group checkbox carries no product
+        // value, so value-based sync (.md-select-product) must never
+        // touch it. Its state derives from the eligible members only:
+        // checked when all are selected, indeterminate when some are.
+        function syncVariantGroupSelection(root, selected) {
+            root.querySelectorAll('.md-select-group').forEach(input => {
+                let keys = [];
+                try { keys = JSON.parse(input.dataset.variantKeys || '[]'); } catch (_) { keys = []; }
+                const chosen = keys.filter(key => selected.has(key)).length;
+                input.checked = keys.length > 0 && chosen === keys.length;
+                input.indeterminate = chosen > 0 && chosen < keys.length;
+            });
         }
         function variantHoldCause(product) {
             const hold = model.autopilotHold ? model.autopilotHold(product) : null;
@@ -964,24 +1001,35 @@
             card.dataset.variantGroup = first.id.key;
             const header = el('header', null, 'md-card-header');
             const identity = el('div', null, 'md-product-identity');
-            identity.append(el('h2', first.id.base),
+            const baseName = first.id.base || first.product.name;
+            identity.append(el('h2', baseName),
                 el('p', first.product.channel || 'تأمین‌کننده ثبت نشده'));
             const eligibleMembers = members.filter(m => selectionChanged && selectionChanged(m.product));
+            let selectLabel = null;
             if (eligibleMembers.length) {
                 const checkbox = el('input', null, 'md-select-product md-select-group');
                 checkbox.type = 'checkbox';
-                checkbox.setAttribute('aria-label', `انتخاب همهٔ نوع‌های ${first.id.base}`);
-                checkbox.checked = eligibleMembers.every(m => state.selected.has(m.product.key));
+                checkbox.id = 'md-select-group-' + encodeURIComponent(first.id.key);
+                checkbox.dataset.variantKeys = JSON.stringify(eligibleMembers.map(m => m.product.key));
+                checkbox.setAttribute('aria-label', `انتخاب همهٔ نوع‌های ${baseName}`);
+                const chosen = eligibleMembers.filter(m => state.selected.has(m.product.key)).length;
+                checkbox.checked = chosen === eligibleMembers.length;
+                checkbox.indeterminate = chosen > 0 && chosen < eligibleMembers.length;
                 checkbox.addEventListener('change', () => {
                     eligibleMembers.forEach(m => checkbox.checked
                         ? state.selected.add(m.product.key) : state.selected.delete(m.product.key));
                     selectionChanged(null, true);
                 });
                 header.append(checkbox);
+                selectLabel = el('label',
+                    `انتخاب ${fa(eligibleMembers.length)} نوع قابل اقدام از ${fa(members.length)}`,
+                    'md-variant-select-label');
+                selectLabel.htmlFor = checkbox.id;
             }
             header.append(identity,
                 el('span', `گروه ${fa(members.length)} نوع${first.id.kind ? ` · ${first.id.kind}` : ''} · ${variantPriceMode(members)}`, 'md-badge'));
             card.append(header);
+            if (selectLabel) card.append(selectLabel);
             if (first.id.derived) card.append(el('p',
                 'گروه‌بندی نمایشی از نام کالا؛ هنوز در شیت ثبت نشده است.', 'md-variant-derived-note'));
             const worst = members.find(m => !published(m.product) && next(m.product) !== 'next');
@@ -995,7 +1043,10 @@
                 const row = el('div', null, 'md-variant-row');
                 const supplier = Number(st.supplier_price);
                 const regular = Number(st.regular_price);
-                const photo = (product.image_media_url || st.image_media_url || st.image_file_id || st.image_file_id_record)
+                // Boolean flag only: the raw Telegram file id never
+                // reaches the dashboard, and an undownloadable
+                // I-prefix id does not count as a photo.
+                const photo = (product.image_media_url || st.image_media_url || st.has_photo)
                     ? 'عکس دارد' : 'عکس ندارد';
                 const facts = el('div', null, 'md-variant-facts');
                 facts.append(el('strong', `${member.id.kind} ${member.id.label}`),
@@ -1154,7 +1205,7 @@
             const selectAll=button('انتخاب همهٔ نتایج',()=>{
                 if(state.selected.size===eligible.length) clearSelection();
                 else state.selected=new Set(eligible.map(product=>product.key));
-                list.querySelectorAll('.md-select-product').forEach(input=>{input.checked=state.selected.has(input.value);});
+                list.querySelectorAll('.md-select-product:not(.md-select-group)').forEach(input=>{input.checked=state.selected.has(input.value);});
                 paintSelection();
             },'md-link');
             const selectedProducts=()=>eligible.filter(product=>state.selected.has(product.key));
@@ -1162,6 +1213,7 @@
             const dismiss=button('کنارگذاشتن کار',()=>dismissTask(selectedProducts().map(dismissal).filter(task=>task?.task_key)));
             selection.append(selectedCount,selectAll,reopen,dismiss);
             function paintSelection() {
+                syncVariantGroupSelection(list,state.selected);
                 const products=selectedProducts();
                 const reopenCount=products.filter(reopenable).length;
                 const dismissCount=products.filter(product=>dismissal(product)?.task_key).length;
@@ -1197,9 +1249,22 @@
                 count.textContent=`${fa(rows.length)} کالا`+(groupCount?` · ${fa(groupCount)} گروه نوع`:'');
                 list.replaceChildren();
                 units.slice(0,state.limit).forEach(unit=>{
-                    if(unit.group) list.append(variantGroupCard(unit.group,
-                        state.selecting?(product,refresh)=>{ if(refresh){paintSelection();return true;}
-                            return eligibleKeys.has(product.key); }:null));
+                    if(unit.group) {
+                        // Per-unit isolation: a group-card render error
+                        // falls back to the individual variant cards,
+                        // never a blank list.
+                        try {
+                            list.append(variantGroupCard(unit.group,
+                                state.selecting?(product,refresh)=>{ if(refresh){paintSelection();return true;}
+                                    return eligibleKeys.has(product.key); }:null));
+                        } catch (_) {
+                            unit.group.members.forEach(member=>{
+                                try { list.append(productCard(member.product,
+                                    state.selecting&&eligibleKeys.has(member.product.key)?paintSelection:null)); }
+                                catch (__) {}
+                            });
+                        }
+                    }
                     else list.append(productCard(unit.product,
                         state.selecting&&eligibleKeys.has(unit.product.key)?paintSelection:null));
                 });
@@ -1220,7 +1285,7 @@
             };
             let searchTimer;
             search.addEventListener('input',()=>{
-                clearSelection();paintSelection();list.querySelectorAll('.md-select-product').forEach(input=>{input.checked=false;input.disabled=true;});
+                clearSelection();paintSelection();list.querySelectorAll('.md-select-product').forEach(input=>{if(!input.classList.contains('md-select-group'))input.checked=false;input.disabled=true;});
                 selectAll.disabled=true;
                 state.search=search.value;state.limit=24;clearTimeout(searchTimer);
                 searchTimer=setTimeout(()=>{selectAll.disabled=false;saveURL();paintList();},160);
