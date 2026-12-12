@@ -57,14 +57,14 @@ check(live.causes.map(c => c.cause), ['supplier_missing', 'admission_cap_reached
 check(live.causes[0].pct, 100, 'top cause bar full width');
 check(live.admissionsUsed, 5, 'admissions used = cap - remaining (5/5)');
 check(live.publicationHolds, 0, 'publication holds count from payload');
-check(live.environment, 'staging', 'staging host detected');
+check('environment' in live, false, 'model carries no hostname-inferred environment (REL2)');
 
 // Percentages sum to ~100 with a non-zero R1.
 const mixed = priceMatrixModel({ ok: true, total: 200, by_region: { R1: 50, R2: 50, R3: 60, R4: 40 }, by_cause: {} }, 'example.test');
 check(mixed.zones.map(z => z.pct), [25, 25, 30, 20], 'zone percentages');
 check(mixed.admissionsUsed, null, 'missing cap/remaining -> admissions unknown, never invented');
 check(mixed.publicationHolds, null, 'missing holds count -> null');
-check(mixed.environment, 'unknown', 'non-staging host never claimed live');
+checkTrue(!src.includes("host.includes('staging')"), 'no hostname inference anywhere (REL2)');
 
 // Empty / unavailable payloads degrade honestly.
 check(priceMatrixModel(null, 'staging.molavisale.ir').ok, false, 'null payload not ok');
@@ -83,8 +83,10 @@ check(empty.zones.map(z => z.pct), [0, 0, 0, 0], 'total 0 -> all pct 0, no NaN')
 
 // Render source checks: decisions + judges copy, textContent-only.
 const view = extractFunction(src, 'priceMatrixView');
-['پنجره قیمت بازار ۲۴ ساعته', 'باند اختلاف ۵٪ اجرا شده', 'حاشیه ۱۲٪ هشدار اجرا شده',
- 'بدون عکس بدون انتشار اجرا شده', 'قرنطینه قیمت نامعتبر · استیجینگ (بر اساس دامنه)',
+['پنجره قیمت بازار ۲۴ ساعته', 'عدم توافق بازار · باند ۵٪ اجرا شده', 'حاشیه ۱۲٪ هشدار اجرا شده',
+ 'بدون عکس یا عکس نامشخص، بدون انتشار اجرا شده',
+ 'قرنطینه قیمت نامعتبر اجرا شده · روی زنده هم اعمال شده (۱۹:۴۳)',
+ '۰ توقف انتشار سراسری · هیچ توقفی فعال نیست', 'detail.scrollIntoView',
  'توقف انتشار سراسری نامشخص', 'در دسترس نیست',
  'پل قیمت بازار اجرا شده', 'تمدید بدون شاهد ممنوع', 'قیمت ساخته/تغییر بی‌صدا ممنوع',
  'آخرین رأی داوران · ۲۰۲۶-۱۲-۱۲', 'قیمت و اتوپایلوت: سالم با ریسک', 'امنیت: سالم با ریسک',
@@ -93,6 +95,10 @@ const view = extractFunction(src, 'priceMatrixView');
 checkTrue(!view.includes('innerHTML'), 'panel render uses textContent only (no innerHTML)');
 checkTrue(!view.includes('توقف سراسری خاموش'), 'unknown holds count never claimed global hold off');
 checkTrue(!view.includes('استیجینگ ✓'), 'quarantine pill makes no checkmark claim');
+checkTrue(!view.includes('بر اساس دامنه'), 'quarantine pill no hostname inference (REL2)');
+checkTrue(!view.includes('فلیپ تولید هنوز انجام نشده'), 'reliability detail no stale flip claim (REL1)');
+checkTrue(view.includes('فلیپ تولید ساعت ۱۹:۱۳ تهران ۲۰۲۶-۱۲-۱۲ انجام و ثابت شد'),
+    'reliability detail: production flip done 19:13 Tehran, proven (REL1)');
 checkTrue(!view.includes('تازگی ۲۴ ساعته'), 'old freshness wording replaced by market window');
 checkTrue(view.includes('zone.pct>=18'), 'bar segment label threshold ~18%');
 checkTrue(src.includes("app.append(head,nav,matrixHost,"), 'panel host at top of workbench');
@@ -152,6 +158,7 @@ class FakeEl {
     replaceChildren(...kids) { this.children = [...kids]; this._text = ''; }
     querySelectorAll() { return []; }
     addEventListener() {}
+    scrollIntoView() { this.scrolled = (this.scrolled || 0) + 1; }
     find(cls) { const out = [];
         const walk = n => { if ((n.className || '').split(' ').includes(cls)) out.push(n); n.children.forEach(walk); };
         walk(this); return out; }
@@ -163,14 +170,14 @@ const faStub = v => Number(v || 0).toLocaleString('fa-IR');
 const labelsStub = { supplier_missing: 'قیمت فروش نیست' };
 const queueConstOld = src.slice(src.indexOf('        const matrixQueueCauses='),
     src.indexOf('        function priceMatrixQueue('));
-const { priceMatrixView } = new Function('el', 'fa', 'localDateTime', 'priceStateCauseLabels', 'location',
+const { priceMatrixView } = new Function('el', 'fa', 'localDateTime', 'priceStateCauseLabels', 'causeLabel', 'location',
     'state', 'applyMatrixFilter', 'clearMatrixFilter', 'navigate', 'reviewHold',
     extractFunction(src, 'priceMatrixModel') + '\n' + queueConstOld
     + extractFunction(src, 'priceMatrixQueue') + '\n'
     + extractFunction(src, 'matrixSpecLabel') + '\nconst matrixSpecKey=spec=>spec?`${spec.kind}:${spec.key}`:\'\';\nlet matrixOpen=true;\n'
     + extractFunction(src, 'priceMatrixView') + '\nreturn { priceMatrixView };')(
     elStub, faStub, new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran' }),
-    labelsStub, { hostname: 'staging.molavisale.ir' },
+    labelsStub, k => labelsStub[k] || k, { hostname: 'staging.molavisale.ir' },
     { matrix: null }, () => {}, () => {}, () => {}, () => {});
 const panel = priceMatrixView({ ok: true, total: 176, by_region: { R1: 0, R2: 61, R3: 75, R4: 40 },
     by_cause: { supplier_missing: 34 }, admission_cap: 5, admission_remaining: 0,
@@ -179,8 +186,12 @@ const segments = panel.find('md-matrix-segment');
 check(segments.length, 4, 'render: 4 bar segments');
 check(segments[0].style.flexGrow, '0', 'render: zero zone segment flex share 0');
 check(panel.find('md-matrix-zone').length, 4, 'render: 4 zone cards');
-checkTrue(panel.textContent.includes('قرنطینه قیمت نامعتبر · استیجینگ (بر اساس دامنه)'),
-    'render: staging pill qualified by hostname');
+checkTrue(panel.textContent.includes('قرنطینه قیمت نامعتبر اجرا شده · روی زنده هم اعمال شده (۱۹:۴۳)'),
+    'render: quarantine pill honest backport text, no hostname (REL2)');
+checkTrue(panel.textContent.includes('۰ توقف انتشار سراسری · هیچ توقفی فعال نیست'),
+    'render: publication holds zero-state text (UX1)');
+check(panel.find('md-matrix-fact').length, 3,
+    'render: zero publication holds is not a dead button (UX1)');
 checkTrue(panel.textContent.includes('پنجره قیمت بازار ۲۴ ساعته'), 'render: market window wording');
 checkTrue(panel.textContent.includes('پذیرش امروز ۵ از ۵'), 'render: admissions 5/5 in header');
 checkTrue(panel.textContent.includes('قیمت فروش نیست'), 'render: cause label');
@@ -308,6 +319,7 @@ class FakeEl2 {
     getAttribute(k) { return this.attrs[k]; }
     addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
     click() { (this.listeners.click || []).forEach(fn => fn({ currentTarget: this })); }
+    scrollIntoView() { this.scrolled = (this.scrolled || 0) + 1; }
     querySelectorAll(sel) { const out = [];
         const walk = n => { if (sel === '[aria-expanded="true"]' && n.attrs['aria-expanded'] === 'true') out.push(n);
             n.children.forEach(walk); };
@@ -322,7 +334,7 @@ const elStub2 = (tag, text, name) => { const n = new FakeEl2(tag);
 const applied = []; const navigated = []; let holdsOpened = 0; let cleared = 0;
 const stateStub = { matrix: { kind: 'zone', key: 'R3' } };
 const { priceMatrixView: interactiveView } = new Function(
-    'el', 'fa', 'localDateTime', 'priceStateCauseLabels', 'location', 'state',
+    'el', 'fa', 'localDateTime', 'priceStateCauseLabels', 'causeLabel', 'location', 'state',
     'applyMatrixFilter', 'clearMatrixFilter', 'navigate', 'reviewHold',
     extractFunction(src, 'priceMatrixModel') + '\n' + queueConst
     + extractFunction(src, 'priceMatrixQueue') + '\n'
@@ -330,8 +342,9 @@ const { priceMatrixView: interactiveView } = new Function(
     + extractFunction(src, 'priceMatrixView') + '\nreturn { priceMatrixView };')(
     elStub2, faStub, new Intl.DateTimeFormat('fa-IR', { timeZone: 'Asia/Tehran' }),
     { supplier_missing: 'قیمت فروش نیست', admission_cap_reached: 'سقف پذیرش پر شده',
-      supplier_needs_review: 'تأمین‌کننده نیازمند بازبینی', market_band_out: 'اختلاف بازار بیرون باند',
+      supplier_needs_review: 'تأمین‌کننده نیازمند بازبینی', market_band_out: 'عدم توافق بازار',
       photo_unknown: 'عکس نامشخص', provenance_unknown: 'منشأ نامشخص' },
+    k => ({ supplier_missing: 'قیمت فروش نیست', market_band_out: 'عدم توافق بازار' })[k] || k,
     { hostname: 'staging.molavisale.ir' }, stateStub,
     spec => applied.push(spec), () => { cleared++; },
     view => navigated.push(view), () => { holdsOpened++; });
@@ -357,13 +370,16 @@ const ipills = ipanel.find('md-matrix-pill');
 check(ipills.length, 12, '8 decision pills + 4 judge pills');
 checkTrue(ipills.every(p => p.tag === 'button'), 'all pills are real buttons');
 const pillByText = text => ipills.find(p => p.textContent.includes(text));
-pillByText('بدون عکس').click();
+pillByText('بدون عکس یا عکس نامشخص').click();
 check(applied[applied.length - 1], { kind: 'queue', key: 'photo' }, 'no-photo pill -> photo queue');
-checkTrue(pillByText('بدون عکس').textContent.includes('۳۶'), 'photo pill shows live queue count');
-pillByText('باند اختلاف').click();
+checkTrue(pillByText('بدون عکس یا عکس نامشخص').textContent.includes('۰ بدون عکس/دانلودناشدنی + ۳۶ نامشخص'),
+    'photo pill splits known-missing vs unknown sub-count');
+pillByText('عدم توافق بازار').click();
 check(applied[applied.length - 1], { kind: 'queue', key: 'band' }, 'band pill -> band queue');
 pillByText('پنجره قیمت بازار').click();
 check(applied[applied.length - 1], { kind: 'queue', key: 'stale' }, '24h pill -> stale queue');
+checkTrue(pillByText('حاشیه ۱۲٪').textContent.includes('۶ مشورتی + ۲۰ مسدودکننده'),
+    'margin pill splits measured advisory vs blocking');
 pillByText('حاشیه ۱۲٪').click();
 check(applied[applied.length - 1], { kind: 'queue', key: 'margin' }, 'margin pill -> margin queue');
 pillByText('پل قیمت بازار').click();
@@ -395,16 +411,18 @@ checkTrue(!judgeDetail.hidden && judgeDetail.textContent.includes('۲۰۲۶-۱۲
     'judge detail dated 2026-12-12');
 checkTrue(judgeDetail.textContent.includes('کلید قدیمی'), 'security judge top risk shown');
 pillByText('قابلیت اتکا').click();
-checkTrue(judgeDetail.textContent.includes('فلیپ تولید هنوز انجام نشده'),
-    'reliability detail honest: production flip not done');
+checkTrue(judgeDetail.textContent.includes('فلیپ تولید ساعت ۱۹:۱۳ تهران ۲۰۲۶-۱۲-۱۲ انجام و ثابت شد'),
+    'reliability detail: production flip done 19:13 Tehran (REL1)');
+checkTrue(judgeDetail.scrolled >= 1, 'judge detail scrolls into view on open (UX2)');
+checkTrue(detail.scrolled >= 1, 'decision detail scrolls into view on open (UX2)');
 // Header facts clickable.
 const facts = ipanel.find('md-matrix-fact');
-checkTrue(facts.length >= 4 && facts.every(f => f.tag === 'button'), 'header facts are buttons');
+check(facts.length, 3, 'header facts: total/holds/admissions (zero pub holds is text, UX1)');
+checkTrue(facts.every(f => f.tag === 'button'), 'header facts are buttons');
+checkTrue(ipanel.textContent.includes('هیچ توقفی فعال نیست'), 'zero pub holds honest zero-state (UX1)');
 facts[1].click();
 check(applied[applied.length - 1], { kind: 'zone', key: 'holds' }, 'holds fact -> holds filter');
 facts[2].click();
-check(holdsOpened, 1, 'publication holds fact opens system holds');
-facts[3].click();
 check(applied[applied.length - 1], { kind: 'queue', key: 'admission' }, 'admissions fact -> admission queue');
 facts[0].click();
 check(cleared, 1, 'total fact clears panel filter to full list');
@@ -429,8 +447,76 @@ checkTrue((src.match(/exitMatrixForManualFilter\(\);/g) || []).length >= 6,
 // PHP payload: per-cause distances + transient bump.
 checkTrue(php.includes("'binding_distance' =>"), 'payload rows carry binding_distance');
 checkTrue(php.includes("'causes' => $causes"), 'payload rows carry cause distances');
-checkTrue(php.includes('molavi_price_state_section_v3'), 'transient bumped so new fields show');
+checkTrue(php.includes('molavi_price_state_section_v4'), 'transient bumped so new fields show');
 
+
+// ---- Slice A judge fixes: SEC1 allowlist, REL3 unavailable, labels ----
+// SEC1: crafted matrix keys never reach lookups.
+const allowlistSrc = src.slice(src.indexOf('        const matrixZoneKeys='),
+    src.indexOf('        const focusType='));
+const { matrixSpecFromParam } = new Function(allowlistSrc
+    + '\nreturn { matrixSpecFromParam };')();
+check(matrixSpecFromParam('queue:__proto__'), null, 'SEC1 queue:__proto__ rejected');
+check(matrixSpecFromParam('queue:constructor'), null, 'SEC1 queue:constructor rejected');
+check(matrixSpecFromParam('cause:__proto__'), null, 'SEC1 cause:__proto__ rejected');
+check(matrixSpecFromParam('zone:__proto__'), null, 'SEC1 zone:__proto__ rejected');
+check(matrixSpecFromParam('queue:band'), { kind: 'queue', key: 'band' }, 'valid queue key accepted');
+check(matrixSpecFromParam('zone:holds'), { kind: 'zone', key: 'holds' }, 'valid zone key accepted');
+check(matrixSpecFromParam('cause:market_band_out'), { kind: 'cause', key: 'market_band_out' },
+    'valid cause key accepted');
+check(matrixSpecFromParam('queue:photo;drop'), null, 'crafted punctuation rejected');
+check(matrixSpecFromParam(''), null, 'empty matrix param rejected');
+// Allowlist cause set == label keys (no drift).
+const labelKeys = [...src.slice(src.indexOf('const priceStateCauseLabels={'),
+    src.indexOf('const causeLabel=')).matchAll(/(?:^|[,{])\s*([a-z0-9_]+):/gm)].map(m => m[1]);
+const allowKeys = [...allowlistSrc.slice(allowlistSrc.indexOf('matrixCauseKeys'),
+    allowlistSrc.indexOf('function matrixSpecFromParam')).matchAll(/'([a-z0-9_]+)'/g)].map(m => m[1]);
+check([...allowKeys].sort(), [...labelKeys].sort(), 'SEC1 cause allowlist mirrors label keys');
+// Queue/label lookups hardened even if a bad spec slips through.
+check(priceMatrixQueue(livePs, { kind: 'queue', key: '__proto__' }).rows.length, 0,
+    'SEC1 queue __proto__ no crash, empty');
+check(priceMatrixQueue(livePs, { kind: 'queue', key: 'constructor' }).rows.length, 0,
+    'SEC1 queue constructor no crash, empty');
+const { matrixSpecLabel: specLabel } = new Function(
+    'causeLabel', extractFunction(src, 'matrixSpecLabel') + '\nreturn { matrixSpecLabel };')(k => k);
+check(specLabel({ kind: 'queue', key: '__proto__' }), '__proto__', 'SEC1 label __proto__ no crash');
+check(specLabel({ kind: 'zone', key: 'constructor' }), 'constructor', 'SEC1 zone label constructor no crash');
+checkTrue(src.includes('CSS.escape(key)'), 'SEC1 CSS.escape on focus selector');
+// Honest queue labels (price judge).
+check(specLabel({ kind: 'queue', key: 'band' }),
+    'عدم توافق بازار (همهٔ عدم توافق‌ها، نه فقط عبور از باند ۵٪)',
+    'band queue labelled all disagreement, not only 5% breaches');
+checkTrue(specLabel({ kind: 'queue', key: 'stale' }).includes('فقط توافق بازار'),
+    'stale scope honest: market agreement only');
+checkTrue(specLabel({ kind: 'queue', key: 'margin' }).includes('مشورتی')
+    && specLabel({ kind: 'queue', key: 'margin' }).includes('مسدودکننده'),
+    'margin label splits advisory vs blocking');
+checkTrue(src.includes("market_band_out:'عدم توافق بازار'"), 'cause label renamed عدم توافق بازار');
+// REL3: unavailable payload + active filter is honest, never empty-list lie.
+const { matrixQueueState } = new Function(queueConst
+    + extractFunction(src, 'priceMatrixQueue') + '\n'
+    + extractFunction(src, 'matrixQueueState') + '\nreturn { matrixQueueState };')();
+for (const [ps, label] of [[null, 'null'], [{ ok: false }, 'ok:false'],
+        [{ ok: true, by_region: {} }, 'no rows'], [{ by_region: {}, rows: [] }, 'missing ok']]) {
+    const q = matrixQueueState(ps, { kind: 'zone', key: 'R3' });
+    checkTrue(q.unavailable, `REL3 ${label} payload -> unavailable state`);
+}
+check(matrixQueueState(undefined, { kind: 'zone', key: 'R3' }).pending, true,
+    'REL3 not-loaded payload is pending, told apart');
+check(matrixQueueState({ ok: false }, { kind: 'zone', key: 'R3' }).pending, false,
+    'REL3 failed payload is unavailable, not pending');
+check(matrixQueueState(livePs, { kind: 'zone', key: 'R3' }).rows.length, 76,
+    'REL3 healthy payload filters normally');
+['if(queue?.unavailable) return true;',
+ 'وضعیت قیمت‌ها در دسترس نیست؛ فیلتر اعمال نشده و فهرست کامل نشان داده می‌شود',
+ 'در انتظار دریافت وضعیت قیمت‌ها…',
+].forEach(text => checkTrue(src.includes(text), 'REL3 wiring: ' + text));
+// UX1 positive path: >0 publication holds still opens system holds.
+const ipanelHolds = interactiveView({ ...livePs, publication_holds_count: 2 });
+const holdFacts = ipanelHolds.find('md-matrix-fact');
+check(holdFacts.length, 4, 'UX1 positive holds count is a button again');
+holdFacts[2].click();
+check(holdsOpened, 1, 'UX1 positive publication holds opens system holds');
 
 if (failures.length) {
     console.log(`FAIL ${failures.length}/${count}`);
