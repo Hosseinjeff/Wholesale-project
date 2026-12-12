@@ -227,14 +227,14 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
        never wrapping inside a tab. */
     #molavi-owner-workflow .md-card-tabs {flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:thin;}
     #molavi-owner-workflow .md-card-tab {flex:0 0 auto;height:44px;white-space:nowrap;}
-    /* The "فقط توقفدار" label is the tap target for its checkbox: the
-       whole label row is 44px tall and the box itself grows to 28px. */
+    /* The "فقط توقفدار" checkbox itself is a 44px hit area (live check
+       2026-12-12 measured ~32px); the label row stays 44px too. */
     #molavi-owner-workflow .md-filter-held {min-height:44px;}
-    #molavi-owner-workflow.molavi-dashboard .md-filter-held input[type="checkbox"] {flex-basis:28px;width:28px;min-width:28px;max-width:28px;height:28px;min-height:28px;}
+    #molavi-owner-workflow.molavi-dashboard .md-filter-held input[type="checkbox"] {flex-basis:44px;width:44px;min-width:44px;max-width:44px;height:44px;min-height:44px;margin:0;}
     /* The dismiss × button is already a 44px box; its 16px glyph is what
        looked small — enlarge the glyph on phone width. */
     #molavi-owner-workflow .md-activity-icon .dashicons {font-size:20px;width:20px;height:20px;}
-    #molavi-owner-workflow .md-nav-item {font-size:12px;}
+    #molavi-owner-workflow .md-nav-item {font-size:12px;min-height:44px;padding-block:12px;}
     #molavi-owner-workflow .md-main {padding:18px 12px;}
     #molavi-owner-workflow .md-filters {grid-template-columns:repeat(2,minmax(0,1fr));}
     #molavi-owner-workflow .md-filters input {grid-column:1/-1;}
@@ -257,13 +257,17 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     body.admin-bar #molavi-owner-workflow .md-navigation {top:0;}
     /* Same phone-width tab fix above 782px (e.g. an 886px phone): the
        tab row scrolls horizontally in one 44px row instead of wrapping,
-       the "فقط توقفدار" label row is a 44px tap target with a 28px box,
+       the "فقط توقفدار" checkbox is a 44px hit area in a 44px row,
        and the dismiss × glyph is 20px inside its 44px button. */
     #molavi-owner-workflow .md-card-tabs {flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:thin;}
     #molavi-owner-workflow .md-card-tab {flex:0 0 auto;height:44px;white-space:nowrap;}
     #molavi-owner-workflow .md-filter-held {min-height:44px;}
-    #molavi-owner-workflow.molavi-dashboard .md-filter-held input[type="checkbox"] {flex-basis:28px;width:28px;min-width:28px;max-width:28px;height:28px;min-height:28px;}
+    #molavi-owner-workflow.molavi-dashboard .md-filter-held input[type="checkbox"] {flex-basis:44px;width:44px;min-width:44px;max-width:44px;height:44px;min-height:44px;margin:0;}
     #molavi-owner-workflow .md-activity-icon .dashicons {font-size:20px;width:20px;height:20px;}
+    #molavi-owner-workflow .md-nav-item {min-height:44px;padding-block:12px;}
+    .molavi-dashboard-page .notice-dismiss,body[class*="molavi-operations"] .notice-dismiss{width:44px;height:44px;padding:0;}
+    #molavi-owner-workflow .md-filters :is(input:not([type="checkbox"]),select){height:44px;min-height:44px;box-sizing:border-box;}
+    #molavi-owner-workflow .md-filters .md-filter-held{height:44px;box-sizing:border-box;padding-block:0;}
 }
 #molavi-owner-workflow .md-source-context {display:grid;gap:8px;padding:15px;margin-top:15px;border:1px solid var(--md-line);border-radius:8px;background:white;}
 #molavi-owner-workflow .md-last-read {align-self:center;color:var(--md-muted);font-size:11px;}
@@ -280,6 +284,7 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-variant-facts strong {font-size:14px;}
 #molavi-owner-workflow .md-variant-facts span {color:var(--md-muted);font-size:12px;}
 #molavi-owner-workflow .md-variant-derived-note,#molavi-owner-workflow .md-variant-next {margin:0;color:var(--md-muted);font-size:12px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-variant-duplicate-note {margin:0;color:#9c1c1c;font-size:12px;font-weight:600;overflow-wrap:anywhere;}
 #molavi-owner-workflow .md-variant-select-label {display:flex;align-items:center;color:var(--md-muted);font-size:12px;cursor:pointer;}
 #molavi-owner-workflow .md-variant-card-host > .md-product-card {background:var(--md-paper);}
 #molavi-owner-workflow .md-table-scroll {overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch;}
@@ -304,4 +309,9 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
     #molavi-owner-workflow .md-section-body{overflow-x:auto;}
     #molavi-owner-workflow .md-variant-row .md-button{width:100%;}
     #molavi-owner-workflow .md-variant-select-label{min-height:44px;}
+    /* Notification close × (WP notice-dismiss is 20px) and filter-row
+       height parity: every filter control exactly 44px tall. */
+    .molavi-dashboard-page .notice-dismiss,body[class*="molavi-operations"] .notice-dismiss{width:44px;height:44px;padding:0;}
+    #molavi-owner-workflow .md-filters :is(input:not([type="checkbox"]),select){height:44px;min-height:44px;box-sizing:border-box;}
+    #molavi-owner-workflow .md-filters .md-filter-held{height:44px;box-sizing:border-box;padding-block:0;}
 }

@@ -145,11 +145,50 @@ const missingKeyUnits = variantUnits(missingKey);
 check(missingKeyUnits.length, 2, 'missing product.key keeps every card');
 check(missingKeyUnits.filter(u => u.group).length, 0, 'missing product.key blocks grouping');
 
-// Duplicate label: never hide a card behind a group (needs dedupe).
+// Duplicate label (live موکوکوکو 2026-12-12: طعم نارگیل ×2 refused the
+// whole family): the family groups, duplicates stay visible rows
+// flagged duplicate, nothing merged or hidden.
 const dup = [product('آبمیوه موکوکوکو طعم انبه'), product('آبمیوه موکوکوکو طعم انبه'),
     product('آبمیوه موکوکوکو طعم انار')];
 dup[1].key = 'product:dup2';
-check(variantUnits(dup).filter(u => u.group).length, 0, 'duplicate label blocks grouping');
+const dupUnits = variantUnits(dup);
+check(dupUnits.length, 1, 'duplicate label still groups the family');
+check(dupUnits[0].group.members.length, 3, 'duplicate rows all kept, none hidden');
+check(dupUnits[0].group.members.map(m => Boolean(m.duplicate)), [true, true, false],
+    'duplicate members flagged, unique member not');
+checkTrue(src.includes('برچسب تکراری') && src.includes('· تکراری'),
+    'duplicate flag rendered on group card and rows');
+// A family with a single distinct label has no variant distinction.
+const sameOnly = [product('آبمیوه موکوکوکو طعم انبه'), product('آبمیوه موکوکوکو طعم انبه')];
+sameOnly[1].key = 'product:same2';
+check(variantUnits(sameOnly).filter(u => u.group).length, 0,
+    'single distinct label stays individual cards');
+check(variantUnits(sameOnly).length, 2, 'single-label duplicates both visible');
+
+// Live موکوکوکو fixture (staging probe 2026-12-12 ~19:05, names only):
+// 6 «طعم X» rows + 7 bare-label rows (variation_type=X, no طعم word,
+// incl. نارگیل) + 1 base row whose variation_type lists the flavours
+// + 2 rows from another channel. Empty group columns throughout.
+const liveBase = 'آبمیوه شیشه ای موکوکوکو(تیکه نارگیل)';
+const liveMoko = [];
+['انبه', 'بلوبری', 'توت فرنگی', 'طالبی', 'هندوانه', 'پرتقال'].forEach(label =>
+    liveMoko.push(product(`${liveBase} طعم ${label}`, { variation_type: label })));
+['انبه', 'بلوبری', 'توت فرنگی', 'طالبی', 'نارگیل', 'هندوانه', 'پرتقال'].forEach(label =>
+    liveMoko.push(product(`${liveBase} ${label}`, { variation_type: label })));
+liveMoko.push(product(liveBase,
+    { variation_type: 'های موجود : بلوبری،هندوانه،نارگیل،پرتقال،طالبی،توت فرنگی و انبه' }));
+liveMoko.push(product('موکو کوکو', {}, '@top_shop_rahimi'));
+liveMoko.push(product('موکو کوکو با تیکه نارگیل:', {}, '@top_shop_rahimi'));
+liveMoko.forEach((p, i) => { p.key = 'product:live-moko-' + i; });
+const liveUnits = variantUnits(liveMoko);
+const liveGroups = liveUnits.filter(u => u.group);
+check(liveGroups.length, 1, 'live موکوکوکو presents as ONE group card');
+check(liveGroups[0].group.members.length, 13, 'live group holds 6 طعم + 7 bare rows');
+check(liveGroups[0].group.members.filter(m => m.duplicate).length, 12,
+    'six duplicated flavours flagged on both rows');
+check(liveGroups[0].group.members.filter(m => !m.duplicate).map(m => m.id.label),
+    ['نارگیل'], 'نارگیل is the only non-duplicate member');
+check(liveUnits.length, 4, 'base-list row + 2 other-channel rows stay individual');
 
 // Mixed assortment / unnamed count / single variant never group.
 check(variantIdentity(product('آدامس کیکس مکس در ۴ طعم جور')), null, 'جور assortment not grouped');
@@ -252,10 +291,10 @@ class FakeEl {
         .map(name => extractFunction(src, name));
     const { syncVariantGroupSelection, variantGroupCard } = new Function(
         'el', 'button', 'fa', 'state', 'published', 'next', 'actionLabels', 'model',
-        'productCard', 'variantPriceMode',
+        'productCard', 'variantPriceMode', 'normalize',
         domPieces.join('\n') + '\nreturn { syncVariantGroupSelection, variantGroupCard };')(
         el, button, fa, domState, () => false, () => 'references',
-        { references: 'بررسی مشخصات' }, { autopilotHold: null }, productCard, variantPriceMode);
+        { references: 'بررسی مشخصات' }, { autopilotHold: null }, productCard, variantPriceMode, normalize);
 
     const domProducts = flavours.map((label, i) => product(
         `آبمیوه شیشه ای موکوکوکو(تیکه نارگیل) طعم ${label}`,
@@ -335,6 +374,10 @@ const flowCss = read('shop-wp/molavi-shop/includes/owner-workflows.css');
 for (const needle of ['.md-scope{min-height:44px', '.md-link{display:inline-flex;align-items:center;min-height:44px',
     '.md-card-header>.md-select-product{flex-basis:44px', 'scroll-margin-top:100px',
     '.md-variant-select-label{min-height:44px;}',
+    '.md-filter-held input[type="checkbox"] {flex-basis:44px;width:44px',
+    '.md-nav-item {font-size:12px;min-height:44px',
+    '.molavi-dashboard-page .notice-dismiss,body[class*="molavi-operations"] .notice-dismiss{width:44px;height:44px',
+    '.md-filters :is(input:not([type="checkbox"]),select){height:44px',
     'font-size:16px', '.md-table-scroll {overflow-x:auto'])
     checkTrue(dashCss.includes(needle), 'dashboard CSS has ' + needle);
 for (const needle of ['details > summary { min-height:44px',

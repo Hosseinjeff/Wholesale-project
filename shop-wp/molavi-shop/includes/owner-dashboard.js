@@ -880,9 +880,14 @@
         // rules as catalog/sync.py derive_variant_group_backfill:
         // explicit kind marker at the end of the name, or a size family
         // (same channel + title, distinct volume/weight labels).
-        // Duplicate labels, mixed assortments and unnamed counts never
-        // group. Nothing is written back; equal prices never prove a
-        // shared price (price mode stays نامشخص without sheet evidence).
+        // Mixed assortments and unnamed counts never group. A duplicate
+        // label (live موکوکوکو طعم نارگیل ×2, 2026-12-12) must not
+        // refuse the whole family: the family groups, every duplicate
+        // row stays its own visible, separately openable row flagged
+        // تکراری — duplicates are never merged or hidden. Only a
+        // family with a single distinct label refuses (no variant
+        // distinction to show). Nothing is written back; equal prices
+        // never prove a shared price (نامشخص without sheet evidence).
         const variantKindNorm = kind => ({'مزه':'طعم','تم':'طرح'})[kind] || kind;
         function variantIdentity(product) {
             const st = product.status || {};
@@ -902,8 +907,31 @@
                 const base = name.slice(0, marker.index).replace(/[\s:：،,;]+$/,'');
                 if (!base) return null;
                 const kind = variantKindNorm(marker[1]);
-                return {key:`derived:${normalize(product.channel)}|${normalize(base)}|${kind}`,
+                // Kind is not part of the derived key: bare-label rows
+                // below (variation_type set, no kind word in the name)
+                // are the same family. Two recorded kinds under one
+                // base still refuse to merge in variantUnits.
+                return {key:`derived:${normalize(product.channel)}|${normalize(base)}`,
                     base, kind, label, priceMode:'', derived:true};
+            }
+            // Bare-label row (live موکوکوکو 2026-12-12: «…(تیکه نارگیل)
+            // انبه» with variation_type=انبه, no طعم word): the recorded
+            // variation_type is the label when the name ends with it.
+            // A flavour LIST in variation_type (contains ، or :) or a
+            // mixed/unnamed label never derives.
+            const bareLabel = String(st.variation_type || '').replace(/\s+/g,' ').trim();
+            if (bareLabel && bareLabel.length <= 40 && !/[،,:：]/.test(bareLabel)
+                && !['جور','میکس','ترکیبی'].includes(bareLabel)
+                && !/^(?:در\s*)?[0-9۰-۹]+\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?=$|[^\w])/.test(bareLabel)) {
+                const normalizedName = normalize(name);
+                const suffix = ' ' + normalize(bareLabel);
+                if (normalizedName.endsWith(suffix)) {
+                    const words = name.replace(/\u200c/g,' ').split(/\s+/);
+                    const base = words.slice(0, words.length - bareLabel.split(' ').length)
+                        .join(' ').replace(/[\s:：،,;]+$/,'');
+                    if (base) return {key:`derived:${normalize(product.channel)}|${normalize(base)}`,
+                        base, kind:'', label:bareLabel, priceMode:'', derived:true};
+                }
             }
             if (/(?:^|[^\w])(?:جور|میکس|ترکیبی)(?=$|[^\w])/.test(name)) return null;
             if (/(?:در\s*)?[0-9۰-۹]+\s*(?:طعم|مزه|رنگ|طرح|تم)(?=$|[^\w])/.test(name)) return null;
@@ -933,8 +961,13 @@
             const grouped = new Map(); // product.key -> {id, members}
             groups.forEach(members => {
                 if (members.length < 2) return;
-                const labels = members.map(m => normalize(m.id.label));
-                if (new Set(labels).size !== labels.length) return; // duplicate label: needs dedupe, never hide a card
+                const labelCounts = new Map();
+                members.forEach(m => {
+                    const label = normalize(m.id.label);
+                    labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+                });
+                if (labelCounts.size < 2) return; // one distinct label: no variant distinction
+                members.forEach(m => { m.duplicate = labelCounts.get(normalize(m.id.label)) > 1; });
                 // A sheet group whose rows disagree on a recorded base
                 // name or kind is corrupt grouping data: refuse to
                 // merge the cards. Empty means unrecorded, not mismatch.
@@ -1027,14 +1060,19 @@
                 selectLabel.htmlFor = checkbox.id;
             }
             header.append(identity,
-                el('span', `گروه ${fa(members.length)} نوع${first.id.kind ? ` · ${first.id.kind}` : ''} · ${variantPriceMode(members)}`, 'md-badge'));
+                el('span', `گروه ${fa(new Set(members.map(m => normalize(m.id.label))).size)} نوع · ${fa(members.length)} کارت${(members.find(m => m.id.kind)?.id.kind) ? ` · ${members.find(m => m.id.kind).id.kind}` : ''} · ${variantPriceMode(members)}`, 'md-badge'));
             card.append(header);
             if (selectLabel) card.append(selectLabel);
             if (first.id.derived) card.append(el('p',
                 'گروه‌بندی نمایشی از نام کالا؛ هنوز در شیت ثبت نشده است.', 'md-variant-derived-note'));
+            const duplicateLabels = [...new Map(members.filter(m => m.duplicate)
+                .map(m => [normalize(m.id.label), `${m.id.kind} ${m.id.label}`.trim()])).values()];
+            if (duplicateLabels.length) card.append(el('p',
+                `برچسب تکراری: ${duplicateLabels.join('، ')} — هر کارت تکراری جداگانه نگه داشته شده و پنهان نشده است؛ نیازمند بررسی و حذف تکراری.`,
+                'md-variant-duplicate-note'));
             const worst = members.find(m => !published(m.product) && next(m.product) !== 'next');
             if (worst) card.append(el('p',
-                `کار بعدی: ${actionLabels[next(worst.product)] || variantHoldCause(worst.product)} — ${worst.id.kind} ${worst.id.label}`,
+                `کار بعدی: ${actionLabels[next(worst.product)] || variantHoldCause(worst.product)} — ${`${worst.id.kind} ${worst.id.label}`.trim()}`,
                 'md-variant-next'));
             const list = el('div', null, 'md-variant-rows');
             const toggles = [];
@@ -1049,7 +1087,7 @@
                 const photo = (product.image_media_url || st.image_media_url || st.has_photo)
                     ? 'عکس دارد' : 'عکس ندارد';
                 const facts = el('div', null, 'md-variant-facts');
-                facts.append(el('strong', `${member.id.kind} ${member.id.label}`),
+                facts.append(el('strong', `${`${member.id.kind} ${member.id.label}`.trim()}${member.duplicate ? ' · تکراری' : ''}`),
                     el('span', `قیمت تأمین‌کننده: ${Number.isFinite(supplier) && supplier > 0 ? `${fa(supplier)} تومان` : 'ثبت نشده'}`),
                     el('span', `قیمت عادی: ${Number.isFinite(regular) && regular > 0 ? `${fa(regular)} تومان` : 'ثبت نشده'}`),
                     el('span', photo),
