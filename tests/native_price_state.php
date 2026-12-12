@@ -406,7 +406,8 @@ check_price_state(molavi_domain_autopilot_image_reason('p-photo','A-dead123',fal
 check_price_state(molavi_domain_autopilot_image_reason('p-photo','',false,$deadSet,[],[],[],$importedStore)!=='',
     'admission arm: missing photo still holds even with an import entry');
 $notRenewed=molavi_domain_price_state_vector(array_replace(green_input($now),
-    ['regular_state'=>'expired','regular_expires_at'=>$now-3600,'offer_expires_at'=>$now-3600]),$now);
-check_price_state($notRenewed['region']==='R2'&&$notRenewed['binding_cause']==='regular_expired',
+    ['regular_state'=>'expired','regular_expires_at'=>$now-3600]),$now);
+check_price_state($notRenewed['region']==='R2'&&$notRenewed['binding_cause']==='regular_expired'
+    &&$notRenewed['admittable']===false,
     'renewal: expired regular price is never auto-renewed (fresh read only)');
 echo 'PRICE_STATE PASS '.($GLOBALS['passed']??0)." FAIL 0\n";
