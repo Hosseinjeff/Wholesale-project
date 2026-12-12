@@ -13,6 +13,7 @@ require $root . 'molavi-domain-temporal-matrix.php';
 require $root . 'molavi-domain-decision-history.php';
 require $root . 'molavi-domain-market-agreement.php';
 require $root . 'molavi-domain-sale-offers.php';
+if (!defined('MOLAVI_REFERENCE_REFRESH_SECONDS')) define('MOLAVI_REFERENCE_REFRESH_SECONDS', 86400);
 require $root . 'molavi-domain-regular-price-sync.php';
 
 $passed = 0;
