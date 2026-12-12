@@ -3153,8 +3153,8 @@ def derive_variant_group_backfill(products: list[dict[str, Any]],
             label = re.sub(r'\s+', ' ', marker.group(2)).strip(' :：،,;')
             kind = normalize_variant_kind(marker.group(1))
             base_name = name[:marker.start()].rstrip(' :：،,;')
-            if label in {'جور', 'میکس', 'ترکیبی'} or re.fullmatch(
-                    r'(?:در\s*)?\d+\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)', label):
+            if label in {'جور', 'میکس', 'ترکیبی'} or re.match(
+                    r'(?:در\s*)?\d+\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?=$|[^\w])', label):
                 flag(product, 'assortment_mixed_single_product'
                      if label in {'جور', 'میکس', 'ترکیبی'} else 'unnamed_variants_not_named')
                 continue
@@ -3204,8 +3204,10 @@ def derive_variant_group_backfill(products: list[dict[str, Any]],
             for member in members:
                 flag(member['product'], 'duplicate_variant_label_needs_dedupe')
             continue
-        if members[0]['kind'] == 'سایز' and len(members) < 2:
-            flag(members[0]['product'], 'single_size_no_sibling')
+        if len(members) < 2:
+            flag(members[0]['product'],
+                 'single_size_no_sibling' if members[0]['kind'] == 'سایز'
+                 else 'single_variant_no_sibling')
             continue
         sibling_latest = []
         for member in members:
