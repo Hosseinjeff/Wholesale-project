@@ -305,6 +305,12 @@ def _as_case(offer, ledger, *, include_decided=False, latest_decision=_DECISION_
         'brand': str(offer.get('Brand') or ''),
         'category': str(offer.get('Category') or ''),
         'variation_type': str(offer.get('Variation Type') or ''),
+        'sheet_variant_group_id': str(offer.get('Variant Group ID') or ''),
+        'variant_label': str(offer.get('Variant Label')
+                             or offer.get('Variation Type') or ''),
+        'price_scope': str(offer.get('Price Scope') or ''),
+        'stock_scope': str(offer.get('Stock Scope') or ''),
+        'consumer_price_scope': str(offer.get('Consumer Price Scope') or ''),
         'volume': str(offer.get('Volume') or ''),
         'weight': str(offer.get('Weight') or ''),
         'reason': reason,
@@ -332,29 +338,69 @@ def _variant_text(value):
 
 def _variant_base_name(case):
     name = _variant_text(case.get('product_name'))
-    variant = _variant_text(case.get('variation_type'))
+    variant = _variant_text(case.get('variant_label') or case.get('variation_type'))
     if variant:
         name = re.sub(r'(?<!\w)' + re.escape(variant) + r'(?!\w)', ' ', name)
+    # The kind marker itself is not part of the base name, whichever side
+    # of the family stated it.
+    name = re.sub(r'(?<!\w)(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?!\w)', ' ', name)
     return ' '.join(name.split())
 
 
 def _annotate_variant_groups(cases):
-    """Expose a group only for distinct variants sharing source and exact offer terms."""
-    groups = {}
+    """Group same-post variant siblings for one owner decision.
+
+    The sheet Variant Group ID (same message + batch) is preferred evidence
+    and groups siblings regardless of price, stock or review reason, so
+    different-price and ambiguous-layout families arrive as one group case.
+    Legacy offers without a group ID fall back to same source + base name +
+    shared non-price terms; price/stock/reason are deliberately not grouping
+    terms. A group needs distinct variant labels and, for the legacy path,
+    at least one priced member.
+    """
+    digits = str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789')
+
+    def variant_of(case):
+        return _variant_text(case.get('variant_label') or case.get('variation_type'))
+
+    def source_of(case):
+        return (case.get('channel'), case.get('message_id'), case.get('batch_id'))
+
+    def has_price(case):
+        return any(int(re.sub(r'\D', '', str(case.get(key) or '').translate(digits)) or '0') > 0
+                   for key in ('sale_price', 'detected_price', 'package_price'))
+
     for case in cases:
         case.pop('variant_group_id', None)
-        variant = _variant_text(case.get('variation_type'))
-        source = (case.get('channel'), case.get('message_id'), case.get('batch_id'))
-        digits = str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789')
-        has_price = any(int(re.sub(r'\D', '', str(case.get(key) or '').translate(digits)) or '0') > 0
-                        for key in ('sale_price', 'detected_price', 'package_price'))
-        if not variant or not all(source) or not _variant_base_name(case) or not has_price:
+        case.pop('variant_group_source', None)
+
+    sheet_groups = {}
+    for case in cases:
+        group_id = str(case.get('sheet_variant_group_id') or '').strip()
+        if not group_id or not variant_of(case) or not all(source_of(case)):
+            continue
+        sheet_groups.setdefault((source_of(case), group_id), []).append(case)
+    grouped = set()
+    for (_source, group_id), members in sheet_groups.items():
+        if len(members) < 2 or len({variant_of(case) for case in members}) < 2:
+            continue
+        for case in members:
+            case['variant_group_id'] = group_id
+            case['variant_group_source'] = 'sheet'
+            grouped.add(id(case))
+
+    groups = {}
+    for case in cases:
+        if id(case) in grouped:
+            continue
+        variant = variant_of(case)
+        source = source_of(case)
+        if not variant or not all(source) or not _variant_base_name(case):
             continue
         terms = tuple(case.get(key) for key in (
-            'source_channel', 'reason', 'sale_price', 'detected_price', 'actual_price',
-            'package_price', 'package_count', 'min_qty', 'price_type', 'currency',
+            'source_channel', 'package_count', 'min_qty', 'price_type', 'currency',
             'packaging', 'volume', 'weight', 'brand', 'category',
-            'stock_status', 'historical_reextract',
+            'historical_reextract',
             'reference_match_state', 'reference_match_id', 'reference_price_role_hint',
             'previous_decision_id',
         ))
@@ -365,10 +411,12 @@ def _annotate_variant_groups(cases):
         variants = {variant for _, variant in members}
         if len(members) < 2 or len(variants) < 2:
             continue
+        if not any(has_price(case) for case, _ in members):
+            continue
         group_id = hashlib.sha256(_stable(group_key)).hexdigest()
         for case, _ in members:
             case['variant_group_id'] = group_id
-
+            case['variant_group_source'] = 'legacy'
 
 def find_case(store, ledger, case_id, offer_id, *, fresh=False):
     from catalog.sync import _records, _read_sheet_if_present, _fresh_read
@@ -1051,6 +1099,12 @@ def apply_decision(store, ledger, case, decision):
         'brand': source.get('Brand') or '', 'weight': source.get('Weight') or '',
         'package_count': source.get('Package Count') or '', 'min_qty': source.get('Min Qty') or '',
         'status': 'not_product', 'price_type': source.get('Price Type') or '',
+        # Confirmed offers carry their source offer's variant group fields.
+        'variant_group_id': source.get('Variant Group ID') or '',
+        'variant_label': source.get('Variant Label') or source.get('Variation Type') or '',
+        'price_scope': source.get('Price Scope') or '',
+        'stock_scope': source.get('Stock Scope') or '',
+        'consumer_price_scope': source.get('Consumer Price Scope') or '',
     }
     reason = ''
     if decision['choice'] == 'confirm':
@@ -1098,6 +1152,11 @@ def apply_decision(store, ledger, case, decision):
         'Reference Usage Warning': source.get('Reference Usage Warning') or '',
         'Derived From Offer ID': case['offer_id'], 'Owner Decision ID': decision_id,
         'Owner Decision Actor': decision['actor_id'], 'Owner Decision At': now,
+        'Variant Group ID': source.get('Variant Group ID') or '',
+        'Variant Label': source.get('Variant Label') or source.get('Variation Type') or '',
+        'Price Scope': source.get('Price Scope') or '',
+        'Stock Scope': source.get('Stock Scope') or '',
+        'Consumer Price Scope': source.get('Consumer Price Scope') or '',
     })
     _append_at_next_row(store, 'Offers', headers, [_row_from_map(headers, imported)])
     _restore_current_book(store, [_product_restore_key(

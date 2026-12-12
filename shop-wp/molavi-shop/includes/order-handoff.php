@@ -116,11 +116,15 @@ function molavi_post_order_handoff(array $payload): bool
     $config = molavi_legacy_config();
     $secret = (string) ($config['notify_secret'] ?? '');
     $bot = rtrim((string) ($config['bot_url'] ?? ''), '/');
-    if ($secret === '' || $bot === '') {
+    // The payload carries customer details and the shared secret: only
+    // ever send it to an https bot URL, and never follow a redirect to a
+    // different origin with those headers attached.
+    if ($secret === '' || $bot === '' || wp_parse_url($bot, PHP_URL_SCHEME) !== 'https') {
         return false;
     }
-    $response = wp_remote_post($bot . '/shop/order', [
+    $response = wp_safe_remote_post($bot . '/shop/order', [
         'timeout' => 12,
+        'redirection' => 0,
         'headers' => [
             'Content-Type' => 'application/json',
             'X-Shop-Token' => $secret,

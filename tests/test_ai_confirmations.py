@@ -90,7 +90,7 @@ class AIConfirmationTests(unittest.TestCase):
         cases = review_cases(self.store, self.ledger)
         self.assertEqual([item['offer_id'] for item in cases], [self.source['Offer ID']])
 
-    def test_same_source_variants_group_only_when_review_terms_match(self):
+    def test_same_source_variants_group_despite_price_stock_and_reason(self):
         first = dict(self.source, **{'Offer ID':'batch-1:msg-1:1', 'Product Name':'Tuna Lemon',
                                      'Variation Type':'Lemon'})
         second = dict(self.source, **{'Offer ID':'batch-1:msg-1:2', 'Product Name':'Tuna Herb',
@@ -118,12 +118,53 @@ class AIConfirmationTests(unittest.TestCase):
         size_case = next(item for item in cases if item['offer_id'] == other_size['Offer ID'])
         self.assertNotIn('variant_group_id', size_case)
 
+        # Different price, stock and review reason no longer split siblings:
+        # different-price variants arrive as one group case (V1).
         changed = dict(self.source, **{'Offer ID':'batch-1:msg-1:3', 'Product Name':'Tuna Chili',
-                                       'Variation Type':'Chili', 'Sale Price':250000})
+                                       'Variation Type':'Chili', 'Sale Price':250000,
+                                       'Stock Status':'Out of Stock',
+                                       'Review Reason':'variant price scope is ambiguous'})
         self.store.append('Offers', [_row_from_map(OFFER_HEADERS, changed)])
         cases = review_cases(self.store, self.ledger)
         changed_case = next(item for item in cases if item['offer_id'] == changed['Offer ID'])
-        self.assertNotIn('variant_group_id', changed_case)
+        first_case = next(item for item in cases if item['offer_id'] == first['Offer ID'])
+        self.assertEqual(changed_case['variant_group_id'], first_case['variant_group_id'])
+        self.assertEqual(changed_case['variant_group_source'], 'legacy')
+
+
+    def test_sheet_variant_group_id_groups_different_price_siblings(self):
+        first = dict(self.source, **{
+            'Offer ID':'batch-1:msg-1:1', 'Product Name':'Juice طعم Peach',
+            'Variation Type':'Peach', 'Variant Label':'Peach',
+            'Variant Group ID':'group-abc', 'Price Scope':'variant',
+            'Stock Scope':'variant', 'Consumer Price Scope':'shared',
+            'Sale Price':18500})
+        second = dict(self.source, **{
+            'Offer ID':'batch-1:msg-1:2', 'Product Name':'Juice طعم Apple',
+            'Variation Type':'Apple', 'Variant Label':'Apple',
+            'Variant Group ID':'group-abc', 'Price Scope':'variant',
+            'Stock Scope':'variant', 'Consumer Price Scope':'shared',
+            'Sale Price':20000, 'Stock Status':'Out of Stock',
+            'Review Reason':'variant price scope is ambiguous',
+            'Volume':'500 میل'})
+        other_post = dict(second, **{
+            'Offer ID':'batch-2:msg-2:0', 'Product Name':'Juice طعم Pear',
+            'Variation Type':'Pear', 'Variant Label':'Pear',
+            'Message ID':'msg-2', 'Batch ID':'batch-2'})
+        self.store.append('Offers', [
+            _row_from_map(OFFER_HEADERS, row) for row in (first, second, other_post)])
+        cases = review_cases(self.store, self.ledger)
+        by_offer = {item['offer_id']: item for item in cases}
+        self.assertEqual(by_offer[first['Offer ID']]['variant_group_id'], 'group-abc')
+        self.assertEqual(by_offer[second['Offer ID']]['variant_group_id'], 'group-abc')
+        self.assertEqual(by_offer[first['Offer ID']]['variant_group_source'], 'sheet')
+        self.assertEqual(by_offer[first['Offer ID']]['sheet_variant_group_id'], 'group-abc')
+        self.assertEqual(by_offer[first['Offer ID']]['variant_label'], 'Peach')
+        self.assertEqual(by_offer[first['Offer ID']]['price_scope'], 'variant')
+        self.assertEqual(by_offer[first['Offer ID']]['stock_scope'], 'variant')
+        self.assertEqual(by_offer[first['Offer ID']]['consumer_price_scope'], 'shared')
+        # Same sheet group in a different post is not this post's group case.
+        self.assertNotIn('variant_group_id', by_offer[other_post['Offer ID']])
 
     def test_case_includes_ranked_reference_suggestions_for_owner_review(self):
         reference = [''] * len(REFERENCE_HEADERS)
@@ -319,6 +360,29 @@ class AIConfirmationTests(unittest.TestCase):
         _,messages=_records(self.store.read('MessageData'))
         self.assertEqual(messages[0]['AI Status'],'ai_processed')
         self.assertEqual(json.loads(messages[0]['AI Review Case IDs']),[])
+
+
+    def test_confirmed_offer_carries_variant_group_fields(self):
+        grouped = dict(self.source, **{
+            'Offer ID':'batch-1:msg-1:9', 'Product Name':'Juice طعم Peach',
+            'Variation Type':'Peach', 'Variant Label':'Peach',
+            'Variant Group ID':'group-abc', 'Price Scope':'variant',
+            'Stock Scope':'variant', 'Consumer Price Scope':'shared'})
+        self.store.append('Offers', [_row_from_map(OFFER_HEADERS, grouped)])
+        case = next(item for item in review_cases(self.store, self.ledger)
+                    if item['offer_id'] == grouped['Offer ID'])
+        decision = self.ledger.decide(
+            case_id=case['case_id'], offer_id=case['offer_id'],
+            signature=case['signature'], choice='confirm',
+            fields=self.package_fields(), actor_id='wp:7', note='Checked')
+        derived_id = apply_decision(self.store, self.ledger, case, decision)
+        _, offers = _records(self.store.read('Offers'))
+        derived = next(row for row in offers if row['Offer ID'] == derived_id)
+        self.assertEqual(derived['Variant Group ID'], 'group-abc')
+        self.assertEqual(derived['Variant Label'], 'Peach')
+        self.assertEqual(derived['Price Scope'], 'variant')
+        self.assertEqual(derived['Stock Scope'], 'variant')
+        self.assertEqual(derived['Consumer Price Scope'], 'shared')
 
     def test_not_product_decision_stays_unavailable_and_out_of_catalog(self):
         decision = self.decision(choice='not_product', note='Message is not an offer')

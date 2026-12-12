@@ -15,11 +15,7 @@ add_action('init', static function (): void {
     }
     $method = (string) ($_SERVER['REQUEST_METHOD'] ?? '');
     if ($method === 'GET' && ($_GET['mode'] ?? '') === 'catalog_identity') {
-        $secret = (string) (molavi_legacy_config()['notify_secret'] ?? '');
-        $sent = (string) ($_SERVER['HTTP_X_SHOP_TOKEN'] ?? '');
-        if ($secret === '' || $sent === '' || !hash_equals($secret, $sent)) {
-            molavi_sync_reply(['ok' => false, 'error' => 'unauthorized'], 401);
-        }
+        molavi_sync_require_authorized();
         if (!function_exists('wc_get_product')) {
             molavi_sync_reply(['ok' => false, 'error' => 'woocommerce'], 503);
         }
@@ -28,20 +24,17 @@ add_action('init', static function (): void {
     if ($method !== 'POST') {
         molavi_sync_reply(['ok' => false, 'error' => 'method'], 405);
     }
+    // Authenticate from the header before reading the body: the token is
+    // never accepted from the JSON payload (bodies get logged and stored
+    // in places headers do not), and an unauthenticated caller cannot make
+    // the host buffer and decode a large payload.
+    molavi_sync_require_authorized();
     $raw = file_get_contents('php://input');
     $payload = is_string($raw) ? json_decode($raw, true) : null;
     if (!is_array($payload)) {
         molavi_sync_reply(['ok' => false, 'error' => 'json'], 400);
     }
-    $secret = (string) (molavi_legacy_config()['notify_secret'] ?? '');
-    $sent = (string) ($_SERVER['HTTP_X_SHOP_TOKEN'] ?? '');
-    if ($sent === '') {
-        $sent = (string) ($payload['token'] ?? '');
-    }
     unset($payload['token']);
-    if ($secret === '' || $sent === '' || !hash_equals($secret, $sent)) {
-        molavi_sync_reply(['ok' => false, 'error' => 'unauthorized'], 401);
-    }
     if (!class_exists('WC_Product_Simple')) {
         molavi_sync_reply(['ok' => false, 'error' => 'woocommerce'], 503);
     }
@@ -58,6 +51,35 @@ function molavi_sync_reply(array $body, int $status = 200): void
     header('Content-Type: application/json; charset=utf-8');
     echo wp_json_encode($body);
     exit;
+}
+
+/**
+ * Fail-closed sync authentication. The configured secret must be at least
+ * 32 characters (the same floor the bridge-token callers enforce); a
+ * shorter or missing secret disables the endpoint instead of accepting a
+ * guessable token. The token is read from the X-Shop-Token header only.
+ * Repeated failures from one address are throttled with a transient so
+ * online guessing is rate-limited; a successful call clears the counter.
+ */
+function molavi_sync_require_authorized(): void
+{
+    $throttleKey = 'molavi_sync_auth_fail_' . hash('sha256', (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+    $failures = get_transient($throttleKey);
+    $count = is_array($failures) ? (int) ($failures['count'] ?? 0) : 0;
+    $until = is_array($failures) ? (int) ($failures['until'] ?? 0) : 0;
+    if ($count >= 20 && $until > time()) {
+        molavi_sync_reply(['ok' => false, 'error' => 'rate_limited'], 429);
+    }
+    $secret = (string) (molavi_legacy_config()['notify_secret'] ?? '');
+    $sent = (string) ($_SERVER['HTTP_X_SHOP_TOKEN'] ?? '');
+    if (strlen($secret) < 32 || $sent === '' || !hash_equals($secret, $sent)) {
+        $until = $until > time() ? $until : time() + 600;
+        set_transient($throttleKey, ['count' => $count + 1, 'until' => $until], max(1, $until - time()));
+        molavi_sync_reply(['ok' => false, 'error' => 'unauthorized'], 401);
+    }
+    if ($count > 0) {
+        delete_transient($throttleKey);
+    }
 }
 
 /** Return private identifiers for an authenticated reconciliation check. */

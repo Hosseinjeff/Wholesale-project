@@ -1032,5 +1032,181 @@ class GeminiExtractionTests(unittest.TestCase):
         ai.assert_called_once_with('supplier post', '@supplier')
 
 
+
+class VariantV1ExtractionTests(unittest.TestCase):
+    def parse(self, content, item):
+        return parse_message_products(
+            json.dumps([item], ensure_ascii=False), content, '@supplier')
+
+    def test_prompt_and_schema_use_variant_v1_keys_exactly(self):
+        session = FakeSession(json.dumps([{
+            'name': 'چای نمونه', 'unit_price': 1000, 'confidence': 0.96,
+        }], ensure_ascii=False))
+        with patch.dict(os.environ, {'GOOGLE_API_KEY': 'test-key'}, clear=True):
+            extract_message_products(
+                'چای نمونه\nدونه ای: ۱٬۰۰۰ تومان', '@supplier', session=session)
+        prompt = session.call[1]['json']['contents'][0]['parts'][0]['text']
+        for key in ('base_name', 'variant_kind', 'variant_label', 'price_scope',
+                    'consumer_price_scope', 'stock_scope', 'variant_list_complete',
+                    'unnamed_variant_count', 'assortment_mixed'):
+            self.assertIn(key, prompt)
+        self.assertNotIn('category, variant, currency', prompt)
+        schema = session.call[1]['json']['generationConfig']['responseSchema']
+        properties = schema['items']['properties']
+        self.assertNotIn('variant', properties)
+        self.assertEqual(properties['variant_list_complete']['type'], 'BOOLEAN')
+        self.assertEqual(properties['unnamed_variant_count']['type'], 'INTEGER')
+
+    def test_parser_aliases_variant_variation_type_and_title(self):
+        content = 'آبمیوه سون\nقیمت واحد: ۱۸٬۵۰۰ تومان'
+        for item in (
+                {'title': 'آبمیوه سون طعم انبه', 'variant': 'انبه', 'confidence': 0.98},
+                {'name': 'آبمیوه سون طعم انبه', 'variation_type': 'انبه', 'confidence': 0.98},
+                {'name': 'آبمیوه سون طعم انبه', 'variant_label': 'انبه',
+                 'variant_kind': 'مزه', 'base_name': 'آبمیوه سون', 'confidence': 0.98}):
+            with self.subTest(item=item):
+                product = self.parse(content, item)[0]
+                self.assertEqual(product['variant_label'], 'انبه')
+                self.assertEqual(product['variant_kind'], 'طعم')
+                self.assertEqual(product['base_name'], 'آبمیوه سون')
+
+    def test_shared_variant_and_subset_price_scopes_are_recorded(self):
+        shared = self.parse(
+            'آبمیوه سون\nطعم‌ها: انبه،هلو\nقیمت فروش ما: ۱۸/۵۰۰ تومان\n'
+            'قیمت مصرف کننده: ۵۰/۰۰۰ تومان',
+            {'name': 'آبمیوه سون', 'variant_label': 'انبه', 'confidence': 0.98})
+        self.assertEqual([p['price_scope'] for p in shared], ['shared', 'shared'])
+        self.assertEqual([p['consumer_price_scope'] for p in shared], ['shared', 'shared'])
+        self.assertEqual([p['base_name'] for p in shared], ['آبمیوه سون', 'آبمیوه سون'])
+
+        scoped = self.parse(
+            'آبمیوه سون\nطعم‌ها: انبه،هلو،آناناس\n'
+            'انبه و هلو قیمت فروش ما: ۱۸/۵۰۰ تومان\n'
+            'آناناس قیمت فروش ما: ۲۰/۰۰۰ تومان',
+            {'name': 'آبمیوه سون', 'variant_label': 'انبه', 'confidence': 0.98})
+        self.assertEqual([p['price_scope'] for p in scoped],
+                         ['subset', 'subset', 'variant'])
+        self.assertEqual([p['sale_price'] for p in scoped], [18500, 18500, 20000])
+
+    def test_ambiguous_price_layout_is_unknown_and_needs_review(self):
+        products = self.parse(
+            'آبمیوه سون\nطعم‌ها: انبه،هلو\n۱۸/۵۰۰ تومان\n۲۰/۰۰۰ تومان',
+            {'name': 'آبمیوه سون', 'variant_label': 'انبه',
+             'sale_price': 18500, 'confidence': 0.98})
+        self.assertEqual([p['price_scope'] for p in products], ['unknown', 'unknown'])
+        self.assertTrue(all(p['needs_review'] for p in products))
+        self.assertTrue(all('variant price scope is ambiguous' in p['review_reason']
+                            for p in products))
+
+    def test_theme_and_flavour_kind_normalization_keeps_title_wording(self):
+        themed = self.parse(
+            'دفتر نمونه\nتم‌ها: گل،ماشین\nقیمت واحد: ۱۰/۰۰۰ تومان',
+            {'name': 'دفتر نمونه', 'variant_label': 'گل', 'confidence': 0.98})
+        self.assertEqual([p['name'] for p in themed],
+                         ['دفتر نمونه تم گل', 'دفتر نمونه تم ماشین'])
+        self.assertEqual([p['variant_kind'] for p in themed], ['طرح', 'طرح'])
+
+        flavoured = self.parse(
+            'آبمیوه سون\nمزه‌ها: انبه،هلو\nقیمت واحد: ۱۰/۰۰۰ تومان',
+            {'name': 'آبمیوه سون', 'variant_label': 'انبه', 'confidence': 0.98})
+        self.assertEqual([p['name'] for p in flavoured],
+                         ['آبمیوه سون مزه انبه', 'آبمیوه سون مزه هلو'])
+        self.assertEqual([p['variant_kind'] for p in flavoured], ['طعم', 'طعم'])
+
+    def test_mixed_assortment_suppresses_expansion(self):
+        products = self.parse(
+            'آدامس کیکس مکس\nطعم‌ها: انبه،هلو\nدر ۴ طعم جور\n'
+            'قیمت فروش ما: ۱۰/۰۰۰ تومان',
+            {'name': 'آدامس کیکس مکس', 'variant_label': 'انبه', 'confidence': 0.98})
+        self.assertEqual(len(products), 1)
+        self.assertTrue(products[0]['assortment_mixed'])
+        self.assertEqual(products[0]['variant_label'], '')
+        self.assertEqual(products[0]['unnamed_variant_count'], 2)
+        self.assertFalse(products[0]['variant_list_complete'])
+
+    def test_unnamed_count_and_named_subset_of_stated_count(self):
+        unnamed = self.parse(
+            'کیکس مکس شیشه در ۶ طعم\nقیمت فروش ما: ۱۰/۰۰۰ تومان',
+            {'name': 'کیکس مکس شیشه در ۶ طعم', 'confidence': 0.98})[0]
+        self.assertEqual(unnamed['variant_label'], '')
+        self.assertEqual(unnamed['variant_kind'], 'طعم')
+        self.assertEqual(unnamed['unnamed_variant_count'], 6)
+        self.assertFalse(unnamed['variant_list_complete'])
+        self.assertEqual(unnamed['base_name'], 'کیکس مکس شیشه')
+
+        partial = self.parse(
+            'آبمیوه سون در ۶ طعم\nطعم‌ها: انبه،هلو\nقیمت فروش ما: ۱۸/۵۰۰ تومان',
+            {'name': 'آبمیوه سون در ۶ طعم', 'variant_label': 'انبه', 'confidence': 0.98})
+        self.assertEqual([p['unnamed_variant_count'] for p in partial], [4, 4])
+        self.assertTrue(all(not p['variant_list_complete'] for p in partial))
+
+    def test_only_one_flavour_available_scopes_stock_per_variant(self):
+        products = self.parse(
+            'آبمیوه سون\nطعم‌ها: انبه،هلو،انار\nفقط طعم انار موجود هستش\n'
+            'قیمت فروش ما: ۱۸/۵۰۰ تومان',
+            {'name': 'آبمیوه سون', 'variant_label': 'انبه',
+             'unit_price': 18500, 'stock_status': 'In Stock', 'confidence': 0.98})
+        self.assertEqual([(p['variant_label'], p['stock_status'], p['stock_scope'])
+                          for p in products],
+                         [('انبه', 'Out of Stock', 'variant'),
+                          ('هلو', 'Out of Stock', 'variant'),
+                          ('انار', 'Available', 'variant')])
+
+    def test_omitted_variant_does_not_inherit_prototype_stock(self):
+        products = self.parse(
+            'آبمیوه سون\nطعم‌ها: انبه،هلو\nقیمت فروش ما: ۱۸/۵۰۰ تومان',
+            {'name': 'آبمیوه سون', 'variant_label': 'انبه',
+             'unit_price': 18500, 'stock_status': 'In Stock', 'confidence': 0.98})
+        by_label = {p['variant_label']: p for p in products}
+        self.assertEqual(by_label['هلو']['stock_status'], 'Unknown')
+        self.assertEqual(by_label['هلو']['stock_scope'], 'unknown')
+
+        shared = self.parse(
+            'آبمیوه سون\nطعم‌ها: انبه،هلو\nهمه موجود\nقیمت فروش ما: ۱۸/۵۰۰ تومان',
+            {'name': 'آبمیوه سون', 'variant_label': 'انبه',
+             'unit_price': 18500, 'confidence': 0.98})
+        self.assertEqual([(p['stock_status'], p['stock_scope']) for p in shared],
+                         [('Available', 'shared'), ('Available', 'shared')])
+
+
+    def test_separate_sibling_records_get_variant_price_scope(self):
+        content = ('چای شهرزاد فلزی\nعطری قیمت فروش ما: ۷۸۰/۰۰۰ تومان\n'
+                   'ساده قیمت فروش ما: ۶۸۰/۰۰۰ تومان\n'
+                   'قیمت مصرف کننده: ۹۰۰/۰۰۰ تومان')
+        items = [
+            {'name': 'چای شهرزاد فلزی نوع عطری', 'base_name': 'چای شهرزاد فلزی',
+             'variant_kind': 'نوع', 'variant_label': 'عطری',
+             'unit_price': 780000, 'confidence': 0.98},
+            {'name': 'چای شهرزاد فلزی نوع ساده', 'base_name': 'چای شهرزاد فلزی',
+             'variant_kind': 'نوع', 'variant_label': 'ساده',
+             'unit_price': 680000, 'confidence': 0.98},
+        ]
+        products = parse_message_products(
+            json.dumps(items, ensure_ascii=False), content, '@supplier')
+        self.assertEqual([p['price_scope'] for p in products], ['variant', 'variant'])
+        self.assertEqual([p['consumer_price_scope'] for p in products],
+                         ['shared', 'shared'])
+        self.assertEqual([p['base_name'] for p in products],
+                         ['چای شهرزاد فلزی', 'چای شهرزاد فلزی'])
+
+    def test_size_blocks_stamp_size_kind_without_changing_title(self):
+        products = self.parse(
+            'نوشیدنی آلوورا\n۱/۵ لیتر تعداد ۶ عددی\n'
+            'قیمت فروش ما: ۱۰۵/۰۰۰ تومان\nقیمت مصرف کننده: ۱۵۰/۰۰۰ تومان\n'
+            '۵۰۰ میل تعداد ۲۰ عددی\n'
+            'قیمت فروش ما: ۶۰/۰۰۰ تومان\nقیمت مصرف کننده: ۹۰/۰۰۰ تومان',
+            {'name': 'نوشیدنی آلوورا', 'confidence': 0.99})
+        self.assertEqual([p['name'] for p in products],
+                         ['نوشیدنی آلوورا', 'نوشیدنی آلوورا'])
+        self.assertEqual([p['variation_type'] for p in products], ['', ''])
+        self.assertEqual([p['variant_kind'] for p in products], ['سایز', 'سایز'])
+        self.assertEqual([p['variant_label'] for p in products], ['1.5 لیتر', '500 میل'])
+        self.assertEqual([p['base_name'] for p in products],
+                         ['نوشیدنی آلوورا', 'نوشیدنی آلوورا'])
+        self.assertEqual([p['price_scope'] for p in products], ['variant', 'variant'])
+        self.assertEqual([p['consumer_price_scope'] for p in products],
+                         ['variant', 'variant'])
+
+
 if __name__ == '__main__':
     unittest.main()

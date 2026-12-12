@@ -23,8 +23,12 @@ function molavi_domain_ai_case(array $offer,?array $latest=null,?float $clock=nu
         'source_timestamp_basis'=>'Source Timestamp Basis','source_created_at'=>'Source Post Created At','source_updated_at'=>'Source Post Updated At','source_post_url'=>'Source Post URL',
         'original_message'=>'Original Message','media_ocr_text'=>'Media OCR Text','image_file_id'=>'Image File ID','image_file_unique_id'=>'Image File Unique ID',
         'brand'=>'Brand','category'=>'Category','variation_type'=>'Variation Type','volume'=>'Volume','weight'=>'Weight','reason'=>'Review Reason','price_type'=>'Price Type','currency'=>'Currency',
-        'packaging'=>'Packaging','reference_match_state'=>'Reference Match State','reference_match_id'=>'Reference Match ID','reference_price_role_hint'=>'Reference Price Role Hint'];
+        'packaging'=>'Packaging','reference_match_state'=>'Reference Match State','reference_match_id'=>'Reference Match ID','reference_price_role_hint'=>'Reference Price Role Hint',
+        'sheet_variant_group_id'=>'Variant Group ID','variant_label'=>'Variant Label','price_scope'=>'Price Scope',
+        'stock_scope'=>'Stock Scope','consumer_price_scope'=>'Consumer Price Scope'];
     foreach($map as $key=>$field)$case[$key]=(string)molavi_domain_py_value($offer[$field]??null);
+    if($case['variant_label']==='')$case['variant_label']=$case['variation_type'];
+    if($case['variation_type']==='')$case['variation_type']=$case['variant_label'];
     // Duplicate-card merge: a re-extract case's offer_id differs from the
     // product's latest_offer_id, so the workbench built a second card. Carry
     // the offer row's own Product ID so ensureProduct merges the case into
@@ -102,14 +106,54 @@ function molavi_domain_ai_duplicate_key(array $offer): ?string {
 }
 function molavi_domain_ai_variant_text($value): string {preg_match_all('/[\pL\pN_]+/u',molavi_domain_unicode_fold($value),$m);return implode(' ',$m[0]);}
 function molavi_domain_ai_variant_groups(array $cases): array {
-    $groups=[];$termsFields=['source_channel','reason','sale_price','detected_price','actual_price','package_price','package_count','min_qty','price_type','currency',
-        'packaging','volume','weight','brand','category','stock_status','historical_reextract','reference_match_state','reference_match_id','reference_price_role_hint','previous_decision_id'];
-    foreach($cases as $index=>$case){unset($cases[$index]['variant_group_id']);$variant=molavi_domain_ai_variant_text($case['variation_type']??null);$source=[$case['channel']??null,$case['message_id']??null,$case['batch_id']??null];
-        $name=molavi_domain_ai_variant_text($case['product_name']??null);if($variant!=='')$name=trim(preg_replace('/\s+/u',' ',preg_replace('~(*UCP)(?<!\w)'.preg_quote($variant,'~').'(?!\w)~u',' ',$name)));
-        $hasPrice=false;foreach(['sale_price','detected_price','package_price'] as $field)if((float)preg_replace('/\D/u','',molavi_domain_digits(molavi_domain_py_value($case[$field]??null)))>0)$hasPrice=true;
-        if($variant===''||in_array(null,$source,true)||in_array('',$source,true)||$name===''||!$hasPrice)continue;
-        $terms=array_map(static fn($field)=>$case[$field]??null,$termsFields);$key=molavi_domain_json([$source,$name,$terms]);$groups[$key][]=['index'=>$index,'variant'=>$variant];}
-    foreach($groups as $key=>$members){if(count($members)<2||count(array_unique(array_column($members,'variant')))<2)continue;$id=hash('sha256',$key);foreach($members as $member)$cases[$member['index']]['variant_group_id']=$id;}return $cases;
+    // Variant V1: same-post siblings group regardless of price/stock/reason.
+    // Prefer the sheet Variant Group ID (same message/batch); legacy offers
+    // fall back to same source + base name + shared non-price terms, with at
+    // least one priced member. Mirrors ai_confirmations.py.
+    $termsFields=['source_channel','package_count','min_qty','price_type','currency',
+        'packaging','volume','weight','brand','category','historical_reextract','reference_match_state','reference_match_id','reference_price_role_hint','previous_decision_id'];
+    $variantOf=static fn($case)=>molavi_domain_ai_variant_text($case['variant_label']??$case['variation_type']??null);
+    $sourceOf=static fn($case)=>[$case['channel']??null,$case['message_id']??null,$case['batch_id']??null];
+    $hasPrice=static function($case){foreach(['sale_price','detected_price','package_price'] as $field)
+        if((float)preg_replace('/\D/u','',molavi_domain_digits(molavi_domain_py_value($case[$field]??null)))>0)return true;return false;};
+    foreach($cases as $index=>$case){unset($cases[$index]['variant_group_id'],$cases[$index]['variant_group_source']);}
+    $sheetGroups=[];$grouped=[];
+    foreach($cases as $index=>$case){
+        $groupId=trim((string)molavi_domain_py_value($case['sheet_variant_group_id']??null));
+        $source=$sourceOf($case);
+        if($groupId===''||$variantOf($case)===''||in_array(null,$source,true)||in_array('',$source,true))continue;
+        $sheetGroups[molavi_domain_json([$source,$groupId])][]=$index;}
+    foreach($sheetGroups as $members){
+        if(count($members)<2)continue;
+        $variants=array_unique(array_map(static fn($i)=>$variantOf($cases[$i]),$members));
+        if(count($variants)<2)continue;
+        $groupId=trim((string)$cases[$members[0]]['sheet_variant_group_id']);
+        foreach($members as $index){
+            $cases[$index]['variant_group_id']=$groupId;
+            $cases[$index]['variant_group_source']='sheet';
+            $grouped[$index]=true;}}
+    $groups=[];
+    foreach($cases as $index=>$case){
+        if(isset($grouped[$index]))continue;
+        $variant=$variantOf($case);$source=$sourceOf($case);
+        $name=molavi_domain_ai_variant_text($case['product_name']??null);
+        if($variant!=='')$name=trim(preg_replace('/\s+/u',' ',
+            preg_replace('~(*UCP)(?<!\w)'.preg_quote($variant,'~').'(?!\w)~u',' ',$name)));
+        // The kind marker itself is not part of the base name.
+        $name=trim(preg_replace('/\s+/u',' ',
+            preg_replace('~(*UCP)(?<!\w)(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?!\w)~u',' ',$name)));
+        if($variant===''||in_array(null,$source,true)||in_array('',$source,true)||$name==='')continue;
+        $terms=array_map(static fn($field)=>$case[$field]??null,$termsFields);
+        $groups[molavi_domain_json([$source,$name,$terms])][]=[$index,$variant];}
+    foreach($groups as $key=>$members){
+        if(count($members)<2||count(array_unique(array_column($members,1)))<2)continue;
+        $anyPrice=false;foreach($members as [$index])if($hasPrice($cases[$index])){$anyPrice=true;break;}
+        if(!$anyPrice)continue;
+        $id=hash('sha256',$key);
+        foreach($members as [$index]){
+            $cases[$index]['variant_group_id']=$id;
+            $cases[$index]['variant_group_source']='legacy';}}
+    return $cases;
 }
 function molavi_domain_ai_find_case(array $offers,string $case,string $id,?float $clock=null): ?array {
     $source=null;foreach($offers as $offer)if((string)molavi_domain_py_value($offer['Offer ID']??null)===$id){$source=$offer;break;}

@@ -10,7 +10,9 @@ $role = (string) ($_GET['role'] ?? $_POST['role'] ?? 'customer');
 if (!in_array($role, ['customer', 'admin'], true)) {
     $role = 'customer';
 }
-$token = (string) ($_GET['token'] ?? $_POST['token'] ?? '');
+// The reset token arrives as ?token= in the emailed link and is posted
+// back in the hidden "reset" field; $_POST['token'] is the CSRF token.
+$token = (string) ($_GET['token'] ?? $_POST['reset'] ?? '');
 $reset = preg_match('/^[a-f0-9]{48}$/', $token) === 1;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && shop_token_ok()) {

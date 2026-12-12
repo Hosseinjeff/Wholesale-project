@@ -30,7 +30,7 @@ defined('ABSPATH') || exit;
  */
 
 /** Policy revision fingerprint — bump when parser behaviour changes outside prompt/model. */
-const MOLAVI_EXTRACT_POLICY_REVISION = 'supplier-extract-v7-explicit-keys-title-alias';
+const MOLAVI_EXTRACT_POLICY_REVISION = 'supplier-extract-v8-text-only-variant-v1-scopes';
 const MOLAVI_EXTRACT_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 
 /** The extraction prompt, byte-identical to catalog/gemini.py _MESSAGE_PROMPT. */
@@ -41,7 +41,9 @@ Copy each complete product title exactly as written, including size, flavor and 
 Emojis are decorative, including before Latin titles. Read through blank lines and dividers.
 Assign facts only within the same product block.
 
-Each record MUST use exactly these keys: name, brand, category, variant, currency,
+Each record MUST use exactly these keys: name, brand, category, base_name,
+variant_kind, variant_label, price_scope, consumer_price_scope, stock_scope,
+variant_list_complete, unnamed_variant_count, assortment_mixed, currency,
 packaging, volume, weight, stock_status, description, review_reason, sale_price,
 unit_price, package_price, consumer_price, consumer_package_price, package_count,
 minimum_order_quantity, confidence, needs_review. The complete product title goes
@@ -49,13 +51,31 @@ in name — never title or product_name. volume and weight are strings with unit
 (for example "500 g" or "1 L") or null. stock_status is "In Stock", "Out of Stock"
 or "Unknown".
 
-Return separate records for named flavors, colors and models, including bare comma lists
-directly after a title. Apply shared facts to all listed variants and specific facts only to
-their named variant. A stated number of flavors without names does not identify variants.
+Return separate records for named flavors, colors, themes/designs and models,
+including bare comma lists directly after a title. Apply shared facts to all listed
+variants and specific facts only to their named variant. base_name is the product
+name without the variant. variant_kind is one of طعم, رنگ, طرح, مدل, سایز, نوع
+(مزه means طعم, تم means طرح) or null. variant_label is this record's variant
+(for example انبه), or null when no variant is named. A stated number of flavors
+without names does not identify variants: keep one record, set
+variant_list_complete false and unnamed_variant_count to the stated number, and
+never invent variant names. When named variants are fewer than a stated count,
+variant_list_complete is false and unnamed_variant_count is the remainder.
+جور, میکس or ترکیبی is a mixed assortment, not selectable variants: keep one
+record and set assortment_mixed true.
+
+price_scope records how the supplier price is stated: "shared" when one price
+covers all variants, "variant" when this variant has its own stated price,
+"subset" when a price line names a subset including this variant, "unknown"
+when the layout is ambiguous. consumer_price_scope is the same for the consumer
+price. stock_scope is "shared", "variant" or "unknown" for the stock statement;
+«فقط طعم انار موجود» means only that flavor is in stock. Never assume variants
+share a price the post does not state as shared.
 For repeated size/count blocks with separate prices, never skip a middle size or its prices.
 Return every block with its own prices,
-measurement and count, even when the title appears once. Keep the title and use variant,
-volume, weight and package_count to distinguish the offers.
+measurement and count, even when the title appears once. Keep the title and use
+variant_kind سایز with the size as variant_label, plus volume, weight and
+package_count, to distinguish the offers.
 
 Brand is the manufacturer name on the product, for example روژین، تحفه or تیمز.
 It is usually a word in the product title. Copy it to brand when the message
@@ -85,13 +105,15 @@ PROMPT;
 /** The extraction response schema — mirrors catalog/gemini.py _MESSAGE_SCHEMA. */
 function molavi_domain_extract_message_schema(): array {
     $fields = [];
-    foreach (['brand', 'category', 'variant', 'currency', 'packaging', 'volume', 'weight', 'stock_status', 'description', 'review_reason'] as $key)
+    foreach (['brand', 'category', 'base_name', 'variant_kind', 'variant_label', 'price_scope', 'consumer_price_scope', 'stock_scope', 'currency', 'packaging', 'volume', 'weight', 'stock_status', 'description', 'review_reason'] as $key)
         $fields[$key] = ['type' => 'STRING', 'nullable' => true];
-    foreach (['sale_price', 'unit_price', 'package_price', 'consumer_price', 'consumer_package_price', 'package_count', 'minimum_order_quantity'] as $key)
+    foreach (['sale_price', 'unit_price', 'package_price', 'consumer_price', 'consumer_package_price', 'package_count', 'minimum_order_quantity', 'unnamed_variant_count'] as $key)
         $fields[$key] = ['type' => 'INTEGER', 'nullable' => true];
     $fields['name'] = ['type' => 'STRING'];
     $fields['confidence'] = ['type' => 'NUMBER', 'minimum' => 0, 'maximum' => 1];
     $fields['needs_review'] = ['type' => 'BOOLEAN'];
+    $fields['variant_list_complete'] = ['type' => 'BOOLEAN', 'nullable' => true];
+    $fields['assortment_mixed'] = ['type' => 'BOOLEAN', 'nullable' => true];
     return ['type' => 'ARRAY', 'items' => ['type' => 'OBJECT', 'properties' => $fields,
         'required' => ['name', 'confidence', 'needs_review']]];
 }
@@ -476,15 +498,16 @@ function molavi_domain_extract_title_identity($value): string {
 }
 
 /** Variant constants — verbatim from gemini.py:64-72,234. */
-const MOLAVI_EXTRACT_VARIANT_KIND = '(?:طعم|مزه|رنگ|مدل|نوع)';
+const MOLAVI_EXTRACT_VARIANT_KIND = '(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)';
+const MOLAVI_EXTRACT_VARIANT_LIST_KIND = '(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم)';
 const MOLAVI_EXTRACT_KNOWN_VARIANT_SUFFIXES = ['سیب موز', 'سبزیجات', 'آناناس', 'آلبالو', 'پرتقال', 'انبه', 'انار', 'هلو', 'مرغ', 'گوشت', 'قارچ', 'پنیر', 'شکلات', 'تند', 'مخلوط'];
 
 function molavi_domain_extract_variant_list_label_pattern(): string {
-    return '~(*UCP)(?:طعم|مزه|رنگ|مدل|نوع)[\s\x{200C}]*(?:های|ها)\s*[:：]?\s*(?:(?:موجود|در\s*دسترس|available)\s*[:：]?\s*)?(.+)~ui';
+    return '~(*UCP)(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم)[\s\x{200C}]*(?:های|ها)\s*[:：]?\s*(?:(?:موجود|در\s*دسترس|available)\s*[:：]?\s*)?(.+)~ui';
 }
 
 function molavi_domain_extract_variant_parenthetical_pattern(): string {
-    return '~(*UCP)(?:در\s*\d+\s*)?(?:طعم|مزه|رنگ|مدل|نوع)[\s\x{200C}]*[（(]([^()]+)[)）]~ui';
+    return '~(*UCP)(?:در\s*\d+\s*)?(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم)[\s\x{200C}]*[（(]([^()]+)[)）]~ui';
 }
 
 function molavi_domain_extract_variant_trailing_details_pattern(): string {
@@ -532,9 +555,9 @@ function molavi_domain_extract_clean_variant($value): string {
     }
     $text = molavi_domain_extract_strip_variant_prefix($text);
     if ($text === '' || preg_match(molavi_domain_extract_variant_list_label_pattern(), $text)
-        || preg_match('/(*UCP)\A(?:در\s*)?\d+\s*(?:طعم|مزه|رنگ|مدل|نوع)(?:\s+(?:موجود|مختلف|متنوع))?\z/u', molavi_domain_extract_label_text($text)))
+        || preg_match('/(*UCP)\A(?:در\s*)?\d+\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?:\s+(?:موجود|مختلف|متنوع))?\z/u', molavi_domain_extract_label_text($text)))
         return '';
-    $text = (string) preg_replace('/(*UCP)\A(?:با\s*)?(?:طعم|مزه|رنگ|مدل|نوع)\s*[:：]?\s*/ui', '', $text);
+    $text = (string) preg_replace('/(*UCP)\A(?:با\s*)?(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\s*[:：]?\s*/ui', '', $text);
     return molavi_domain_extract_strip(molavi_domain_extract_collapse_space($text));
 }
 
@@ -546,8 +569,8 @@ function molavi_domain_extract_explicit_variant($text): string {
         $tail = molavi_domain_extract_strip(substr($text, $m[0][1] + strlen($m[0][0])));
         return $tail !== '' ? molavi_domain_extract_clean_variant($tail) : '';
     }
-    if (preg_match('/(*UCP)(?:در\s*\d+\s*)?(?:طعم|مزه|رنگ|مدل|نوع)\s+(?:متفاوت|مختلف|متنوع)\b/ui', $text)) return '';
-    if (!preg_match('/(*UCP)(?:با\s*)?(?:طعم|مزه|رنگ|مدل|نوع)\s*[:：]?\s*([^،,؛;\n]+)/ui', $text, $m)) return '';
+    if (preg_match('/(*UCP)(?:در\s*\d+\s*)?(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\s+(?:متفاوت|مختلف|متنوع)\b/ui', $text)) return '';
+    if (!preg_match('/(*UCP)(?:با\s*)?(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s*[:：]?\s*([^،,؛;\n]+)/ui', $text, $m)) return '';
     $value = molavi_domain_extract_trim_chars((string) preg_replace(molavi_domain_extract_variant_trailing_details_pattern(), '', $m[1]), ' :،,؛;*-–—');
     $value = molavi_domain_extract_strip_measurement_tokens($value);
     $value = (string) preg_replace('/(*UCP)(?<!\d)\d+\s*(?:عددی|عدد|تایی|ع)(?=$|[^\w])/u', ' ', $value);
@@ -668,9 +691,323 @@ function molavi_domain_extract_variant_consumer_prices(array $sourceContext, arr
     return $result;
 }
 
+/** Variant V1: stored kind normalisation — مزه→طعم, تم→طرح (English aliases
+ * too, mirroring catalog/extract.py normalize_variant_kind); title text is
+ * never rewritten. */
+function molavi_domain_extract_normalize_variant_kind($value): string {
+    $kind = molavi_domain_extract_casefold(molavi_domain_extract_strip(
+        str_replace(['ي', 'ك'], ['ی', 'ک'], (string) ($value ?? ''))));
+    $aliases = ['طعم' => 'طعم', 'مزه' => 'طعم', 'flavor' => 'طعم', 'flavour' => 'طعم', 'taste' => 'طعم',
+        'رنگ' => 'رنگ', 'color' => 'رنگ', 'colour' => 'رنگ',
+        'طرح' => 'طرح', 'تم' => 'طرح', 'theme' => 'طرح', 'design' => 'طرح', 'pattern' => 'طرح',
+        'مدل' => 'مدل', 'model' => 'مدل', 'سایز' => 'سایز', 'size' => 'سایز',
+        'نوع' => 'نوع', 'type' => 'نوع'];
+    return $aliases[$kind] ?? '';
+}
+
+/** Variant V1: a mixed assortment box (جور/میکس/ترکیبی) is one product, not selectable variants. */
+function molavi_domain_extract_assortment_mixed_text($value): bool {
+    return (bool) preg_match('/(*UCP)(?<!\w)(?:جور|میکس|ترکیبی)(?!\w)/ui',
+        molavi_domain_extract_label_text($value));
+}
+
+/** Variant V1: stated variant total («در ۶ طعم»), max over lines, kind-filtered when given. */
+function molavi_domain_extract_stated_variant_count(array $lines, string $kind = ''): int {
+    $wanted = molavi_domain_extract_normalize_variant_kind($kind);
+    $counts = [];
+    foreach ($lines as $line) {
+        $text = molavi_domain_extract_label_text((string) $line);
+        if (!preg_match_all('/(*UCP)(?<!\d)(\d{1,3})\s*(طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?=$|[^\w])/u', $text, $m, PREG_SET_ORDER)) continue;
+        foreach ($m as $match) {
+            if ($wanted !== '' && molavi_domain_extract_normalize_variant_kind($match[2]) !== $wanted) continue;
+            $counts[] = (int) $match[1];
+        }
+    }
+    return $counts ? max($counts) : 0;
+}
+
+/** Variant V1: a model-supplied scope, sanitised; '' when absent or not a scope word. */
+function molavi_domain_extract_scope_value($value, bool $allowSubset = true): string {
+    $scope = strtolower(molavi_domain_extract_strip((string) ($value ?? '')));
+    $allowed = $allowSubset ? ['shared', 'variant', 'subset', 'unknown'] : ['shared', 'variant', 'unknown'];
+    return in_array($scope, $allowed, true) ? $scope : '';
+}
+
+/**
+ * Variant V1 deterministic price scope for one variant, from the post's own
+ * price lines (mirrors gemini.py _price_scope_evidence). A line naming one
+ * variant is variant scope, naming some is subset, naming all or none is
+ * shared; a specific line wins over a shared line for its variants. A
+ * variant left without a price while siblings have scoped prices, several
+ * amounts on a named line, or several distinct unnamed amounts is unknown,
+ * never assumed shared. Returns [scope|null, ambiguous]; null = no labelled
+ * price evidence for these roles. $priceKind: 'supplier'|'consumer'.
+ */
+function molavi_domain_extract_variant_scope_evidence(array $sourceContext, array $variants, string $variant, string $priceKind): array {
+    $variantKey = molavi_domain_extract_title_identity($variant);
+    if ($variantKey === '' || !$variants) return [null, false];
+    $keys = array_map(static fn($v) => molavi_domain_extract_title_identity($v), $variants);
+    if (!in_array($variantKey, $keys, true)) $variantKey = $keys[0];
+    $roles = $priceKind === 'consumer' ? ['consumer', 'consumer_package']
+        : ['unit', 'package', 'sale', null];
+    $roleScopes = [];
+    foreach ($roles as $role) {
+        $entries = [];
+        $scopedKeys = [];
+        $anyEvidence = false;
+        foreach ($sourceContext as $line) {
+            if ($role === null) {
+                // Unlabeled supplier amount: a تومان/قیمت line with an amount
+                // and no role label. Consumer lines are not supplier evidence.
+                $text = molavi_domain_extract_label_text((string) $line);
+                if (preg_match('/(*UCP)قیمت\s*(?:مصرف\s*(?:کننده)?|خرده\s*فروشی)|\b(?:consumer|retail)\s+price\b/ui', $text)
+                    || molavi_domain_extract_price_labels($text)) continue;
+                if (!preg_match('/(*UCP)قیمت|تومان|تومن|ریال/u', $text)) continue;
+                $amounts = [];
+                if (preg_match_all(MOLAVI_EXTRACT_PRICE_NUMBER,
+                        molavi_domain_extract_strip_measurement_tokens($text), $m))
+                    foreach ($m[0] as $raw) {
+                        $amount = (int) preg_replace('/\D/', '', $raw);
+                        if ($amount >= 1000) $amounts[$amount] = true;
+                    }
+                $amounts = array_keys($amounts);
+            } else {
+                $amounts = molavi_domain_extract_labeled_amounts((string) $line, $role, $role === 'package');
+            }
+            if ($priceKind === 'consumer' && preg_match(
+                    '/(*UCP)(?:بدون\s*(?:قیمت\s*)?(?:مصرف|خرده)|قیمت\s*(?:مصرف\s*(?:کننده)?|خرده\s*فروشی)\s*(?:ندارد|نداره|نیست|ثبت\s*نشده|وجود\s*ندارد))/ui',
+                    (string) $line))
+                $amounts = $amounts ?: [0];
+            if (!$amounts) continue;
+            $anyEvidence = true;
+            $mentions = molavi_domain_extract_variant_mentions((string) $line, $variants);
+            if (count($amounts) > 1 && $mentions) { $targets = $mentions; $scope = 'unknown'; }
+            elseif (!$mentions || count($mentions) === count($keys)) { $targets = $keys; $scope = 'shared'; }
+            elseif (count($mentions) === 1) { $targets = $mentions; $scope = 'variant'; }
+            else { $targets = $mentions; $scope = 'subset'; }
+            if ($scope !== 'shared') foreach ($targets as $target) $scopedKeys[$target] = true;
+            foreach ($targets as $target)
+                foreach ($amounts as $amount) $entries[$target][] = [$scope, $amount];
+        }
+        $own = $entries[$variantKey] ?? [];
+        if (!$own) {
+            $roleScopes[] = ($anyEvidence && $scopedKeys) ? ['unknown', true] : [null, false];
+            continue;
+        }
+        $classes = array_values(array_unique(array_column($own, 0)));
+        if (in_array('unknown', $classes, true)) { $roleScopes[] = ['unknown', true]; continue; }
+        $specific = array_values(array_diff($classes, ['shared']));
+        if (!$specific) {
+            $sharedAmounts = [];
+            foreach ($own as [$scope, $amount]) if ($scope === 'shared') $sharedAmounts[$amount] = true;
+            $roleScopes[] = count($sharedAmounts) > 1 ? ['unknown', true] : ['shared', false];
+            continue;
+        }
+        $specificAmounts = [];
+        foreach ($own as [$scope, $amount]) if (in_array($scope, $specific, true)) $specificAmounts[$amount] = true;
+        if (count($specific) > 1 && count($specificAmounts) > 1) $roleScopes[] = ['unknown', true];
+        elseif (in_array('subset', $specific, true)) $roleScopes[] = ['subset', false];
+        else $roleScopes[] = ['variant', false];
+    }
+    $scopes = [];
+    $ambiguous = false;
+    foreach ($roleScopes as [$scope, $amb]) {
+        if ($scope !== null) $scopes[] = $scope;
+        if ($amb) $ambiguous = true;
+    }
+    if (!$scopes) return [null, false];
+    $specific = array_values(array_intersect($scopes, ['variant', 'subset']));
+    if ($specific) return [in_array('subset', $specific, true) ? 'subset' : 'variant', false];
+    if (in_array('unknown', $scopes, true)) return ['unknown', true];
+    return ['shared', false];
+}
+
+/**
+ * Variant V1 deterministic stock for one variant (mirrors gemini.py
+ * _stock_evidence). Returns [status|null, scope, ambiguous]: «فقط طعم X
+ * موجود» makes X Available and every other named variant Out of Stock,
+ * both variant-scoped; a stock line naming variants is variant-scoped for
+ * them, an unnamed stock line is shared, and a prototype record's stock is
+ * never inherited across variants.
+ */
+function molavi_domain_extract_variant_stock_evidence(array $sourceContext, array $variants, string $variant): array {
+    $variantKey = molavi_domain_extract_title_identity($variant);
+    if ($variantKey === '' || !$variants) return [null, 'unknown', false];
+    $keys = array_map(static fn($v) => molavi_domain_extract_title_identity($v), $variants);
+    if (!in_array($variantKey, $keys, true)) $variantKey = $keys[0];
+    $only = [];
+    foreach ($sourceContext as $line) {
+        if (!preg_match('/(*UCP)(?<!\w)فقط(?!\w)/u', molavi_domain_extract_label_text((string) $line))) continue;
+        if (molavi_domain_extract_explicit_stock_status((string) $line) !== 'Available') continue;
+        $mentions = molavi_domain_extract_variant_mentions((string) $line, $variants);
+        if ($mentions) { $only = $mentions; break; }
+    }
+    $entries = [];
+    foreach ($sourceContext as $line) {
+        $status = molavi_domain_extract_explicit_stock_status((string) $line);
+        if ($status === 'Unknown') continue;
+        $mentions = molavi_domain_extract_variant_mentions((string) $line, $variants);
+        if ($only && preg_match('/(*UCP)(?<!\w)فقط(?!\w)/u', molavi_domain_extract_label_text((string) $line))) {
+            $entries[] = [in_array($variantKey, $only, true) ? 'Available' : 'Out of Stock', 'variant'];
+            continue;
+        }
+        if ($mentions) {
+            if (in_array($variantKey, $mentions, true)) $entries[] = [$status, 'variant'];
+        } else {
+            $entries[] = [$status, 'shared'];
+        }
+    }
+    $scoped = [];
+    $shared = [];
+    foreach ($entries as [$status, $scope]) {
+        if ($scope === 'variant') $scoped[$status] = true; else $shared[$status] = true;
+    }
+    $chosen = $scoped ?: $shared;
+    $scope = $scoped ? 'variant' : 'shared';
+    if (!$chosen) return [null, 'unknown', false];
+    if (count($chosen) > 1) return ['Unknown', 'unknown', true];
+    return [(string) array_keys($chosen)[0], $scope, false];
+}
+
+/** Variant V1: single named variant in a «فقط طعم X موجود» line, or ''. */
+function molavi_domain_extract_only_available_label(array $sourceContext): string {
+    foreach ($sourceContext as $line) {
+        $text = molavi_domain_extract_label_text((string) $line);
+        if (!preg_match('/(*UCP)(?<!\w)فقط\s+(?:(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s+)?(.+?)\s+(?:موجود|هستش|هست|داریم)(?=$|[^\w])/ui', $text, $m)) continue;
+        if (molavi_domain_extract_explicit_stock_status((string) $line) !== 'Available') continue;
+        $label = molavi_domain_extract_clean_variant($m[1]);
+        if ($label !== '' && count(preg_split('/\s+/u', $label) ?: []) <= 4
+            && !preg_match('/(*UCP)قیمت|تومان|تومن|ریال|کارتن|باکس|بسته/u', $label)) return $label;
+    }
+    return '';
+}
+
+/** Variant V1 base name from a title: strip variant/count wording, title itself untouched. */
+function molavi_domain_extract_base_name_from_title(string $name, string $label = '', string $rawKind = ''): string {
+    $text = molavi_domain_extract_strip(molavi_domain_extract_collapse_space($name));
+    if (preg_match(molavi_domain_extract_variant_parenthetical_pattern(), $text, $m, PREG_OFFSET_CAPTURE)
+        && count(molavi_domain_extract_split_variant_value($m[1][0])) > 1)
+        $text = molavi_domain_extract_rstrip_chars(substr($text, 0, $m[0][1]), ' :：،,;');
+    $text = molavi_domain_extract_strip((string) preg_replace(
+        '/(*UCP)\s*(?:در\s*)?\d{1,3}\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?:\s+(?:متفاوت|مختلف|متنوع|موجود))?(?:\s+(?:جور|میکس|ترکیبی))?\s*$/ui',
+        '', $text));
+    if ($label !== '') {
+        $labelPattern = str_replace(' ', '\\s+', preg_quote($label, '/'));
+        $kindPattern = $rawKind !== '' ? '(?:(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\\s+)?'
+            : '(?:(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم)\\s+)?';
+        $stripped = (string) preg_replace('/(*UCP)\s+' . $kindPattern . $labelPattern . '\s*$/ui', '', $text);
+        if (molavi_domain_extract_strip($stripped) !== '')
+            $text = molavi_domain_extract_trim_chars($stripped, ' :：،,;');
+    }
+    $text = molavi_domain_extract_trim_chars(
+        (string) preg_replace('/(*UCP)\s+(?:جور|میکس|ترکیبی)\s*$/ui', '', $text), ' :：،,;');
+    return $text !== '' ? $text : molavi_domain_extract_strip($name);
+}
+
+/** Variant V1 stored kind: model kind first, else the post's own marker. */
+function molavi_domain_extract_variant_kind_evidence(string $name, array $sourceContext, $modelKind, string $label = ''): string {
+    $kind = molavi_domain_extract_normalize_variant_kind($modelKind);
+    if ($kind !== '') return $kind;
+    $patterns = [
+        '/(*UCP)(?:در\s*\d+\s*)(طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?=$|[^\w])/ui',
+        '/(*UCP)(طعم|مزه|رنگ|مدل|نوع|طرح|تم)[\s\x{200C}]*(?:های|ها)(?=$|[^\w])/ui',
+        '/(*UCP)فقط\s+(طعم|مزه|رنگ|مدل|نوع|طرح|تم)(?=$|[^\w])/ui',
+        '/(*UCP)(طعم|مزه|رنگ|مدل|نوع|طرح|تم)[\s\x{200C}]*[（(]/ui',
+    ];
+    if ($label !== '') {
+        $labelPattern = str_replace(' ', '\\s+', preg_quote(molavi_domain_extract_label_text($label), '/'));
+        $patterns[] = '/(*UCP)(طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s+' . $labelPattern . '(?=$|[^\w])/ui';
+    }
+    foreach (array_merge([$name], $sourceContext) as $text)
+        foreach ($patterns as $pattern)
+            if (preg_match($pattern, molavi_domain_extract_label_text((string) $text), $m))
+                return molavi_domain_extract_normalize_variant_kind($m[1]);
+    return '';
+}
+
+/** Variant V1 base name: model base_name when usable, else the title minus its variant tail. */
+function molavi_domain_extract_variant_base_name(string $name, $modelBase, string $kind, string $label): string {
+    $base = molavi_domain_extract_strip((string) ($modelBase ?? ''));
+    if ($base === '' || molavi_domain_extract_variant_list_parts($base) !== []
+        || molavi_domain_extract_title_identity($base) === '')
+        $base = molavi_domain_extract_base_name_from_title($name, $label);
+    else
+        $base = molavi_domain_extract_base_name_from_title($base, $label);
+    if ($kind === 'سایز') {
+        $stripped = molavi_domain_extract_strip(molavi_domain_extract_collapse_space(
+            molavi_domain_extract_strip_measurement_tokens($base)));
+        if ($stripped !== '') $base = $stripped;
+    }
+    return $base;
+}
+
+/** Canonical name key (catalog/product_identity.py canonical_name_key):
+ * digits, ي/ك, punctuation to space, digit/letter boundaries split. */
+function molavi_domain_extract_canonical_name_key($value): string {
+    $text = str_replace(['ي', 'ك'], ['ی', 'ک'], molavi_domain_extract_english_numbers($value));
+    $text = (string) preg_replace('/(*UCP)[^\w\s]/u', ' ', $text);
+    $text = (string) preg_replace('/(?<=[0-9])(?=[^\d\s])/u', ' ', $text);
+    $text = (string) preg_replace('/(?<=[^\d\s])(?=[0-9])/u', ' ', $text);
+    return molavi_domain_extract_casefold(molavi_domain_extract_strip(
+        molavi_domain_extract_collapse_space($text)));
+}
+
+/**
+ * Variant V1 stable group id (mirrors catalog/sync.py variant_group_id):
+ * hash of channel + canonical base-name key + normalized kind + shared
+ * dims. For سایز the size dims (volume/weight/package count) are the
+ * variant axis itself, so they are excluded; for every other kind they are
+ * shared dims. The label is required evidence but is not hashed: siblings
+ * share the group. A carried group id (owner/migration/confirmed offer)
+ * is the fallback when derivation has no base/kind evidence.
+ */
+function molavi_domain_extract_variant_group_id(array $product, string $channel): string {
+    $kind = molavi_domain_extract_normalize_variant_kind(
+        $product['variant_kind'] ?? $product['Variant Kind'] ?? '');
+    $baseKey = molavi_domain_extract_canonical_name_key(
+        $product['base_name'] ?? $product['Base Name'] ?? '');
+    $label = molavi_domain_extract_strip((string) ($product['variant_label'] ?? $product['Variant Label']
+        ?? $product['variation_type'] ?? $product['Variation Type'] ?? ''));
+    if ($baseKey === '' || $kind === '' || $label === '')
+        return trim((string) ($product['variant_group_id'] ?? $product['Variant Group ID'] ?? ''));
+    $dims = [molavi_domain_extract_canonical_name_key($product['packaging'] ?? $product['Packaging'] ?? '')];
+    if ($kind !== 'سایز') {
+        $count = molavi_domain_extract_positive_price($product['package_count'] ?? $product['Package Count'] ?? '');
+        $dims[] = molavi_domain_extract_canonical_name_key($product['volume'] ?? $product['Volume'] ?? '');
+        $dims[] = molavi_domain_extract_canonical_name_key($product['weight'] ?? $product['Weight'] ?? '');
+        $dims[] = $count !== null ? (string) $count : '';
+    }
+    $channelKey = molavi_domain_extract_casefold(ltrim(trim($channel), '@'));
+    $material = molavi_domain_json(['variant-group-v1', $channelKey, $baseKey, $kind, $dims], false, false, false);
+    return hash('sha256', $material);
+}
+
+/** Offer scope cell: absent stays blank, invalid recorded scope is unknown. */
+function molavi_domain_extract_offer_scope($value, bool $allowSubset = true): string {
+    if ($value === null || trim((string) $value) === '') return '';
+    return molavi_domain_extract_scope_value($value, $allowSubset) ?: 'unknown';
+}
+
+/** Album Image File IDs JSON cell: primary first, '' for a non-album message. */
+function molavi_domain_extract_album_image_file_ids_json(array $message): string {
+    $raw = $message['album_image_file_ids'] ?? null;
+    if (is_string($raw) && trim($raw) !== '') {
+        $decoded = json_decode($raw, true);
+        $raw = is_array($decoded) ? $decoded : [];
+    }
+    $ordered = [];
+    foreach (array_merge([(string) ($message['image_file_id'] ?? '')], is_array($raw) ? $raw : []) as $candidate) {
+        $fileId = trim((string) $candidate);
+        if ($fileId !== '' && !in_array($fileId, $ordered, true)) $ordered[] = $fileId;
+    }
+    if (!$ordered) return '';
+    if (empty($message['media_group_id']) && empty($message['album_image_file_ids'])) return '';
+    return molavi_domain_json($ordered, true, false, false);
+}
+
 /** _variant_marker_kind: the kind word (طعم/مزه/رنگ/مدل/نوع) naming a variant, or ''. */
 function molavi_domain_extract_variant_marker_kind($value): string {
-    if (preg_match('/(*UCP)(?:در\s*\d+\s*)?(طعم|مزه|رنگ|مدل|نوع)/ui', (string) ($value ?? ''), $m)) return $m[1];
+    if (preg_match('/(*UCP)(?:در\s*\d+\s*)?(طعم|مزه|رنگ|مدل|نوع|طرح|تم)/ui', (string) ($value ?? ''), $m)) return $m[1];
     return '';
 }
 
@@ -680,7 +1017,7 @@ function molavi_domain_extract_variant_base_title($value): string {
     if (preg_match(molavi_domain_extract_variant_parenthetical_pattern(), $text, $m, PREG_OFFSET_CAPTURE)
         && count(molavi_domain_extract_split_variant_value($m[1][0])) > 1)
         return molavi_domain_extract_rstrip_chars(substr($text, 0, $m[0][1]), ' :：،,;');
-    if (preg_match('/(*UCP)\s*(طعم|مزه|رنگ|مدل|نوع)\s*[:：]?\s*([^\n]+)$/ui', $text, $m, PREG_OFFSET_CAPTURE)
+    if (preg_match('/(*UCP)\s*(طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s*[:：]?\s*([^\n]+)$/ui', $text, $m, PREG_OFFSET_CAPTURE)
         && molavi_domain_extract_clean_variant($m[2][0]) !== '')
         return molavi_domain_extract_rstrip_chars(substr($text, 0, $m[0][1]), ' :：،,;');
     return $text;
@@ -995,7 +1332,7 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
     $explicitVolume = molavi_domain_extract_measurement($name, 'volume');
     $explicitWeight = molavi_domain_extract_measurement($name, 'weight');
     $measurementReviewReasons = [];
-    $variantValue = molavi_domain_extract_item_string($item, 'variation_type', 'variant');
+    $variantValue = molavi_domain_extract_item_string($item, 'variant_label', 'variation_type', 'variant');
     $variationType = molavi_domain_extract_explicit_variant($name) ?: molavi_domain_extract_clean_variant($variantValue);
     [$sourceTitle, $ambiguousSourceTitle] = molavi_domain_extract_source_title_evidence($name, $content, $variantValue);
     $sourceTitleVerified = $sourceTitle !== null;
@@ -1255,6 +1592,95 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
         $reasons[] = 'low confidence';
     }
     $stock = molavi_domain_extract_normalize_stock_status($item['stock_status'] ?? $item['stock'] ?? null);
+
+    // Variant V1 stamps: base/kind/label, deterministic price/stock scopes,
+    // unnamed count, mixed assortment. Deterministic source evidence wins
+    // over the model for kind/scopes/stock; the model fills gaps only. Title
+    // construction and variation_type (Product ID identity) are untouched.
+    $variantContext = $sourceContext ?: array_values(array_filter(
+        array_map(static fn($line) => molavi_domain_extract_strip($line),
+            molavi_domain_extract_splitlines($content)),
+        static fn($line) => $line !== ''));
+    $assortmentMixed = !empty($item['assortment_mixed'])
+        || molavi_domain_extract_assortment_mixed_text(implode("\n", array_merge([$name], $variantContext)));
+    if ($assortmentMixed && in_array($variationType, ['جور', 'میکس', 'ترکیبی'], true)) $variationType = '';
+    $variantKind = $sizeBlock ? 'سایز' : molavi_domain_extract_variant_kind_evidence(
+        $name, $variantContext, $item['variant_kind'] ?? '', $variationType);
+    if ($sizeBlock) {
+        $variantLabel = $explicitVolume !== '' ? $explicitVolume
+            : ($explicitWeight !== '' ? $explicitWeight
+            : molavi_domain_extract_strip((string) (!empty($item['volume']) ? $item['volume'] : ($item['weight'] ?? ''))));
+    } elseif ($assortmentMixed) {
+        $variantLabel = '';
+    } else {
+        $variantLabel = $variationType;
+        if ($variantLabel === '') $variantLabel = molavi_domain_extract_only_available_label($variantContext);
+    }
+    if ($sizeBlock) {
+        $baseName = $sourceTitle ? $sourceTitle[0] : $name;
+    } elseif ($sourceTitle && $variants) {
+        $baseName = molavi_domain_extract_base_name_from_title(
+            molavi_domain_extract_variant_base_title($sourceTitle[0]), $variantLabel);
+    } elseif (molavi_domain_extract_strip((string) ($item['base_name'] ?? '')) !== '' && !$sourceTitleVerified) {
+        $baseName = molavi_domain_extract_base_name_from_title(
+            molavi_domain_extract_strip((string) $item['base_name']), $variantLabel);
+    } else {
+        $baseName = molavi_domain_extract_base_name_from_title(
+            $name, $variantLabel, molavi_domain_extract_variant_marker_kind($name));
+    }
+    $statedCount = molavi_domain_extract_stated_variant_count(
+        array_merge([$name], $variantContext), $variantKind);
+    $namedCount = count($variants) ?: ($variantLabel !== '' ? 1 : 0);
+    if ($statedCount > 0) {
+        $unnamedCount = max(0, $statedCount - $namedCount);
+        $variantListComplete = $namedCount >= $statedCount;
+    } else {
+        try { $unnamedCount = max(0, molavi_domain_extract_count($item['unnamed_variant_count'] ?? null)); }
+        catch (MolaviExtractError $e) { $unnamedCount = 0; }
+        $variantListComplete = !(array_key_exists('variant_list_complete', $item)
+            && $item['variant_list_complete'] === false) && $unnamedCount === 0;
+    }
+    $priceScope = molavi_domain_extract_scope_value($item['price_scope'] ?? '') ?: 'unknown';
+    $consumerPriceScope = molavi_domain_extract_scope_value($item['consumer_price_scope'] ?? '') ?: 'unknown';
+    $stockScope = molavi_domain_extract_scope_value($item['stock_scope'] ?? '', false) ?: 'unknown';
+    if ($assortmentMixed) {
+        $priceScope = $consumerPriceScope = $stockScope = 'unknown';
+    } elseif ($sizeBlock) {
+        $priceScope = 'variant';
+        $consumerPriceScope = $consumer > 0 ? 'variant' : 'unknown';
+        $stockScope = $stock !== 'Unknown' ? 'variant' : 'unknown';
+        [$blockStock] = molavi_domain_extract_variant_stock_evidence(
+            $sourceContext, [$variantLabel !== '' ? $variantLabel : $name],
+            $variantLabel !== '' ? $variantLabel : $name);
+        if ($blockStock !== null && $blockStock !== 'Unknown') {
+            $stock = $blockStock;
+            $stockScope = 'variant';
+        }
+    } else {
+        $scopeVariants = count($variants) > 1 ? $variants : ($variantLabel !== '' ? [$variantLabel] : []);
+        if ($scopeVariants) {
+            [$scope] = molavi_domain_extract_variant_scope_evidence(
+                $variantContext, $scopeVariants, $variantLabel, 'supplier');
+            if ($scope !== null) $priceScope = $scope;
+            [$consumerScope] = molavi_domain_extract_variant_scope_evidence(
+                $variantContext, $scopeVariants, $variantLabel, 'consumer');
+            if ($consumerScope !== null) $consumerPriceScope = $consumerScope;
+            elseif ($consumer <= 0) $consumerPriceScope = 'unknown';
+            [$stockStatus, $evidenceScope, $stockAmbiguous] = molavi_domain_extract_variant_stock_evidence(
+                $variantContext, $scopeVariants, $variantLabel);
+            if ($stockStatus !== null && $stockStatus !== 'Unknown') {
+                $stock = $stockStatus;
+                $stockScope = $evidenceScope;
+            } elseif ($stockAmbiguous) {
+                $stock = 'Unknown';
+                $stockScope = 'unknown';
+            }
+        }
+    }
+    if (count($variants) > 1 && $priceScope === 'unknown' && !$assortmentMixed) {
+        $review = true;
+        $reasons[] = 'variant price scope is ambiguous';
+    }
     $reasons = array_values(array_unique(array_filter($reasons, static fn($r) => $r !== '')));
     $product = [
         'name' => $name,
@@ -1280,6 +1706,15 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
         'weight' => $explicitWeight,
         'category' => molavi_domain_extract_strip((string) (!empty($item['category']) ? $item['category'] : molavi_domain_extract_category($name, $content, $channel))),
         'variation_type' => $variationType,
+        'base_name' => $baseName,
+        'variant_kind' => $variantKind,
+        'variant_label' => $variantLabel,
+        'price_scope' => $priceScope,
+        'consumer_price_scope' => $consumerPriceScope,
+        'stock_scope' => $stockScope,
+        'variant_list_complete' => $variantListComplete,
+        'unnamed_variant_count' => $unnamedCount,
+        'assortment_mixed' => $assortmentMixed,
         'description' => (string) (!empty($item['description']) ? $item['description'] : ($content !== '' ? $content : '')),
         'stock_status' => $stock,
         'confidence' => $confidence,
@@ -1293,6 +1728,65 @@ function molavi_domain_extract_product(array $item, string $content, string $cha
 }
 
 /** parse_message_products: parse the model array, expand size blocks and variant lists. */
+/** _stamp_sibling_variant_scopes: recompute scopes when the model returned
+ * sibling records separately; with every sibling label known, the post's
+ * price/stock lines can tell variant-scoped from shared. Size blocks already
+ * carry variant scope from their own block. */
+function molavi_domain_extract_stamp_sibling_variant_scopes(array $products, string $content): array {
+    $families = [];
+    foreach ($products as $index => $product) {
+        if (!empty($product['assortment_mixed']) || empty($product['variant_label'])
+            || empty($product['variant_kind']) || empty($product['base_name'])
+            || $product['variant_kind'] === 'سایز') continue;
+        $key = molavi_domain_json([molavi_domain_extract_canonical_name_key($product['base_name']),
+            $product['variant_kind'], (string) ($product['volume'] ?? ''),
+            (string) ($product['weight'] ?? ''), (string) ($product['package_count'] ?? '')]);
+        $families[$key][] = $index;
+    }
+    $context = [];
+    foreach (preg_split('/\R/u', $content) ?: [] as $line)
+        if (trim($line) !== '') $context[] = trim($line);
+    foreach ($families as $members) {
+        $labels = [];
+        foreach ($members as $index)
+            if (!in_array($products[$index]['variant_label'], $labels, true))
+                $labels[] = $products[$index]['variant_label'];
+        if (count($labels) < 2) continue;
+        $stated = molavi_domain_extract_stated_variant_count(
+            $context, (string) $products[$members[0]]['variant_kind']);
+        foreach ($members as $index) {
+            $label = (string) $products[$index]['variant_label'];
+            [$scope] = molavi_domain_extract_variant_scope_evidence($context, $labels, $label, 'supplier');
+            if ($scope !== null) {
+                $products[$index]['price_scope'] = $scope;
+                if ($scope === 'unknown') {
+                    $products[$index]['needs_review'] = true;
+                    if (!str_contains((string) ($products[$index]['review_reason'] ?? ''), 'variant price scope is ambiguous'))
+                        $products[$index]['review_reason'] = implode('; ', array_filter(
+                            [(string) ($products[$index]['review_reason'] ?? ''), 'variant price scope is ambiguous'],
+                            static fn($part) => $part !== ''));
+                }
+            }
+            [$consumerScope] = molavi_domain_extract_variant_scope_evidence($context, $labels, $label, 'consumer');
+            if ($consumerScope !== null) $products[$index]['consumer_price_scope'] = $consumerScope;
+            [$stockStatus, $stockScope, $stockAmbiguous] =
+                molavi_domain_extract_variant_stock_evidence($context, $labels, $label);
+            if ($stockStatus !== null) {
+                $products[$index]['stock_status'] = $stockStatus;
+                $products[$index]['stock_scope'] = $stockScope;
+            } elseif ($stockAmbiguous) {
+                $products[$index]['stock_status'] = 'Unknown';
+                $products[$index]['stock_scope'] = 'unknown';
+            }
+            if ($stated > 0) {
+                $products[$index]['unnamed_variant_count'] = max(0, $stated - count($labels));
+                $products[$index]['variant_list_complete'] = count($labels) >= $stated;
+            }
+        }
+    }
+    return $products;
+}
+
 function molavi_domain_extract_parse_message_products(string $responseText, string $content, string $channel): array {
     $items = molavi_domain_extract_array($responseText);
     $sourceTitles = [];
@@ -1301,7 +1795,7 @@ function molavi_domain_extract_parse_message_products(string $responseText, stri
         $name = null;
         foreach (['name', 'product_name', 'title', 'product_title'] as $key) if (!empty($item[$key])) { $name = $item[$key]; break; }
         if (!is_string($name) || molavi_domain_extract_strip($name) === '') continue;
-        $variant = molavi_domain_extract_item_string($item, 'variation_type', 'variant');
+        $variant = molavi_domain_extract_item_string($item, 'variant_label', 'variation_type', 'variant');
         [$sourceTitle] = molavi_domain_extract_source_title_evidence(molavi_domain_extract_strip($name), $content, $variant);
         if ($sourceTitle && !in_array($sourceTitle, $sourceTitles, true)) $sourceTitles[] = $sourceTitle;
     }
@@ -1316,7 +1810,7 @@ function molavi_domain_extract_parse_message_products(string $responseText, stri
             $itemName = null;
             foreach (['name', 'product_name', 'title', 'product_title'] as $key) if (!empty($item[$key])) { $itemName = $item[$key]; break; }
             if (molavi_domain_extract_title_identity(is_string($itemName) ? $itemName : '') !== molavi_domain_extract_title_identity($title[0])
-                || !empty($item['variant']) || !empty($item['variation_type'])) {
+                || !empty($item['variant']) || !empty($item['variation_type']) || !empty($item['variant_label'])) {
                 $allSameTitleNoVariant = false;
                 break;
             }
@@ -1328,7 +1822,7 @@ function molavi_domain_extract_parse_message_products(string $responseText, stri
             foreach ($represented as $r) if ($r === null) { $allRepresented = false; break; }
             $titleOnly = count($items) === 1 && empty($items[0]['needs_review'])
                 && empty($items[0]['volume']) && empty($items[0]['weight']) && empty($items[0]['variant'])
-                && empty($items[0]['variation_type']) && empty($items[0]['unit_price'])
+                && empty($items[0]['variation_type']) && empty($items[0]['variant_label']) && empty($items[0]['unit_price'])
                 && empty($items[0]['package_price']) && empty($items[0]['sale_price'])
                 && empty($items[0]['carton_price']) && empty($items[0]['price']) && empty($items[0]['wholesale_price']);
             if ($allRepresented || $titleOnly) {
@@ -1344,6 +1838,14 @@ function molavi_domain_extract_parse_message_products(string $responseText, stri
                     $seed['confidence'] = $template['confidence'] ?? null;
                     $seed['volume'] = molavi_domain_extract_measurement((string) $block[0], 'volume');
                     $seed['weight'] = molavi_domain_extract_measurement((string) $block[0], 'weight');
+                    // Variant V1: a size block is a سایز variant with its own price.
+                    $seed['variant_kind'] = 'سایز';
+                    $seed['variant_label'] = $seed['volume'] !== '' ? $seed['volume'] : $seed['weight'];
+                    $seed['base_name'] = molavi_domain_extract_variant_base_name($title[0], '', 'سایز', $seed['variant_label']);
+                    $seed['price_scope'] = 'variant';
+                    $seed['variant_list_complete'] = true;
+                    $seed['unnamed_variant_count'] = 0;
+                    $seed['assortment_mixed'] = false;
                     $orderedItems[] = $seed;
                 }
                 $items = $orderedItems;
@@ -1354,7 +1856,7 @@ function molavi_domain_extract_parse_message_products(string $responseText, stri
     $groups = [];
     foreach ($items as $item) {
         $product = molavi_domain_extract_product($item, $content, $channel, $sourceTitles);
-        $rawVariantHint = molavi_domain_extract_item_string($item, 'variation_type', 'variant');
+        $rawVariantHint = molavi_domain_extract_item_string($item, 'variant_label', 'variation_type', 'variant');
         if ($rawVariantHint === '') $rawVariantHint = $product['variation_type'];
         [$sourceTitle, $ambiguous] = molavi_domain_extract_source_title_evidence($product['name'], $content, $rawVariantHint);
         $variantHint = molavi_domain_extract_clean_variant($rawVariantHint);
@@ -1374,6 +1876,26 @@ function molavi_domain_extract_parse_message_products(string $responseText, stri
     // Expand every explicit variant list. Preserve model-returned fields per variant;
     // only missing variants inherit shared listing fields from a prototype.
     foreach ($groups as $group) {
+        // Variant V1: a mixed assortment (جور/میکس/ترکیبی) never expands —
+        // one product even if the model split the box into flavours.
+        $mixed = molavi_domain_extract_assortment_mixed_text($group['base_title'])
+            || (bool) array_filter($group['source_context'],
+                static fn($line) => molavi_domain_extract_assortment_mixed_text((string) $line));
+        if ($mixed) {
+            $single = $group['products'][0];
+            $single['assortment_mixed'] = true;
+            $single['variant_label'] = '';
+            if (in_array($single['variation_type'] ?? '', ['جور', 'میکس', 'ترکیبی'], true))
+                $single['variation_type'] = '';
+            $stated = molavi_domain_extract_stated_variant_count(
+                array_merge([$group['base_title']], $group['source_context']));
+            if ($stated > 0) {
+                $single['unnamed_variant_count'] = max(0, $stated - count($group['variants']));
+                $single['variant_list_complete'] = count($group['variants']) >= $stated;
+            }
+            $products[] = $single;
+            continue;
+        }
         $byVariantItem = [];
         foreach ($group['products'] as $i => $product) {
             $variantKey = molavi_domain_extract_title_identity(molavi_domain_extract_clean_variant($product['variation_type'] ?? ''));
@@ -1385,14 +1907,68 @@ function molavi_domain_extract_parse_message_products(string $responseText, stri
             $kind = molavi_domain_extract_variant_marker_kind((string) $line);
             if ($kind !== '') { $variantKind = $kind; break; }
         }
+        $groupBaseName = molavi_domain_extract_variant_base_title($group['base_title']);
+        $groupStated = molavi_domain_extract_stated_variant_count(
+            $group['source_context'],
+            molavi_domain_extract_normalize_variant_kind($variantKind));
+        $groupUnnamed = $groupStated > count($group['variants'])
+            ? $groupStated - count($group['variants']) : 0;
         foreach ($group['variants'] as $variant) {
             $variantKey = molavi_domain_extract_title_identity($variant);
+            $ownItem = isset($byVariantItem[$variantKey]);
             $sourceItem = $byVariantItem[$variantKey] ?? $group['items'][0];
             $sourceItem['variation_type'] = $variant;
+            $sourceItem['variant_label'] = $variant;
+            $sourceItem['variant_kind'] = $variantKind;
+            $sourceItem['base_name'] = $groupBaseName;
             $sourceItem['name'] = molavi_domain_extract_source_title_for_variant($group['base_title'], $variant, $variantKind);
+            // Stock is inherited from a prototype only when the post states
+            // it shared; «فقط طعم X موجود» and per-variant stock lines win,
+            // anything else leaves a model-omitted variant Unknown.
+            [$stockStatus, $stockScope, $stockAmbiguous] = molavi_domain_extract_variant_stock_evidence(
+                $group['source_context'], $group['variants'], $variant);
+            if ($stockStatus !== null && $stockStatus !== 'Unknown') $sourceItem['stock_status'] = $stockStatus;
+            elseif (!$ownItem) $sourceItem['stock_status'] = 'Unknown';
+            [$priceScope] = molavi_domain_extract_variant_scope_evidence(
+                $group['source_context'], $group['variants'], $variant, 'supplier');
+            [$consumerScope] = molavi_domain_extract_variant_scope_evidence(
+                $group['source_context'], $group['variants'], $variant, 'consumer');
+            if ($priceScope !== null) $sourceItem['price_scope'] = $priceScope;
+            if ($consumerScope !== null) $sourceItem['consumer_price_scope'] = $consumerScope;
             $expanded = molavi_domain_extract_product($sourceItem, $content, $channel, $sourceTitles);
             $expanded['variation_type'] = $variant;
             $expanded['name'] = molavi_domain_extract_title_for_variant($expanded['name'], $group['base_title'], $variant, $variantKind);
+            // Expansion stamps (title construction above keeps the raw kind
+            // word; only the stored kind is normalised مزه→طعم / تم→طرح).
+            $expanded['base_name'] = molavi_domain_extract_base_name_from_title($groupBaseName, $variant);
+            $expanded['variant_kind'] = molavi_domain_extract_normalize_variant_kind($variantKind);
+            $expanded['variant_label'] = $variant;
+            if ($priceScope !== null) $expanded['price_scope'] = $priceScope;
+            if ($consumerScope !== null) $expanded['consumer_price_scope'] = $consumerScope;
+            if ($stockStatus !== null && $stockStatus !== 'Unknown') {
+                $expanded['stock_status'] = $stockStatus;
+                $expanded['stock_scope'] = $stockScope;
+            } elseif ($stockAmbiguous) {
+                $expanded['stock_status'] = 'Unknown';
+                $expanded['stock_scope'] = 'unknown';
+            } elseif (!$ownItem) {
+                // An omitted variant inherits shared listing fields from the
+                // prototype, but not its stock.
+                $expanded['stock_status'] = 'Unknown';
+                $expanded['stock_scope'] = 'unknown';
+            }
+            if ($groupStated > 0) {
+                $expanded['unnamed_variant_count'] = $groupUnnamed;
+                $expanded['variant_list_complete'] = count($group['variants']) >= $groupStated;
+            }
+            $expanded['assortment_mixed'] = false;
+            if (($expanded['price_scope'] ?? '') === 'unknown') {
+                $expanded['needs_review'] = true;
+                if (!str_contains((string) ($expanded['review_reason'] ?? ''), 'variant price scope is ambiguous'))
+                    $expanded['review_reason'] = implode('; ', array_filter(
+                        [(string) ($expanded['review_reason'] ?? ''), 'variant price scope is ambiguous'],
+                        static fn($part) => $part !== ''));
+            }
             if ($consumerPrices !== null) {
                 $consumer = $consumerPrices[$variantKey] ?? 0;
                 $expanded['consumer_price'] = $consumer ?: null;
@@ -1401,6 +1977,7 @@ function molavi_domain_extract_parse_message_products(string $responseText, stri
             $products[] = $expanded;
         }
     }
+    $products = molavi_domain_extract_stamp_sibling_variant_scopes($products, $content);
     if (count($products) === 1) {
         $sourceStock = molavi_domain_extract_explicit_stock_status($content);
         if ($sourceStock !== 'Unknown') $products[0]['stock_status'] = $sourceStock;
@@ -1568,6 +2145,12 @@ function molavi_domain_extract_offer_fields(array $product, array $message, stri
         'Price Scale Reason' => $product['price_scale_reason'] ?? '',
         'Historical Median Unit Price' => $product['historical_median_unit_price'] ?? '',
         'Category Reference Count' => $product['category_reference_count'] ?? '',
+        // Variant V1 group columns (append-only sheet columns).
+        'Variant Group ID' => molavi_domain_extract_variant_group_id($product, $channel),
+        'Variant Label' => $product['variant_label'] ?? $product['Variant Label'] ?? $product['variation_type'] ?? '',
+        'Price Scope' => molavi_domain_extract_offer_scope($product['price_scope'] ?? $product['Price Scope'] ?? ''),
+        'Stock Scope' => molavi_domain_extract_offer_scope($product['stock_scope'] ?? $product['Stock Scope'] ?? '', false),
+        'Consumer Price Scope' => molavi_domain_extract_offer_scope($product['consumer_price_scope'] ?? $product['Consumer Price Scope'] ?? ''),
     ];
 }
 
@@ -1777,6 +2360,17 @@ function molavi_domain_extract_opening_offer_rows(array $keys, array $offerHeade
             'Forwarded By' => molavi_domain_extract_cell($existing, $headers, 'Forwarded By'),
             'Import Timestamp' => $importedAt,
             'Original Message' => molavi_domain_extract_cell($existing, $headers, 'Original Message'),
+            'Variant Group ID' => molavi_domain_extract_cell($existing, $headers, 'Variant Group ID'),
+            'Variant Label' => molavi_domain_extract_cell($existing, $headers, 'Variant Label')
+                ?: ($identity['Variation Type'] !== '' ? $identity['Variation Type']
+                    : molavi_domain_extract_cell($existing, $headers, 'Variation Type')),
+            // The sheet's recorded price mode is the opening offer's scope
+            // evidence; stock/consumer scope were never recorded per variant.
+            'Price Scope' => ['shared' => 'shared', 'per_variant' => 'variant',
+                'mixed' => 'subset', 'unknown' => 'unknown']
+                [trim((string) molavi_domain_extract_cell($existing, $headers, 'Price Mode'))] ?? '',
+            'Stock Scope' => '',
+            'Consumer Price Scope' => '',
         ]);
     }
     return $rows;
@@ -1875,7 +2469,7 @@ function molavi_domain_extract_restore_current_book(array $keys): void {
 /** sync.py _fill_message_from_sheet: fill a message's missing fields from its MessageData row. */
 function molavi_domain_extract_fill_message_from_sheet(array &$message): void {
     $needed = ['channel', 'channel_username', 'content', 'source_timestamp_basis', 'url', 'timestamp',
-        'has_media', 'media_type', 'image_file_id', 'image_file_unique_id', 'media_group_id'];
+        'has_media', 'media_type', 'image_file_id', 'image_file_unique_id', 'media_group_id', 'album_image_file_ids'];
     $missing = false;
     foreach ($needed as $key) if (!isset($message[$key]) || $message[$key] === '' || $message[$key] === null) { $missing = true; break; }
     if (!$missing) return;
@@ -1896,6 +2490,12 @@ function molavi_domain_extract_fill_message_from_sheet(array &$message): void {
             ['image_file_id', 'Image File ID'], ['image_file_unique_id', 'Image File Unique ID'],
             ['media_group_id', 'Media Group ID']] as [$key, $header])
             if (empty($message[$key])) $message[$key] = (string) $cell($header);
+        if (empty($message['album_image_file_ids'])) {
+            $albumJson = trim((string) $cell('Album Image File IDs'));
+            $albumIds = $albumJson !== '' ? json_decode($albumJson, true) : null;
+            $message['album_image_file_ids'] = is_array($albumIds)
+                ? array_values(array_filter(array_map('strval', $albumIds), static fn($id) => $id !== '')) : [];
+        }
         if (empty($message['has_media'])) {
             $hasMedia = strtolower(trim((string) $cell('Has Media')));
             $message['has_media'] = in_array($hasMedia, ['true', '1', 'yes'], true);
@@ -2051,21 +2651,45 @@ function molavi_domain_extract_import_product_data(array $message, array $opts =
 /* Batch finalisation — catalog/sync.py finalize_batch / _process_batch_products */
 /* ------------------------------------------------------------------ */
 
-/** catalog/media.py share_album_images: give every message in an album the album's photo. */
+/** catalog/media.py share_album_images: give every message in an album the album's photo.
+ * Variant V1: also collect every album photo file id in order on each member
+ * (album_image_file_ids); the primary image_file_id behaviour is unchanged. */
 function molavi_domain_extract_share_album_images(array &$messages): void {
     $found = [];
+    $albumIds = [];
+    $albumUniqueIds = [];
     foreach ($messages as $message) {
         if (!is_array($message)) continue;
         $group = (string) ($message['media_group_id'] ?? '');
         $fileId = (string) ($message['image_file_id'] ?? '');
-        if ($group !== '' && $fileId !== '' && !isset($found[$group]))
+        if ($group === '') continue;
+        $candidates = array_merge([$fileId],
+            is_array($message['album_image_file_ids'] ?? null) ? $message['album_image_file_ids'] : []);
+        foreach ($candidates as $candidate) {
+            $candidate = trim((string) $candidate);
+            if ($candidate !== '' && !in_array($candidate, $albumIds[$group] ?? [], true))
+                $albumIds[$group][] = $candidate;
+        }
+        if ($fileId === '') continue;
+        if (!isset($found[$group]))
             $found[$group] = ['image_file_id' => $fileId, 'image_file_unique_id' => (string) ($message['image_file_unique_id'] ?? '')];
+        $uniqueId = (string) ($message['image_file_unique_id'] ?? '');
+        if ($uniqueId !== '' && !in_array($uniqueId, $albumUniqueIds[$group] ?? [], true))
+            $albumUniqueIds[$group][] = $uniqueId;
     }
     foreach ($messages as &$message) {
         if (!is_array($message)) continue;
         $group = (string) ($message['media_group_id'] ?? '');
-        if ($group === '' || !isset($found[$group]) || (string) ($message['image_file_id'] ?? '') !== '') continue;
-        $message = array_merge($message, $found[$group]);
+        if ($group === '' || !isset($found[$group])) continue;
+        if ((string) ($message['image_file_id'] ?? '') === '')
+            $message = array_merge($message, $found[$group]);
+        $primary = (string) ($message['image_file_id'] ?? '');
+        $ordered = $albumIds[$group] ?? [];
+        $message['album_image_file_ids'] = $primary !== ''
+            ? array_values(array_merge([$primary],
+                array_filter($ordered, static fn($id) => $id !== $primary)))
+            : $ordered;
+        $message['album_image_file_unique_ids'] = $albumUniqueIds[$group] ?? [];
     }
     unset($message);
 }
@@ -2172,9 +2796,12 @@ function molavi_domain_extract_write_ai_message_state(array $message, string $st
                 && ($targetBatch === '' || $targetBatch === $rowBatch)
                 && ($channelIndex === false || $targetChannel === '' || $targetChannel === $rowChannel)
                 && ($usernameIndex === false || $targetUsername === '' || $targetUsername === $rowUsername)) {
-                molavi_domain_sheet_fields('MessageData', $index + 2, $headers, [
-                    'AI Status' => $status, 'AI Review Case IDs' => $casesJson,
-                    'AI Processed At' => molavi_domain_extract_now()]);
+                $fields = ['AI Status' => $status, 'AI Review Case IDs' => $casesJson,
+                    'AI Processed At' => molavi_domain_extract_now()];
+                if (in_array('Album Image File IDs', $headers, true)
+                    && molavi_domain_extract_album_image_file_ids_json($message) !== '')
+                    $fields['Album Image File IDs'] = molavi_domain_extract_album_image_file_ids_json($message);
+                molavi_domain_sheet_fields('MessageData', $index + 2, $headers, $fields);
                 $changed = true;
                 break;
             }
@@ -2302,6 +2929,7 @@ function molavi_domain_extract_finalize_batch(array $payload, ?array $referenceS
                 'Image File ID' => $message['image_file_id'] ?? '',
                 'Image File Unique ID' => $message['image_file_unique_id'] ?? '',
                 'Media Group ID' => $message['media_group_id'] ?? '',
+                'Album Image File IDs' => molavi_domain_extract_album_image_file_ids_json($message),
             ]);
             $keyParts = [];
             foreach ($indices as $index) $keyParts[] = $index < count($row) ? (string) ($row[$index] ?? '') : '';

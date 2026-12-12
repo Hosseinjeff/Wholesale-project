@@ -49,6 +49,15 @@ from catalog.sync import (
 
 app = Flask(__name__)
 
+# Bound request bodies: every route here takes JSON (Telegram updates,
+# pipeline payloads, order handoffs), none legitimately approaches this.
+# Oversized bodies are rejected with 413 before JSON parsing.
+try:
+    _max_content_length = int(os.getenv('MAX_CONTENT_LENGTH_BYTES') or 16 * 1024 * 1024)
+except ValueError:
+    _max_content_length = 16 * 1024 * 1024
+app.config['MAX_CONTENT_LENGTH'] = max(1024 * 1024, _max_content_length)
+
 # Global variables - read from Railway environment variables
 WEB_APP_URL = os.getenv('GOOGLE_WEB_APP_URL')
 BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
@@ -513,6 +522,7 @@ def _pipeline_worker_loop(stop_event):
     """Run durable background work in this Gunicorn process."""
     from tools.run_pipeline_handoffs import run_worker
 
+    failures = 0
     while not stop_event.is_set():
         try:
             run_worker(stop_event)
@@ -520,10 +530,20 @@ def _pipeline_worker_loop(stop_event):
             if stop_event.is_set() or on_demand():
                 return
             logger.error("Pipeline worker exited unexpectedly; restarting shortly")
+            failures = 0
         except Exception:
             logger.exception("Pipeline worker exited unexpectedly; restarting shortly")
-        from catalog.runtime_host import on_demand
-        if on_demand():return
+            failures += 1
+            from catalog.runtime_host import on_demand
+            # On-demand workers must self-restart after a crash (e.g. a
+            # retryable WordPress state conflict): returning here strands
+            # queued supplier messages until an unrelated wake. Bounded
+            # retries with backoff; a normal idle exit above still returns.
+            if on_demand() and failures > 5:
+                return
+            if stop_event.wait(min(30, 2 ** failures)):
+                return
+            continue
         stop_event.wait(5)
 
 
@@ -3963,7 +3983,14 @@ def media_file(file_id):
 
 @app.route('/desk/refresh', methods=['POST'])
 def refresh_desk():
-    """Rebuild the buying list after a person edits Items in the sheet."""
+    """Rebuild the buying list after a person edits Items in the sheet.
+
+    State-changing, so it requires the shop token like /shop/order and
+    /shop/publish. (In WordPress-hosted mode the workflow relay answers
+    410 retired before this handler runs.)
+    """
+    if not _shop_token_ok():
+        return jsonify({'status': 'error', 'message': 'unauthorized'}), 401
     if not USE_SHEETS:
         return jsonify({'status': 'error', 'message': 'Service account sheet writer is not configured'}), 503
     try:
@@ -4104,33 +4131,16 @@ def health_check():
 
 @app.route('/health/detailed', methods=['GET'])
 def detailed_health_check():
-    """Detailed health check for debugging."""
-    try:
-        # Test Google Apps Script connectivity
-        gas_status = 'unknown'
-        if WEB_APP_URL:
-            try:
-                # Use a very short timeout for the detailed check
-                test_response = requests.get(f'{WEB_APP_URL}?action=health', timeout=2)
-                gas_status = 'connected' if test_response.status_code == 200 else 'error'
-            except:
-                gas_status = 'unreachable'
+    """Unauthenticated, so it discloses nothing beyond liveness.
 
-        return jsonify({
-            'status': 'healthy',
-            'service': 'telegram-webhook',
-            'sheet_writer': 'service_account' if USE_SHEETS else 'apps_script',
-            'google_apps_script': gas_status,
-            'web_app_url': bool(WEB_APP_URL),
-            'version': APP_VERSION,
-            'timestamp': int(time.time())
-        })
-    except Exception as e:
-        return jsonify({
-            'status': 'unhealthy',
-            'error': str(e),
-            'timestamp': int(time.time())
-        }), 500
+    It previously reported the sheet-writer mode, Apps Script
+    connectivity and version, and made an outbound probe request on
+    every call; none of that belongs on a public endpoint.
+    """
+    return jsonify({
+        'status': 'healthy',
+        'timestamp': int(time.time())
+    })
 
 
 # Register during worker startup so Telegram has switched to the secret header

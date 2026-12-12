@@ -34,7 +34,12 @@ function shop_smtp_send(array $smtp, string $to, string $subject, string $text):
     $pass = (string) ($smtp['password'] ?? '');
     $from = trim((string) ($smtp['from'] ?? ''));
     $fromName = (string) ($smtp['from_name'] ?? 'مولوی‌سل');
-    $encryption = strtolower((string) ($smtp['encryption'] ?? 'starttls'));
+    $encryption = strtolower(trim((string) ($smtp['encryption'] ?? 'starttls')));
+    // Fail closed: an unrecognised encryption value must never fall back
+    // to a cleartext connection carrying the SMTP password and reset links.
+    if (!in_array($encryption, ['ssl', 'starttls'], true)) {
+        return false;
+    }
     $remote = ($encryption === 'ssl' ? 'ssl://' : 'tcp://') . $host . ':' . $port;
     $errno = 0;
     $errstr = '';

@@ -2419,11 +2419,16 @@
                     const when = formatSourceTimestamp(relatedDecision.decision.created_at);
                     context.appendChild(node('p', `${choiceLabel}${when ? ` · ${when}` : ''}`));
                     if (relatedDecision.source_post_url) {
-                        const sourceLink = node('a', 'بازکردن پیام منبع');
-                        sourceLink.href = String(relatedDecision.source_post_url);
-                        sourceLink.target = '_blank';
-                        sourceLink.rel = 'noopener noreferrer';
-                        context.appendChild(sourceLink);
+                        let sourceUrl = null;
+                        try { const parsed = new URL(String(relatedDecision.source_post_url));
+                            if (parsed.protocol === 'https:') sourceUrl = parsed.href; } catch (_ignored) {}
+                        if (sourceUrl) {
+                            const sourceLink = node('a', 'بازکردن پیام منبع');
+                            sourceLink.href = sourceUrl;
+                            sourceLink.target = '_blank';
+                            sourceLink.rel = 'noopener noreferrer';
+                            context.appendChild(sourceLink);
+                        }
                     }
                     section.appendChild(context);
                 }
@@ -3584,18 +3589,18 @@
         const extractedLabels = new Set(cases.map(candidate => normalizeAiVariant(
             candidate.variation_type || aiProductAttributes(candidate).variationType || ''))
             .map(value => value.toLocaleLowerCase('fa')).filter(Boolean));
-        const countMatch = source.match(/در\s*([0-9۰-۹٠-٩]+)\s*(?:طعم|مزه|رنگ|مدل|نوع)\s*(?=[(（:：])/iu);
+        const countMatch = source.match(/در\s*([0-9۰-۹٠-٩]+)\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\s*(?=[(（:：])/iu);
         const countHint = normalizedAiInteger(countMatch && countMatch[1]);
-        const listLinePattern = /(?:طعم|مزه|رنگ|مدل|نوع)[\s\u200c]*(?:های|ها)[^\n]*[:：]/iu;
+        const listLinePattern = /(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)[\s\u200c]*(?:های|ها)[^\n]*[:：]/iu;
         let listLine = sourceLines.find(line => listLinePattern.test(line));
         let variants = [];
         if (listLine) {
             const list = listLine.split(/[:：]/).slice(1).join(':').trim();
             variants = splitAiVariantValues(list);
         } else {
-            const parenthetical = sourceLines.find(line => /(?:در\s*[0-9۰-۹٠-٩]+\s*)?(?:طعم|مزه|رنگ|مدل|نوع)\s*[（(][^()]+[)）]/iu.test(line));
+            const parenthetical = sourceLines.find(line => /(?:در\s*[0-9۰-۹٠-٩]+\s*)?(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\s*[（(][^()]+[)）]/iu.test(line));
             if (parenthetical) {
-                const match = parenthetical.match(/(?:در\s*[0-9۰-۹٠-٩]+\s*)?(?:طعم|مزه|رنگ|مدل|نوع)\s*[（(]([^()]+)[)）]/iu);
+                const match = parenthetical.match(/(?:در\s*[0-9۰-۹٠-٩]+\s*)?(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\s*[（(]([^()]+)[)）]/iu);
                 variants = splitAiVariantValues(match && match[1]);
             }
         }
@@ -3787,7 +3792,7 @@
         let text = cleanAiVariantToken(raw);
         const fullList = text.match(/[（(]([^()]+)[)）]$/u);
         if (fullList && splitAiVariantValues(fullList[1]).length > 1) return '';
-        return text.replace(/^(?:طعم|مزه|رنگ|مدل|نوع)\s*[:：]\s*/u, '').trim();
+        return text.replace(/^(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\s*[:：]\s*/u, '').trim();
     }
 
     function aiVariantOccursInLine(line, variant) {
@@ -3801,7 +3806,7 @@
 
     function aiProductAttributes(item) {
         const title = String(item.product_name || '');
-        const variantMatch = title.match(/(?:با\s*)?(?:طعم|مزه|رنگ|مدل|نوع)\s*[:：]?\s*([^،,؛;\n]+)/i);
+        const variantMatch = title.match(/(?:با\s*)?(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\s*[:：]?\s*([^،,؛;\n]+)/i);
         const inferredVariant = variantMatch
             ? variantMatch[1].split(/\s+(?:قیمت|price|تومان|تومن|ریال|تعداد)\b/i)[0].trim()
             : '';
@@ -3810,7 +3815,7 @@
         const explicitPackaging = packagingMatch ? 'تتراپک' : '';
         const modelPackaging = String(item.packaging || '');
         return {
-            variationType: normalizeAiVariant(item.variation_type || inferredVariant),
+            variationType: normalizeAiVariant(item.variation_type || item.variant_label || inferredVariant),
             volume: String(item.volume || (volumeMatch && volumeMatch[0].replace(/\s+/g, ' ')) || ''),
             weight: String(item.weight || ''),
             packaging: explicitPackaging && !modelPackaging.includes(explicitPackaging)
@@ -3824,13 +3829,13 @@
     function aiVariantBaseName(item, attributes = aiProductAttributes(item)) {
         let name = String(item.product_name || '');
         const variant = attributes.variationType;
-        const list = name.match(/(?:در\s*[0-9۰-۹٠-٩]+\s*)?(?:طعم|مزه|رنگ|مدل|نوع)\s*[（(]([^()]+)[)）]/u);
+        const list = name.match(/(?:در\s*[0-9۰-۹٠-٩]+\s*)?(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\s*[（(]([^()]+)[)）]/u);
         if (list && splitAiVariantValues(list[1]).length > 1) {
             name = name.replace(list[0], ' ');
         }
         if (variant) {
             const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            name = name.replace(new RegExp(`(?:با\\s*)?(?:طعم|مزه)\\s*[:：]?\\s*${escaped}`, 'iu'), ' ');
+            name = name.replace(new RegExp(`(?:با\\s*)?(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)\\s*[:：]?\\s*${escaped}`, 'iu'), ' ');
             name = name.replace(new RegExp(`(^|[\\s،,])${escaped}(?=$|[\\s،,])`, 'giu'), '$1 ');
         }
         name = name.replace(/(?:^|[\s،,])موجود\s*[:：]?\s*$/u, ' ');
@@ -3839,14 +3844,13 @@
 
     function aiCaseGroupTerms(item) {
         const attributes = aiProductAttributes(item);
+        // Variant V1: price, stock and reason may differ per variant.
         return JSON.stringify([
             item.channel, item.source_channel, item.batch_id, item.message_id,
-            item.reason, item.sale_price,
-            item.detected_price, item.actual_price, item.package_price,
             item.package_count, item.min_qty, item.price_type, item.currency,
             attributes.packaging, attributes.volume, attributes.weight,
             attributes.brand, attributes.category,
-            item.stock_status, Boolean(item.historical_reextract), Boolean(item.source_current_check_required),
+            Boolean(item.historical_reextract), Boolean(item.source_current_check_required),
             item.reference_match_state, item.reference_match_id,
             item.reference_price_role_hint, item.previous_decision_id
         ]);
@@ -3857,19 +3861,27 @@
         cases.forEach(item => {
             const attributes = aiProductAttributes(item);
             const source = [item.channel, item.message_id, item.batch_id];
-            const hasSupplierPrice = normalizedAiInteger(item.detected_price)
-                || normalizedAiInteger(item.sale_price) || normalizedAiInteger(item.package_price);
-            const canGroup = hasSupplierPrice && (item.variation_type || attributes.variationType);
+            const canGroup = Boolean(item.variation_type || item.variant_label || attributes.variationType);
             const localKey = canGroup && source.every(Boolean) && aiVariantBaseName(item, attributes)
                 ? JSON.stringify([source, aiVariantBaseName(item, attributes), aiCaseGroupTerms(item)]) : '';
-            const key = item.reopened ? `single:${item.case_id}` : hasSupplierPrice && item.variant_group_id ? `variant:${item.variant_group_id}`
-                : localKey ? `local:${localKey}` : `single:${item.case_id}`;
+            // Variant V1: prefer the sheet Variant Group ID (same
+            // message/batch); the server variant_group_id already encodes it.
+            const sheetKey = item.sheet_variant_group_id && source.every(Boolean)
+                && (item.variation_type || item.variant_label || attributes.variationType)
+                ? `sheet:${JSON.stringify([source, item.sheet_variant_group_id])}` : '';
+            const key = item.reopened ? `single:${item.case_id}`
+                : item.variant_group_id ? `variant:${JSON.stringify([source, item.variant_group_id])}`
+                : sheetKey || (localKey ? `local:${localKey}` : `single:${item.case_id}`);
             if (!buckets.has(key)) buckets.set(key, []);
             buckets.get(key).push(item);
         });
-        return [...buckets.values()].flatMap(items => {
-            if (items.length < 2 || new Set(items.map(item => aiProductAttributes(item).variationType.toLocaleLowerCase())).size !== items.length
-                || new Set(items.map(aiCaseGroupTerms)).size !== 1) {
+        return [...buckets.entries()].flatMap(([key, items]) => {
+            const trusted = key.startsWith('variant:') || key.startsWith('sheet:');
+            const anyPriced = items.some(item => normalizedAiInteger(item.detected_price)
+                || normalizedAiInteger(item.sale_price) || normalizedAiInteger(item.package_price));
+            if (items.length < 2
+                || new Set(items.map(item => aiProductAttributes(item).variationType.toLocaleLowerCase())).size !== items.length
+                || (!trusted && (!anyPriced || new Set(items.map(aiCaseGroupTerms)).size !== 1))) {
                 return items.map(item => [item]);
             }
             return [items];
@@ -3880,12 +3892,13 @@
         if (!items.length) return;
         const note = choice === 'confirm' ? aiDecisionNote : '';
         const requests = items.map(item => {
+            const itemFields = typeof fields === 'function' ? fields(item) : fields;
             const payload = {
                 case_id: item.case_id, offer_id: item.offer_id, signature: item.signature,
                 choice, note, expected_decision_id: item.previous_decision_id || null,
                 source_current_verified: Boolean(choice === 'confirm' && sourceVerified
                     && (item.historical_reextract || item.source_current_check_required || options.sourceStockGap || options.sourcePriceGap?.unverified)),
-                fields: choice === 'confirm' ? {...fields} : {}
+                fields: choice === 'confirm' ? {...itemFields} : {}
             };
             return {item, payload, eventId: reviewEventId('ai_confirmation', item.offer_id),
                 context: storedReviewContext('ai_confirmation', item)};
@@ -4030,8 +4043,11 @@
                 url.searchParams.set('online','1');url.searchParams.set('q',query);
                 const reply=await request('GET',undefined,url.toString(),'reference_items',{label:'جست‌وجو در رضوان پخش',ttl:30000});
                 for (const result of reply.results || []) {
-                    const link=node('a',result.title);
-                    link.href=result.url;link.target='_blank';link.rel='noopener noreferrer';
+                    let resultUrl=null;
+                    try { const parsed=new URL(String(result.url||''));
+                        if (parsed.protocol==='https:') resultUrl=parsed.href; } catch (_ignored) {}
+                    const link=resultUrl?node('a',result.title):node('span',result.title);
+                    if (resultUrl) { link.href=resultUrl;link.target='_blank';link.rel='noopener noreferrer'; }
                     const row=node('li');row.appendChild(link);results.appendChild(row);
                 }
                 status.textContent=results.childNodes.length
@@ -4336,7 +4352,7 @@
             const row = node('section',null,'molavi-market-quote');
             const link = node('a',quote.merchant,'molavi-market-source');
             let url = null;
-            try { url = new URL(quote.url); } catch (error) { url = null; }
+            try { const parsed = new URL(quote.url); if (parsed.protocol === 'https:') url = parsed; } catch (error) { url = null; }
             if (url) { link.href = url.href;link.target = '_blank';link.rel = 'noopener noreferrer'; }
             else link.textContent = quote.url || quote.merchant;
             link.title = quote.title;
@@ -4752,8 +4768,14 @@
         const cardName = relatedItems.length > 1 ? aiVariantBaseName(item) || item.product_name : item.product_name;
         const duplicateParentName = Boolean(options.embedded && options.parentName
             && aiDisplayKey(options.parentName) === aiDisplayKey(cardName));
+        // Variant V1 price-mode wording from the variants' own prices.
+        const variantPrices = relatedItems.map(row => normalizedAiInteger(row.sale_price)
+            || normalizedAiInteger(row.detected_price) || normalizedAiInteger(row.package_price)).filter(Boolean);
+        const variantPriceMode = relatedItems.length < 2 ? ''
+            : variantPrices.length < relatedItems.length ? 'نامشخص'
+            : new Set(variantPrices).size > 1 ? 'قیمت متفاوت' : 'هم‌قیمت';
         const header = reviewCardHeader(duplicateParentName ? '' : cardName || 'کالای بدون نام', relatedItems.length > 1
-            ? `گروه ${new Intl.NumberFormat('fa-IR').format(relatedItems.length)} نوع هم‌قیمت` : item.reopened?'بازگشایی':'استخراج');
+            ? `گروه ${new Intl.NumberFormat('fa-IR').format(relatedItems.length)} نوع · ${variantPriceMode}` : item.reopened?'بازگشایی':'استخراج');
         if (item.image_file_id!==options.parentImageId) {
             const photo=sourceImageThumbnail(item.image_file_id);
             if (photo) header.prepend(photo);
@@ -4799,9 +4821,15 @@
         }
         if (relatedItems.length > 1) {
             const variantBlock = node('section', null, 'molavi-review-block molavi-ai-variant-block');
-            variantBlock.appendChild(node('h3', 'انواع هم‌قیمت در همین پیام'));
+            variantBlock.appendChild(node('h3', `انواع در همین پیام · ${variantPriceMode}`));
             const variants = node('ul', null, 'molavi-ai-variant-list');
-            relatedItems.forEach(row => variants.appendChild(node('li', aiProductAttributes(row).variationType || row.product_name || 'نوع نامشخص')));
+            relatedItems.forEach(row => {
+                const label = aiProductAttributes(row).variationType || row.product_name || 'نوع نامشخص';
+                const rowPrice = normalizedAiInteger(row.sale_price)
+                    || normalizedAiInteger(row.detected_price) || normalizedAiInteger(row.package_price);
+                variants.appendChild(node('li', variantPriceMode === 'قیمت متفاوت' && rowPrice
+                    ? `${label} · ${amount(rowPrice)}` : label));
+            });
             variantBlock.appendChild(variants);
             card.appendChild(variantBlock);
         }
@@ -5141,7 +5169,7 @@
             quickButtons.forEach(button => {
                 if (button===notProduct) return;
                 button.disabled = !contextStored || !decisionsEnabled
-                    || !aiDecisionFields(item, button.dataset.priceRole)
+                    || !relatedItems.every(row => aiDecisionFields(row, button.dataset.priceRole))
                     || Boolean(sourceVerificationRequired && (!currentPriceVerified || !currentPriceVerified.checked))
                     || sourcePriceNeedsReview || sourceVariantNeedsReview;
             });
@@ -5160,9 +5188,11 @@
             button.type = 'button';
             button.dataset.priceRole = selectedRole;
             button.disabled = !contextStored || !decisionsEnabled || !selectedFields
+                || !relatedItems.every(row => aiDecisionFields(row, selectedRole))
                 || Boolean(sourceVerificationRequired && (!currentPriceVerified || !currentPriceVerified.checked))
                 || sourcePriceNeedsReview || sourceVariantNeedsReview;
-            button.addEventListener('click', () => submitAiCaseDecisions(relatedItems, 'confirm', selectedFields,
+            button.addEventListener('click', () => submitAiCaseDecisions(relatedItems, 'confirm',
+                row => aiDecisionFields(row, selectedRole),
                 card, quickButtons, !sourceVerificationRequired || currentPriceVerified.checked, options));
             quickActions.appendChild(button);
             quickButtons.push(button);
@@ -5173,7 +5203,9 @@
             confirmation.appendChild(node('p','مبلغی را که از تأمین‌کننده بررسی کردید در فرم اصلاح وارد کنید.'));
         } else if (quickRole) {
             const quickLabel = relatedItems.length > 1
-                ? `تأیید هر ${relatedItems.length} نوع با قیمت ${amount(aiDecisionFields(item, quickRole)?.sale_price || price)} · ${quickRole === 'package' ? 'بسته' : 'واحد'}`
+                ? variantPriceMode === 'قیمت متفاوت'
+                    ? `تأیید هر ${relatedItems.length} نوع با قیمت‌های متفاوت · ${quickRole === 'package' ? 'بسته' : 'واحد'}`
+                    : `تأیید هر ${relatedItems.length} نوع با قیمت ${amount(aiDecisionFields(item, quickRole)?.sale_price || price)} · ${quickRole === 'package' ? 'بسته' : 'واحد'}`
                 : `تأیید با همین مشخصات · ${quickRole === 'package' ? 'قیمت بسته' : 'قیمت واحد'}`;
             addQuickConfirm(quickRole, quickLabel);
             const packageFields = quickRole === 'unit' ? aiDecisionFields(item, 'package') : null;
@@ -5206,12 +5238,32 @@
         row1.appendChild(field('نقش قیمت', 'price_role', role || preferredPriceRole, 'select', {
             required: true, choices: aiPriceRoleChoices('انتخاب نقش قیمت', preferredPriceRole)
         }));
-        row1.appendChild(field('قیمت تأییدشده به تومان', 'sale_price', price, 'number', { required: true, min: 1, step: 1 }));
+        // Variant V1: one price field per variant, prefilled from extraction;
+        // a shared-price group still confirms in one submit, per case.
+        const variantPriceInputs = new Map();
+        if (relatedItems.length > 1) {
+            const variantFields = node('div', null, 'molavi-ai-variant-price-fields');
+            relatedItems.forEach(row => {
+                const label = aiProductAttributes(row).variationType || row.product_name || 'نوع نامشخص';
+                const rowFields = aiDecisionFields(row, role || preferredPriceRole || 'unit');
+                const saleInput = field(`قیمت تأییدشدهٔ ${label} به تومان`, `sale_price_${row.case_id}`,
+                    rowFields ? rowFields.sale_price : '', 'number', { required: true, min: 1, step: 1 });
+                const actualInput = field(`قیمت مصرف‌کنندهٔ ${label} (اختیاری)`, `actual_price_${row.case_id}`,
+                    row.actual_price ?? '', 'number', { min: 1, step: 1 });
+                variantPriceInputs.set(row.case_id, {sale:saleInput.querySelector('input'),
+                    actual:actualInput.querySelector('input')});
+                variantFields.append(saleInput, actualInput);
+            });
+            variantPriceInputs.fieldsBlock = variantFields;
+        } else {
+            row1.appendChild(field('قیمت تأییدشده به تومان', 'sale_price', price, 'number', { required: true, min: 1, step: 1 }));
+        }
         form.appendChild(row1);
+        if (variantPriceInputs.fieldsBlock) form.appendChild(variantPriceInputs.fieldsBlock);
         const row2 = node('p');
         const actualPriceField = field('قیمت مصرف‌کننده (اختیاری)', 'actual_price', fields.actual_price ?? item.actual_price ?? '', 'number', { min: 1, step: 1 });
-        row2.appendChild(actualPriceField);
-        if (!normalizedAiInteger(fields.actual_price ?? item.actual_price) && item.offer_id) {
+        if (relatedItems.length === 1) row2.appendChild(actualPriceField);
+        if (relatedItems.length === 1 && !normalizedAiInteger(fields.actual_price ?? item.actual_price) && item.offer_id) {
             // Unified acknowledgment: the regular price already confirmed in the قیمت عادی tab
             // fills this field, so the owner does not acknowledge the same value twice.
             const marketUrl = new URL('/reference/item-reviews', config.apiUrl);
@@ -5282,23 +5334,29 @@
                 errorBox('تعداد طعم‌ها یا مبلغ‌های پیام با موارد استخراج‌شده برابر نیست؛ ابتدا همان پیام را دوباره استخراج کنید.', card);
                 return;
             }
-            const payload = {
-                case_id: item.case_id, offer_id: item.offer_id, signature: item.signature,
-                choice: 'confirm', note: aiDecisionNote, expected_decision_id: item.previous_decision_id || null,
-                source_current_verified: Boolean(sourceVerificationRequired && currentPriceVerified.checked),
-                fields: {
-                    price_role: form.elements.price_role.value,
-                    ...(form.elements.category.value.trim()&&form.elements.category.value.trim()!==String(item.category||'').trim()
-                        ?{category:form.elements.category.value.trim()}:{}),
-                    sale_price: intValue(form, 'sale_price'),
-                    actual_price: intValue(form, 'actual_price'),
-                    package_count: intValue(form, 'package_count'),
-                    min_qty: intValue(form, 'min_qty'),
-                    stock_status: form.elements.stock_status.value
-                }
+            const sharedFields = {
+                price_role: form.elements.price_role.value,
+                ...(form.elements.category.value.trim()&&form.elements.category.value.trim()!==String(item.category||'').trim()
+                    ?{category:form.elements.category.value.trim()}:{}),
+                package_count: intValue(form, 'package_count'),
+                min_qty: intValue(form, 'min_qty'),
+                stock_status: form.elements.stock_status.value
             };
-            await submitAiCaseDecisions(relatedItems, 'confirm', payload.fields, card,
-                [confirm, ...quickButtons], payload.source_current_verified, options);
+            const fieldsFor = row => {
+                const inputs = variantPriceInputs.get(row.case_id);
+                if (!inputs) return {...sharedFields,
+                    sale_price: intValue(form, 'sale_price'),
+                    actual_price: intValue(form, 'actual_price')};
+                const parse = input => input.value.trim() === '' ? '' : Number.parseInt(input.value, 10);
+                return {...sharedFields, sale_price: parse(inputs.sale), actual_price: parse(inputs.actual),
+                    package_count: sharedFields.package_count || normalizedAiInteger(row.package_count),
+                    min_qty: sharedFields.min_qty || normalizedAiInteger(row.min_qty),
+                    stock_status: row.stock_status && row.stock_status !== item.stock_status
+                        ? row.stock_status : sharedFields.stock_status};
+            };
+            await submitAiCaseDecisions(relatedItems, 'confirm', fieldsFor, card,
+                [confirm, ...quickButtons],
+                Boolean(sourceVerificationRequired && currentPriceVerified.checked), options);
         });
         return card;
     }

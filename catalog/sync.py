@@ -33,14 +33,18 @@ from catalog.extract import (
     classify_message,
     minimum_purchase,
     normalize,
+    normalize_variant_kind,
     parse_price,
     peel_title_pack,
     quality_check,
 )
-from catalog.media import share_album_images
+from catalog.media import safe_file_id, share_album_images
 from catalog.gemini import GeminiError, extract_message_products
 from catalog.google_quota import QuotaDeferred
-from catalog.sheet_reconcile import field_values_equal, reconcile_field, stable_conflict_id
+from catalog.sheet_reconcile import (
+    _TEXT_FIELDS as _SHEET_CONFLICT_TEXT_FIELDS,
+    field_values_equal, reconcile_field, stable_conflict_id,
+)
 from catalog.pricing import (
     SHOP_FORMULA_ROW,
     SHOP_HEADER_ROW,
@@ -76,6 +80,19 @@ SHEET_PROVENANCE_FIELDS={
 SHEET_PRESERVED_FIELDS=set(_PRESERVE_ON_UPDATE)
 SHEET_SERVER_OWNED_FIELDS=SHEET_PROVENANCE_FIELDS-SHEET_PRESERVED_FIELDS
 _SHEET_IMMUTABLE_FIELDS=SHEET_PROVENANCE_FIELDS
+# Variant V1 group columns are ordinary editable text for sheet-conflict
+# reconciliation (owner grouping edits surface as conflicts, never silently
+# overwritten) and are deliberately NOT provenance/immutable fields.
+PRODUCT_GROUP_FIELDS=(
+    'Variant Group ID','Base Name','Variant Kind','Variant Label',
+    'Price Mode','Group Source',
+)
+OFFER_GROUP_FIELDS=(
+    'Variant Group ID','Variant Label','Price Scope','Stock Scope',
+    'Consumer Price Scope',
+)
+SHEET_CONFLICT_TEXT_FIELDS=set(PRODUCT_GROUP_FIELDS)
+_SHEET_CONFLICT_TEXT_FIELDS.update(SHEET_CONFLICT_TEXT_FIELDS)
 
 
 def extend_header_row(current: list[Any], required: list[str]) -> tuple[list[str], bool]:
@@ -87,6 +104,149 @@ def extend_header_row(current: list[Any], required: list[str]) -> tuple[list[str
             headers.append(header)
             changed = True
     return headers, changed
+
+
+def variant_group_id(channel: Any, base_name: Any, variant_kind: Any,
+                     variant_label: Any = '', *, volume: Any = '', weight: Any = '',
+                     package_count: Any = '', packaging: Any = '') -> str:
+    """Stable variant-group ID, or '' without base/kind/label evidence.
+
+    Hash of channel + canonical base-name key + normalized kind + shared
+    dimensions. For سایز the size dimensions (volume/weight/package count)
+    are the variant axis itself, so they are excluded; for every other kind
+    they are shared dimensions and included, so one flavour family in two
+    sizes is two groups. The label is required evidence but is not hashed:
+    siblings share the group.
+    """
+    kind = normalize_variant_kind(variant_kind)
+    base_key = canonical_name_key(base_name)
+    if not base_key or not kind or not str(variant_label or '').strip():
+        return ''
+    dims: list[Any] = [canonical_name_key(packaging)]
+    if kind != 'سایز':
+        count = _positive_price(package_count)
+        dims.extend([
+            canonical_name_key(volume), canonical_name_key(weight),
+            str(count or ''),
+        ])
+    material = json.dumps(
+        ['variant-group-v1', str(channel or '').strip().lstrip('@').casefold(),
+         base_key, kind, dims],
+        ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def _group_id_for_product(product: dict[str, Any], channel: Any) -> str:
+    """Derived group ID for an extraction/confirmation product dict.
+
+    Falls back to a carried group ID (owner-confirmed offers inherit their
+    source offer's group even though the offer row stores no base/kind).
+    """
+    derived = variant_group_id(
+        channel,
+        product.get('base_name') or product.get('Base Name') or '',
+        product.get('variant_kind') or product.get('Variant Kind') or '',
+        product.get('variant_label') or product.get('Variant Label')
+        or product.get('variation_type') or product.get('Variation Type') or '',
+        volume=product.get('volume') or product.get('Volume') or '',
+        weight=product.get('weight') or product.get('Weight') or '',
+        package_count=product.get('package_count') or product.get('Package Count') or '',
+        packaging=product.get('packaging') or product.get('Packaging') or '',
+    )
+    return derived or str(
+        product.get('variant_group_id') or product.get('Variant Group ID') or '').strip()
+
+
+def _scope_value(value: Any, allowed: set[str]) -> str:
+    # Absent scope stays blank (price-only derived offers); an explicitly
+    # recorded but invalid/ambiguous scope is unknown.
+    if value is None or str(value).strip() == '':
+        return ''
+    scope = str(value).strip().casefold()
+    return scope if scope in allowed else 'unknown'
+
+
+def _derive_price_mode(sibling_offers: list[dict[str, Any]]) -> str:
+    """Group price mode from sibling latest offers' recorded price scopes.
+
+    All shared -> shared; variant-scoped differing prices -> per_variant;
+    subset scope or mixed shared/variant scopes -> mixed; anything
+    unresolved (unknown scope, missing variant price) -> unknown. Equal
+    explicitly per-variant prices are shared in effect.
+    """
+    if not sibling_offers:
+        return 'unknown'
+    scopes = [str(offer.get('Price Scope') or '').strip().casefold()
+              for offer in sibling_offers]
+    if any(scope == 'subset' for scope in scopes):
+        return 'mixed'
+    if all(scope == 'shared' for scope in scopes):
+        return 'shared'
+    if 'shared' in scopes and 'variant' in scopes:
+        return 'mixed'
+    if any(scope != 'variant' for scope in scopes):
+        return 'unknown'
+    prices = [_positive_price(offer.get('Sale Price'))
+              or _positive_price(offer.get('Detected Price'))
+              for offer in sibling_offers]
+    if any(price is None for price in prices):
+        return 'unknown'
+    return 'per_variant' if len(set(prices)) > 1 else 'shared'
+
+
+def _latest_sibling_offers(offers: list[dict[str, Any]],
+                           group_id: str) -> list[dict[str, Any]]:
+    """Latest offer per sibling product in one variant group."""
+    if not group_id:
+        return []
+    by_product: dict[Any, list[dict[str, Any]]] = {}
+    for offer in offers:
+        if str(offer.get('Variant Group ID') or '').strip() != group_id:
+            continue
+        key = (str(offer.get('Product ID') or '').strip()
+               or _product_identity_key(offer))
+        by_product.setdefault(key, []).append(offer)
+    siblings = []
+    for product_offers in by_product.values():
+        ordered = _sort_offers_by_source_time(product_offers)
+        latest = dict(ordered[-1])
+        if not str(latest.get('Price Scope') or '').strip():
+            scoped = [offer for offer in ordered
+                      if str(offer.get('Price Scope') or '').strip()]
+            if scoped:
+                latest['Price Scope'] = scoped[-1].get('Price Scope')
+        siblings.append(latest)
+    return siblings
+
+
+def _album_image_file_ids(value: Any, primary: Any = '') -> list[str]:
+    """Normalize an album ID list (list or JSON text), primary first."""
+    raw: list[Any] = []
+    if isinstance(value, (list, tuple)):
+        raw = list(value)
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = []
+        if isinstance(parsed, list):
+            raw = parsed
+    ordered: list[str] = []
+    for candidate in [primary, *raw]:
+        file_id = safe_file_id(candidate)
+        if file_id and file_id not in ordered:
+            ordered.append(file_id)
+    return ordered
+
+
+def _album_image_file_ids_json(message: dict[str, Any]) -> str:
+    album = _album_image_file_ids(
+        message.get('album_image_file_ids'), message.get('image_file_id'))
+    if not album:
+        return ''
+    if not message.get('media_group_id') and not message.get('album_image_file_ids'):
+        return ''
+    return json.dumps(album, ensure_ascii=False)
 
 
 class MemoryStore:
@@ -637,6 +797,7 @@ def _finalize_batch(store: MemoryStore | GoogleSheetStore, payload: dict[str, An
                 "Image File ID": message.get("image_file_id") or "",
                 "Image File Unique ID": message.get("image_file_unique_id") or "",
                 "Media Group ID": message.get("media_group_id") or "",
+                "Album Image File IDs": _album_image_file_ids_json(message),
             })
             key = tuple(str(row[i] or "") for i in indices)
             if key not in existing:
@@ -1815,7 +1976,7 @@ def _replace_sheet_rows(store, name: str, headers: list[str], rows: list[list[An
 def _fill_message_from_sheet(store, data: dict[str, Any]) -> None:
     fields_from_sheet=("channel","channel_username","content","source_timestamp_basis",
                        "url","timestamp","has_media","media_type","image_file_id",
-                       "image_file_unique_id","media_group_id")
+                       "image_file_unique_id","media_group_id","album_image_file_ids")
     if all(data.get(key) not in (None, "") for key in fields_from_sheet):
         return
     rows = store.read("MessageData")
@@ -1845,6 +2006,10 @@ def _fill_message_from_sheet(store, data: dict[str, Any]) -> None:
                     data[key]=row[indexes[header]] or ""
             if not data.get("has_media") and "Has Media" in indexes and indexes["Has Media"] < len(row):
                 data["has_media"]=str(row[indexes["Has Media"]] or "").strip().lower() in {"true","1","yes"}
+            if not data.get("album_image_file_ids") and "Album Image File IDs" in indexes \
+                    and indexes["Album Image File IDs"] < len(row):
+                data["album_image_file_ids"]=_album_image_file_ids(
+                    row[indexes["Album Image File IDs"]], data.get("image_file_id"))
             return
 
 
@@ -1946,6 +2111,13 @@ def _product_row(headers: list[str], product: dict[str, Any], message: dict[str,
         "Reference Price Change Percent": product.get("reference_price_change_percent") or "",
         "Reference Price Checked At": product.get("reference_price_checked_at") or "",
         "Reference Review Reason": product.get("reference_review_reason") or "",
+        "Variant Group ID": product.get("variant_group_id") or product.get("Variant Group ID") or "",
+        "Base Name": product.get("base_name") or product.get("Base Name") or "",
+        "Variant Kind": normalize_variant_kind(
+            product.get("variant_kind") or product.get("Variant Kind")),
+        "Variant Label": product.get("variant_label") or product.get("Variant Label") or "",
+        "Price Mode": product.get("price_mode") or product.get("Price Mode") or "",
+        "Group Source": product.get("group_source") or product.get("Group Source") or "",
     })
 
 
@@ -2104,6 +2276,26 @@ def _restore_current_book(store, keys: list[Any]) -> int | None:
                 ):
                     product[key] = _cell(existing, headers, field)
         _apply_reference_item_review(product, latest, review_ledger, active_reference_id)
+        # Variant group: price mode derives from sibling latest offers.
+        # Owner grouping (Group Source=owner) survives rebuilds untouched.
+        existing_group_source = str(_cell(existing, headers, 'Group Source') or '').strip()
+        if existing and existing_group_source == 'owner':
+            for field, key in (
+                    ('Variant Group ID', 'variant_group_id'), ('Base Name', 'base_name'),
+                    ('Variant Kind', 'variant_kind'), ('Variant Label', 'variant_label'),
+                    ('Price Mode', 'price_mode'), ('Group Source', 'group_source')):
+                product[key] = _cell(existing, headers, field)
+            if not str(product.get('price_mode') or '').strip() \
+                    and str(product.get('variant_group_id') or '').strip():
+                product['price_mode'] = _derive_price_mode(_latest_sibling_offers(
+                    offers, str(product['variant_group_id']).strip()))
+        elif str(product.get('variant_group_id') or '').strip():
+            product['price_mode'] = _derive_price_mode(_latest_sibling_offers(
+                offers, str(product['variant_group_id']).strip()))
+            if existing and existing_group_source == 'migration' and str(
+                    _cell(existing, headers, 'Variant Group ID') or '').strip() == str(
+                    product['variant_group_id']).strip():
+                product['group_source'] = 'migration'
         new_row = _product_row(headers, product, _message_from_offer(latest))
         _set_cell(new_row, headers, "Last Updated", latest.get("Import Timestamp") or "")
         if not existing:
@@ -2586,6 +2778,77 @@ def _offer_fields(product: dict[str, Any], message: dict[str, Any], offer_id: st
         "Price Scale Reason": product.get("price_scale_reason") or "",
         "Historical Median Unit Price": product.get("historical_median_unit_price") or "",
         "Category Reference Count": product.get("category_reference_count") or "",
+        "Variant Group ID": _group_id_for_product(product, channel),
+        "Variant Label": (product.get("variant_label") or product.get("Variant Label")
+                          or product.get("variation_type") or ""),
+        "Price Scope": _scope_value(
+            product.get("price_scope") or product.get("Price Scope"),
+            {'shared', 'variant', 'subset', 'unknown'}),
+        "Stock Scope": _scope_value(
+            product.get("stock_scope") or product.get("Stock Scope"),
+            {'shared', 'variant', 'unknown'}),
+        "Consumer Price Scope": _scope_value(
+            product.get("consumer_price_scope") or product.get("Consumer Price Scope"),
+            {'shared', 'variant', 'subset', 'unknown'}),
+    }
+
+
+
+def _base_kind_from_offer(offer: dict[str, Any]) -> tuple[str, str, str]:
+    """Recover (base_name, stored kind, label) from an offer row.
+
+    Offers store group ID + label + scopes, not base/kind, so base/kind are
+    derived deterministically from the product name and label: a kind marker
+    before the label (طعم انبه), or a label equal to the volume/weight (سایز,
+    base is the title). No marker means no kind is guessed.
+    """
+    name = str(offer.get('Product Name') or '').strip()
+    label = str(offer.get('Variant Label') or offer.get('Variation Type') or '').strip()
+    if not name or not label:
+        return '', '', label
+    label_pattern = re.escape(label).replace(r'\ ', r'\s+')
+    marker = re.search(
+        rf'\s+(طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s+{label_pattern}\s*$', name, re.I)
+    if marker:
+        return name[:marker.start()].rstrip(' :：،,;'), normalize_variant_kind(marker.group(1)), label
+    if canonical_name_key(label) in {
+            canonical_name_key(offer.get('Volume')), canonical_name_key(offer.get('Weight'))}:
+        return name, 'سایز', label
+    stripped = re.sub(rf'\s+{label_pattern}\s*$', '', name, flags=re.I)
+    if stripped.strip() and stripped != name:
+        return stripped.rstrip(' :：،,;'), '', label
+    return '', '', label
+
+
+def _group_fields_from_offers(offers: list[dict[str, Any]]) -> dict[str, Any]:
+    """Product group fields from the latest offer.
+
+    A price-only derived latest offer (no group/label/scope of its own) does
+    not erase grouping: the most recent grouped offer still describes it. A
+    fresh extraction offer always records scopes, so an explicit ungrouped
+    re-extraction is not overridden by history.
+    """
+    latest = offers[-1]
+    source = latest
+    if not str(latest.get('Variant Group ID') or '').strip() \
+            and not str(latest.get('Variant Label') or '').strip() \
+            and not str(latest.get('Price Scope') or '').strip():
+        for offer in reversed(offers):
+            if str(offer.get('Variant Group ID') or '').strip():
+                source = offer
+                break
+    group_id = str(source.get('Variant Group ID') or '').strip()
+    base_name, kind, label = _base_kind_from_offer(source)
+    latest_label = str(latest.get('Variant Label') or '').strip()
+    if latest_label:
+        label = latest_label
+    return {
+        'variant_group_id': group_id,
+        'base_name': base_name,
+        'variant_kind': kind,
+        'variant_label': label,
+        'price_mode': 'unknown' if group_id else '',
+        'group_source': 'extraction' if group_id else '',
     }
 
 
@@ -2644,6 +2907,7 @@ def _product_from_offers(offers: list[dict[str, Any]]) -> dict[str, Any]:
         ),
         "image_file_id": image_id,
         "image_file_unique_id": image_unique,
+        **_group_fields_from_offers(offers),
     }
 
 
@@ -2822,8 +3086,168 @@ def _opening_offer_rows(store, keys: list[tuple[Any, ...]], offer_headers: list[
             "Forwarded By": _cell(existing, headers, "Forwarded By"),
             "Import Timestamp": imported_at,
             "Original Message": _cell(existing, headers, "Original Message"),
+            "Variant Group ID": _cell(existing, headers, "Variant Group ID"),
+            "Variant Label": (_cell(existing, headers, "Variant Label")
+                              or identity.get("Variation Type")
+                              or _cell(existing, headers, "Variation Type")),
+            # The sheet's recorded price mode is the opening offer's scope
+            # evidence; stock/consumer scope were never recorded per variant.
+            "Price Scope": {
+                "shared": "shared", "per_variant": "variant",
+                "mixed": "subset", "unknown": "unknown",
+            }.get(str(_cell(existing, headers, "Price Mode") or "").strip(), ""),
+            "Stock Scope": "",
+            "Consumer Price Scope": "",
         }))
     return rows
+
+
+
+def derive_variant_group_backfill(products: list[dict[str, Any]],
+                                  offers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Propose variant-group columns for existing Products rows; never guess.
+
+    Deterministic evidence only: an explicit kind marker in the name
+    (``... طعم انبه``, ``... تم گل``) or a size family (same channel + title,
+    distinct volume/weight labels). Noisy Variation Type alone, unnamed
+    counts, mixed assortments and duplicate labels are reported ambiguous
+    for owner resolution instead of being grouped. Returns
+    ``{'updates': [...], 'ambiguous': [...]}``; nothing is written.
+    """
+    offers = offers or []
+    updates: list[dict[str, Any]] = []
+    ambiguous: list[dict[str, Any]] = []
+
+    def flag(product, reason):
+        ambiguous.append({
+            'product_id': str(product.get('Product ID') or ''),
+            'product_name': str(product.get('Product Name') or ''),
+            'channel': str(product.get('Channel Username') or ''),
+            'reason': reason,
+        })
+
+    # Size families first: same channel + title, distinct size labels.
+    size_families: dict[tuple[str, str], set[str]] = {}
+    for product in products:
+        label = str(product.get('Volume') or product.get('Weight') or '').strip()
+        if label:
+            key = (str(product.get('Channel Username') or ''),
+                   canonical_name_key(product.get('Product Name')))
+            size_families.setdefault(key, set()).add(canonical_name_key(label))
+
+    candidates: dict[str, list[dict[str, Any]]] = {}
+    for product in products:
+        if str(product.get('Variant Group ID') or '').strip():
+            continue
+        name = str(product.get('Product Name') or '').strip()
+        channel = str(product.get('Channel Username') or '')
+        variation = str(product.get('Variation Type') or '').strip()
+        if not name:
+            continue
+        marker = re.search(
+            r'\s+(طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s+([^\n]+?)\s*$', name, re.I)
+        label = ''
+        kind = ''
+        base_name = ''
+        if marker:
+            label = re.sub(r'\s+', ' ', marker.group(2)).strip(' :：،,;')
+            kind = normalize_variant_kind(marker.group(1))
+            base_name = name[:marker.start()].rstrip(' :：،,;')
+            if label in {'جور', 'میکس', 'ترکیبی'} or re.fullmatch(
+                    r'(?:در\s*)?\d+\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)', label):
+                flag(product, 'assortment_mixed_single_product'
+                     if label in {'جور', 'میکس', 'ترکیبی'} else 'unnamed_variants_not_named')
+                continue
+        elif re.search(r'(?<!\w)(?:جور|میکس|ترکیبی)(?!\w)', name) and (
+                variation or re.search(r'\d+\s*(?:طعم|مزه|رنگ|طرح|تم)', name)):
+            flag(product, 'assortment_mixed_single_product')
+            continue
+        elif re.search(r'(?:در\s*)?\d+\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم)(?=$|[^\w])', name):
+            flag(product, 'unnamed_variants_not_named')
+            continue
+        else:
+            size_label = str(product.get('Volume') or product.get('Weight') or '').strip()
+            family_key = (channel, canonical_name_key(name))
+            if size_label and len(size_families.get(family_key, set())) > 1:
+                label, kind, base_name = size_label, 'سایز', name
+            elif variation:
+                if canonical_name_key(variation) in {
+                        canonical_name_key(product.get('Volume')),
+                        canonical_name_key(product.get('Weight'))}:
+                    flag(product, 'single_size_no_sibling')
+                else:
+                    flag(product, 'variation_type_without_kind_marker')
+                continue
+            else:
+                continue
+        group_id = variant_group_id(
+            channel, base_name, kind, label,
+            volume=product.get('Volume') or '', weight=product.get('Weight') or '',
+            package_count=product.get('Package Count') or '',
+            packaging=product.get('Packaging') or '')
+        if not group_id:
+            flag(product, 'insufficient_group_evidence')
+            continue
+        candidates.setdefault(group_id, []).append({
+            'product': product, 'base_name': base_name, 'kind': kind, 'label': label,
+        })
+
+    offers_by_product: dict[str, list[dict[str, Any]]] = {}
+    for offer in offers:
+        product_id = str(offer.get('Product ID') or '').strip()
+        if product_id:
+            offers_by_product.setdefault(product_id, []).append(offer)
+
+    for group_id, members in candidates.items():
+        labels = [canonical_name_key(member['label']) for member in members]
+        if len(set(labels)) != len(labels):
+            for member in members:
+                flag(member['product'], 'duplicate_variant_label_needs_dedupe')
+            continue
+        if members[0]['kind'] == 'سایز' and len(members) < 2:
+            flag(members[0]['product'], 'single_size_no_sibling')
+            continue
+        sibling_latest = []
+        for member in members:
+            product_offers = offers_by_product.get(
+                str(member['product'].get('Product ID') or '').strip(), [])
+            if product_offers:
+                ordered = _sort_offers_by_source_time(product_offers)
+                latest = dict(ordered[-1])
+                if not str(latest.get('Price Scope') or '').strip():
+                    scoped = [offer for offer in ordered
+                              if str(offer.get('Price Scope') or '').strip()]
+                    if scoped:
+                        latest['Price Scope'] = scoped[-1].get('Price Scope')
+                sibling_latest.append(latest)
+        if sibling_latest and any(
+                str(offer.get('Price Scope') or '').strip() for offer in sibling_latest):
+            price_mode = _derive_price_mode(sibling_latest)
+        else:
+            prices = {_positive_price(member['product'].get('Sale Price'))
+                      for member in members}
+            prices.discard(None)
+            # Differing prices prove per-variant pricing; equal prices do
+            # not prove a shared statement, so the mode stays unknown.
+            price_mode = 'per_variant' if len(prices) > 1 else 'unknown'
+        for member in members:
+            product = member['product']
+            updates.append({
+                'product_id': str(product.get('Product ID') or ''),
+                'product_name': str(product.get('Product Name') or ''),
+                'channel': str(product.get('Channel Username') or ''),
+                'fields': {
+                    'Variant Group ID': group_id,
+                    'Base Name': member['base_name'],
+                    'Variant Kind': member['kind'],
+                    'Variant Label': member['label'],
+                    'Price Mode': price_mode,
+                    'Group Source': 'migration',
+                },
+            })
+    updates.sort(key=lambda item: (item['channel'], item['product_name'], item['product_id']))
+    ambiguous.sort(key=lambda item: (item['channel'], item['product_name'], item['product_id']))
+    return {'updates': updates, 'ambiguous': ambiguous}
 
 
 def _unseen_offer_rows(existing: list[list[Any]], headers: list[str], rows: list[list[Any]]) -> list[list[Any]]:
@@ -2982,6 +3406,15 @@ def _merge_current_row(existing: list[Any] | None, headers: list[str], new_row: 
         current = existing[index] if index < len(existing) else ""
         if incoming in ("", None) and current not in ("", None):
             merged[index] = current
+    # Owner grouping survives rebuilds even when the derived row disagrees.
+    if str(_cell(existing, headers, "Group Source") or "").strip() == "owner":
+        for header in PRODUCT_GROUP_FIELDS:
+            if header not in headers:
+                continue
+            index = headers.index(header)
+            current = existing[index] if index < len(existing) else ""
+            if current not in ("", None) or header == "Group Source":
+                merged[index] = current
     return merged
 
 

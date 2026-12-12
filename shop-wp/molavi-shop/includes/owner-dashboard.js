@@ -8,6 +8,20 @@
         return item;
     };
     const fa = value => Number(value || 0).toLocaleString('fa-IR');
+    // Server-supplied URLs are only ever linked over https (evidence links
+    // point off-site); same-origin links (WooCommerce edit / utility pages)
+    // may also be relative or same-origin http on a local staging host.
+    // Anything else (javascript:, data:, off-site http) is not linked.
+    const httpsUrl = value => {
+        try { const url = new URL(String(value || '')); return url.protocol === 'https:' ? url.href : ''; }
+        catch (_) { return ''; }
+    };
+    const sameOriginUrl = value => {
+        try {
+            const url = new URL(String(value || ''), location.href);
+            return url.origin === location.origin && ['https:', 'http:'].includes(url.protocol) ? url.href : '';
+        } catch (_) { return ''; }
+    };
     const normalize = value => String(value || '').normalize('NFKC').toLocaleLowerCase('fa')
         .replace(/[يى]/g,'ی').replace(/ك/g,'ک').replace(/[۰-۹]/g,c=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(c))
         .replace(/[٠-٩]/g,c=>'٠١٢٣٤٥٦٧٨٩'.indexOf(c)).replace(/[\s\u200c]+/g,' ').trim();
@@ -308,7 +322,7 @@
                     name.addEventListener('click',()=>openOrigin({view:'products',key:'product:'+row.product_id,section:'market_prices',product:row.name||''}));
                     item.append(name,el('span',priceStateRegionLabels[row.region]||row.region));
                     if (row.reason) item.appendChild(el('small',row.reason));
-                    const url=row.evidence?.supplier_post_url||row.evidence?.market_urls?.[0];
+                    const url=httpsUrl(row.evidence?.supplier_post_url)||httpsUrl(row.evidence?.market_urls?.[0]);
                     if (url) { const link=el('a','مدرک');link.href=url;link.target='_blank';link.rel='noreferrer';item.appendChild(link); }
                     list.appendChild(item);
                 });
@@ -1176,9 +1190,9 @@
             if(product.listing) {
                 header.classList.add('md-unlinked-header');
                 header.append(identity,el('span','بدون پیوند بررسی','md-badge md-neutral'));
-                if(product.listing.edit_url) {
+                if(sameOriginUrl(product.listing.edit_url)) {
                     const link=el('a','ویرایش در ووکامرس','md-link');
-                    link.href=product.listing.edit_url;header.append(link);
+                    link.href=sameOriginUrl(product.listing.edit_url);header.append(link);
                 }
                 card.append(header,cardMilestones(product,next(product)));
                 if (priceBlocked(product)&&!product.listing.message_count) {
@@ -1699,7 +1713,7 @@
             });if (model.dismissals.length) view.append(hidden);
             const utilities=el('details');utilities.append(el('summary','موجودی، سفارش‌ها و تاریخچه'));
             [['molavi-inventory-management','بچ‌های موجودی'],['molavi-clearance-pricing','قیمت حراج موجودی'],['molavi-paid-orders','سفارش‌های پرداخت‌شده'],['molavi-product-status-snapshots','تاریخچهٔ وضعیت']].forEach(([key,label])=>{
-                if(hooks.pageUrls[key]){const link=el('a',label,'md-utility-link');link.href=hooks.pageUrls[key];utilities.append(link);}
+                if(sameOriginUrl(hooks.pageUrls[key])){const link=el('a',label,'md-utility-link');link.href=sameOriginUrl(hooks.pageUrls[key]);utilities.append(link);}
             });view.append(utilities);return view;
         }
         function paint() {

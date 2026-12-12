@@ -39,6 +39,7 @@ MESSAGE_HEADERS = [
     "AI Processed At",
     "Source Post Created At",
     "Source Post Updated At",
+    "Album Image File IDs",
 ]
 
 PRODUCT_HEADERS = [
@@ -95,6 +96,12 @@ PRODUCT_HEADERS = [
     "Reference Review Reason",
     "Source Post Created At",
     "Source Post Updated At",
+    "Variant Group ID",
+    "Base Name",
+    "Variant Kind",
+    "Variant Label",
+    "Price Mode",
+    "Group Source",
 ]
 
 OFFER_HEADERS = [
@@ -160,6 +167,11 @@ OFFER_HEADERS = [
     "Media OCR Text",
     "Source Post Created At",
     "Source Post Updated At",
+    "Variant Group ID",
+    "Variant Label",
+    "Price Scope",
+    "Stock Scope",
+    "Consumer Price Scope",
 ]
 
 ITEM_HEADERS = [
@@ -225,6 +237,27 @@ EXECUTION_LOG_HEADERS = [
     "Error Code",
     "Details",
 ]
+
+# Variant dimension vocabulary (V1). Stored kinds are normalized: مزه is a
+# flavour (طعم) and تم is a theme/design (طرح). Normalization applies only to
+# the stored kind, never to the product title or Product ID, which keep the
+# supplier's own wording.
+VARIANT_KINDS = ("طعم", "رنگ", "طرح", "مدل", "سایز", "نوع")
+_VARIANT_KIND_ALIASES = {
+    "طعم": "طعم", "مزه": "طعم", "flavor": "طعم", "flavour": "طعم", "taste": "طعم",
+    "رنگ": "رنگ", "color": "رنگ", "colour": "رنگ",
+    "طرح": "طرح", "تم": "طرح", "theme": "طرح", "design": "طرح", "pattern": "طرح",
+    "مدل": "مدل", "model": "مدل",
+    "سایز": "سایز", "size": "سایز",
+    "نوع": "نوع", "type": "نوع",
+}
+
+
+def normalize_variant_kind(value: Any) -> str:
+    """Canonical stored variant kind, or '' when the value names no dimension."""
+    text = normalize(str(value or "")).replace("ي", "ی").replace("ك", "ک").casefold()
+    return _VARIANT_KIND_ALIASES.get(text, "")
+
 
 _NAME_EMOJI = re.compile(r"[✅❌🛑⭕️🚀🔥💎📦✨🌟📣💰🛍️•●▪]")
 _NAME_LABELS = [
@@ -513,6 +546,15 @@ def finalize_product(product: dict[str, Any], channel: str) -> dict[str, Any]:
         "weight": product.get("weight") or "",
         "stock_status": normalize_stock_status(product.get("stock_status")),
         "variation_type": product.get("variation_type") or "",
+        "base_name": product.get("base_name") or product.get("name") or "",
+        "variant_kind": normalize_variant_kind(product.get("variant_kind")),
+        "variant_label": product.get("variant_label") or product.get("variation_type") or "",
+        "price_scope": product.get("price_scope") or "unknown",
+        "consumer_price_scope": product.get("consumer_price_scope") or "unknown",
+        "stock_scope": product.get("stock_scope") or "unknown",
+        "variant_list_complete": product.get("variant_list_complete", True),
+        "unnamed_variant_count": product.get("unnamed_variant_count") or 0,
+        "assortment_mixed": bool(product.get("assortment_mixed")),
         "channel_username": channel,
         "description": product.get("description") or "",
         "category": extract_category(product.get("name") or "", product.get("description") or "", channel),

@@ -4,6 +4,8 @@ declare(strict_types=1);
 defined('ABSPATH') || exit;
 
 function molavi_domain_sheet_provenance(): array {
+    // Variant V1 group columns are ordinary editable text for conflict
+    // reconciliation, deliberately NOT provenance/immutable fields.
     return ['Product ID','Channel ID','Channel','Channel Username','Original Message','Message Timestamp','Source Post URL',
         'Source Timestamp Basis','Forwarded By','Import Timestamp','Last Updated','Batch ID','Latest Offer ID','Offer Count',
         'Previous Sale Price','Previous Consumer Price','Price Changed At','Image File Unique ID','Reference Snapshot ID','Reference Match ID','Reference Decision ID'];
@@ -15,7 +17,8 @@ function molavi_domain_cell_text($value): string {
 function molavi_domain_normalize_cell(string $field,$value): array {
     if($value===null||$value==='')return ['empty',''];
     $text=['Product Name','Variation Type','Price Type','Currency','Packaging','Category','Description','Stock Status','Location','Contact Info',
-        'Original Message','Channel','Channel Username','Forwarded By','Image File ID','Image File Unique ID','Status'];
+        'Original Message','Channel','Channel Username','Forwarded By','Image File ID','Image File Unique ID','Status',
+        'Variant Group ID','Base Name','Variant Kind','Variant Label','Price Mode','Group Source'];
     if(in_array($field,$text,true))return ['text',trim(molavi_domain_cell_text($value))];
     $numeric=in_array($field,['Sale Price','Actual Price','Price','Consumer Price','Double Pack Price','Double Pack Consumer Price','Min Qty','Offer Count','Confidence','Extraction Confidence Score'],true);
     if(is_bool($value)){if($numeric)throw new InvalidArgumentException('invalid numeric cell');return ['decimal',$value?'1e0':'0'];}
@@ -164,6 +167,30 @@ function molavi_domain_refresh_conflict_product(array $conflict,array $existing,
         foreach(['Status'=>'status','Reference Snapshot ID'=>'reference_snapshot_id','Reference Match ID'=>'reference_match_id','Reference Price Role'=>'reference_price_role',
             'Reference Decision ID'=>'reference_decision_id','Reference Approval State'=>'reference_approval_state','Reference Price Change Percent'=>'reference_price_change_percent',
             'Reference Price Checked At'=>'reference_price_checked_at','Reference Review Reason'=>'reference_review_reason'] as $field=>$key)$product[$key]=$existing[$field]??'';}
+    // Variant V1: owner grouping (Group Source=owner) survives rebuilds
+    // untouched; otherwise Price Mode derives from sibling latest offers,
+    // and a migration grouping keeps its source when the group id matches.
+    $existingGroupSource=trim((string)molavi_domain_py_value($existing['Group Source']??null));
+    if($existingGroupSource==='owner'){
+        foreach(['variant_group_id'=>'Variant Group ID','base_name'=>'Base Name','variant_kind'=>'Variant Kind',
+            'variant_label'=>'Variant Label','price_mode'=>'Price Mode','group_source'=>'Group Source'] as $key=>$field)
+            $product[$key]=$existing[$field]??'';
+        if(trim((string)molavi_domain_py_value($product['price_mode']??null))===''
+            &&trim((string)molavi_domain_py_value($product['variant_group_id']??null))!==''
+            &&function_exists('molavi_domain_variant_price_mode_from_offers')){
+            try{$groupOffers=molavi_domain_records(molavi_domain_sheets(['Offers'],true)['Offers']??[]);
+                $product['price_mode']=molavi_domain_variant_price_mode_from_offers($groupOffers,(string)$product['variant_group_id']);}
+            catch(Throwable $e){/* keep the recorded mode */}}
+    }elseif(trim((string)molavi_domain_py_value($product['variant_group_id']??null))!==''){
+        if(function_exists('molavi_domain_variant_price_mode_from_offers')){
+            try{$groupOffers=molavi_domain_records(molavi_domain_sheets(['Offers'],true)['Offers']??[]);
+                $product['price_mode']=molavi_domain_variant_price_mode_from_offers($groupOffers,(string)$product['variant_group_id']);}
+            catch(Throwable $e){/* keep the unknown derivation */}}
+        if($existingGroupSource==='migration'
+            &&trim((string)molavi_domain_py_value($existing['Variant Group ID']??null))
+                ===trim((string)$product['variant_group_id']))
+            $product['group_source']='migration';
+    }
     $product=molavi_domain_product_reference_review($product,$latest,$activeId,$clock);$row=molavi_domain_product_row($headers,$product,molavi_domain_message_from_offer($latest),$clock);
     // Extraction exact-compatible identity: keep the match (decision_id NULL,
     // so untrusted until a decision links it). Never breaks the projection.

@@ -11,7 +11,9 @@ function molavi_domain_product_from_offers(array $offers): array {
         'category'=>'Category','description'=>'Description','stock_status'=>'Stock Status','latest_offer_id'=>'Offer ID',
         'reference_snapshot_id'=>'Reference Snapshot ID','reference_match_id'=>'Reference Match ID','reference_price_role'=>'Reference Price Role Hint',
         'reference_decision_id'=>'Reference Decision ID','source_post_url'=>'Source Post URL','reference_price_change_percent'=>'Reference Price Change Percent',
-        'reference_price_checked_at'=>'Reference Price Checked At'];
+        'reference_price_checked_at'=>'Reference Price Checked At',
+        'variant_group_id'=>'Variant Group ID','variant_label'=>'Variant Label',
+        'price_scope'=>'Price Scope','stock_scope'=>'Stock Scope','consumer_price_scope'=>'Consumer Price Scope'];
     foreach($map as $key=>$field)$product[$key]=molavi_domain_py_value($latest[$field]??'');
     foreach(['sale_price'=>'Sale Price','actual_price'=>'Actual Price','price'=>'Price','consumer_price'=>'Consumer Price'] as $key=>$field)$product[$key]=$latest[$field]??null;
     foreach(['extraction_confidence'=>'Extraction Confidence Score','confidence'=>'Confidence'] as $key=>$field)$product[$key]=molavi_domain_py_value($latest[$field]??null,0);
@@ -27,6 +29,24 @@ function molavi_domain_product_from_offers(array $offers): array {
     if($prior){$product['price_changed_at']=(string)molavi_domain_py_value($latest['Import Timestamp']??null);
         foreach($prior as $older){if(molavi_domain_positive_price($older['Sale Price']??null)!==$sale||$consumer($older)!==$regular)break;
             if(molavi_domain_py_value($older['Import Timestamp']??null)!=='')$product['price_changed_at']=(string)$older['Import Timestamp'];}}
+    // Variant V1 group fields (mirrors sync.py _group_fields_from_offers):
+    // a price-only derived latest offer does not erase grouping; a fresh
+    // extraction offer always records scopes, so an explicit ungrouped
+    // re-extraction is not overridden by history.
+    $groupSource=$latest;
+    if(trim((string)molavi_domain_py_value($latest['Variant Group ID']??null))===''
+        &&trim((string)molavi_domain_py_value($latest['Variant Label']??null))===''
+        &&trim((string)molavi_domain_py_value($latest['Price Scope']??null))===''){
+        foreach(array_reverse($offers) as $older){
+            if(trim((string)molavi_domain_py_value($older['Variant Group ID']??null))!==''){$groupSource=$older;break;}}}
+    $groupId=trim((string)molavi_domain_py_value($groupSource['Variant Group ID']??null));
+    [$baseName,$variantKind,$variantLabel]=molavi_domain_variant_base_kind_from_offer($groupSource);
+    $latestLabel=trim((string)molavi_domain_py_value($latest['Variant Label']??null));
+    if($latestLabel!=='')$variantLabel=$latestLabel;
+    $product['variant_group_id']=$groupId;$product['base_name']=$baseName;
+    $product['variant_kind']=$variantKind;$product['variant_label']=$variantLabel;
+    $product['price_mode']=$groupId!==''?'unknown':'';
+    $product['group_source']=$groupId!==''?'extraction':'';
     $product['offer_count']=count($offers);$pack=molavi_domain_pack_count((string)$product['packaging'],(string)$product['name']);
     $product['min_qty']=max(molavi_domain_positive_price($latest['Min Qty']??null),in_array($pack,[6,12,24],true)?6:1);
     $product['image_file_id']='';$product['image_file_unique_id']='';
@@ -48,7 +68,9 @@ function molavi_domain_product_row(array $headers,array $product,array $message,
         'Latest Offer ID'=>'latest_offer_id','Offer Count'=>'offer_count','Min Qty'=>'min_qty','Image File ID'=>'image_file_id','Image File Unique ID'=>'image_file_unique_id',
         'Brand'=>'brand','Weight'=>'weight','Package Count'=>'package_count','Reference Snapshot ID'=>'reference_snapshot_id','Reference Match ID'=>'reference_match_id',
         'Reference Price Role'=>'reference_price_role','Reference Decision ID'=>'reference_decision_id','Reference Approval State'=>'reference_approval_state',
-        'Reference Price Change Percent'=>'reference_price_change_percent','Reference Price Checked At'=>'reference_price_checked_at','Reference Review Reason'=>'reference_review_reason'];
+        'Reference Price Change Percent'=>'reference_price_change_percent','Reference Price Checked At'=>'reference_price_checked_at','Reference Review Reason'=>'reference_review_reason',
+        'Variant Group ID'=>'variant_group_id','Base Name'=>'base_name','Variant Kind'=>'variant_kind','Variant Label'=>'variant_label',
+        'Price Mode'=>'price_mode','Group Source'=>'group_source'];
     foreach($map as $field=>$key)$record[$field]=molavi_domain_py_value($product[$key]??null);
     foreach(['Sale Price'=>'sale_price','Actual Price'=>'actual_price','Price'=>'price','Consumer Price'=>'consumer_price','Double Pack Price'=>'double_pack_price',
         'Double Pack Consumer Price'=>'double_pack_consumer_price'] as $field=>$key)$record[$field]=$product[$key]??'';
@@ -179,4 +201,70 @@ function molavi_domain_review_package_count(array $product): float {
     // (138ف) never reads as a pack of 138.
     $packaging=(string)preg_replace('~[（(]\s*(?:\d{1,4})?\s*ف\s*[）)]~u',' ',molavi_domain_digits($packaging));
     if(preg_match('/(*UCP)(?<!\d)(\d{1,4})\s*(?:عددی|تایی|عدد|تکه|قوطی|بسته)/u',$packaging,$m))return (int)$m[1];return 0;
+}
+
+/** Variant V1 (base_name, stored kind, label) from an offer row: a kind
+ * marker before the label, or a label equal to the volume/weight (سایز,
+ * base is the title). No marker means no kind is guessed. */
+function molavi_domain_variant_base_kind_from_offer(array $offer): array {
+    $name=trim((string)molavi_domain_py_value($offer['Product Name']??null));
+    $label=trim((string)molavi_domain_py_value($offer['Variant Label']??null,
+        molavi_domain_py_value($offer['Variation Type']??null)));
+    if($name===''||$label==='')return ['','',$label];
+    $labelPattern=str_replace(' ','\\s+',preg_quote($label,'/'));
+    if(preg_match('/(*UCP)\s+(طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s+'.$labelPattern.'\s*$/ui',$name,$m,PREG_OFFSET_CAPTURE)){
+        $kind=function_exists('molavi_domain_extract_normalize_variant_kind')
+            ?molavi_domain_extract_normalize_variant_kind($m[1][0]):$m[1][0];
+        return [rtrim(substr($name,0,$m[0][1]),' :：،,;'),$kind,$label];}
+    $canonical=static fn($value)=>function_exists('molavi_domain_extract_canonical_name_key')
+        ?molavi_domain_extract_canonical_name_key($value)
+        :strtolower(trim((string)molavi_domain_py_value($value)));
+    if(in_array($canonical($label),[$canonical($offer['Volume']??''),$canonical($offer['Weight']??'')],true)
+        &&$canonical($label)!=='')return [$name,'سایز',$label];
+    $stripped=(string)preg_replace('/(*UCP)\s+'.$labelPattern.'\s*$/ui','',$name);
+    if(trim($stripped)!==''&&$stripped!==$name)return [rtrim($stripped,' :：،,;'),'',$label];
+    return ['','',$label];
+}
+/** Variant V1 Price Mode from sibling latest offers' recorded price scopes
+ * (mirrors sync.py _derive_price_mode): all shared -> shared; variant-scoped
+ * differing prices -> per_variant; subset or mixed shared/variant -> mixed;
+ * unresolved -> unknown. Equal per-variant prices are shared in effect. */
+function molavi_domain_variant_price_mode(array $siblings): string {
+    if(!$siblings)return 'unknown';
+    $scopes=[];
+    foreach($siblings as $sibling)
+        $scopes[]=strtolower(trim((string)molavi_domain_py_value(
+            $sibling['Price Scope']??$sibling['price_scope']??null)));
+    if(in_array('subset',$scopes,true))return 'mixed';
+    if(array_filter($scopes,static fn($scope)=>$scope!=='shared')===[])return 'shared';
+    if(in_array('shared',$scopes,true)&&in_array('variant',$scopes,true))return 'mixed';
+    if(array_filter($scopes,static fn($scope)=>$scope!=='variant')!==[])return 'unknown';
+    $prices=[];
+    foreach($siblings as $sibling){
+        $price=molavi_domain_positive_price($sibling['Sale Price']??$sibling['sale_price']??null)
+            ?:molavi_domain_positive_price($sibling['Detected Price']??$sibling['detected_price']??null);
+        if(!$price)return 'unknown';
+        $prices[$price]=true;}
+    return count($prices)>1?'per_variant':'shared';
+}
+/** Variant V1: Price Mode over the group, latest offer per sibling product
+ * (scope carried from the most recent scoped offer when the latest is a
+ * price-only derived row). */
+function molavi_domain_variant_price_mode_from_offers(array $offers,string $groupId): string {
+    $groupId=trim($groupId);if($groupId==='')return '';
+    $byProduct=[];
+    foreach($offers as $offer){
+        if(trim((string)molavi_domain_py_value($offer['Variant Group ID']??null))!==$groupId)continue;
+        $key=trim((string)molavi_domain_py_value($offer['Product ID']??null));
+        if($key==='')$key=molavi_domain_json(molavi_domain_product_identity($offer));
+        $byProduct[$key][]=$offer;}
+    $siblings=[];
+    foreach($byProduct as $productOffers){
+        $latest=end($productOffers);
+        if(trim((string)molavi_domain_py_value($latest['Price Scope']??null))===''){
+            foreach(array_reverse($productOffers) as $older)
+                if(trim((string)molavi_domain_py_value($older['Price Scope']??null))!==''){
+                    $latest['Price Scope']=$older['Price Scope'];break;}}
+        $siblings[]=$latest;}
+    return molavi_domain_variant_price_mode($siblings);
 }

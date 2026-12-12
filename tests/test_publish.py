@@ -242,6 +242,9 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(result["images_left"], 0)
         self.assertEqual(calls[0][0], "https://shop.example/?molavi-sync=1")
         self.assertEqual(calls[0][2]["X-Shop-Token"], "secret")
+        # The secret travels in the header only, never in a request body.
+        for _url, body, _headers, _timeout in calls:
+            self.assertNotIn("token", body)
         self.assertEqual(calls[0][1]["products"][0]["name"], "آب سودا")
         self.assertTrue(calls[0][1]["catalog_complete"])
         self.assertIn("settings", calls[0][1])

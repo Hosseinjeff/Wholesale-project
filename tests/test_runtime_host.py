@@ -1,5 +1,6 @@
 import os
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -131,6 +132,34 @@ class RuntimeHostTests(unittest.TestCase):
         with patch('tools.run_pipeline_handoffs.handoff_queue',return_value=self.queue),patch('tools.run_pipeline_handoffs.run_durable_handoff',return_value=False),patch('catalog.runtime_host.schedule_on_wordpress',return_value=True) as schedule,patch('tools.run_pipeline_handoffs.build_store') as store:
             worker.run_on_demand_worker(threading.Event())
         schedule.assert_called_once_with(self.queue);store.assert_not_called()
+    def test_on_demand_worker_retries_state_conflict_with_backoff(self):
+        import tools.run_pipeline_handoffs as worker
+        conflict=sqlite3.OperationalError('WordPress state changed; retry the operation')
+        waits=[]
+        class Stop(threading.Event):
+            def wait(self,timeout=None):
+                waits.append(timeout);return False
+        with patch.object(self.queue,'batch',side_effect=[conflict,conflict,None]) as batch, \
+                patch('tools.run_pipeline_handoffs.handoff_queue',return_value=self.queue), \
+                patch('tools.run_pipeline_handoffs.run_durable_handoff',return_value=False), \
+                patch('catalog.runtime_host.schedule_on_wordpress',return_value=True):
+            worker.run_on_demand_worker(Stop())
+        self.assertEqual(batch.call_count,3)
+        self.assertEqual(waits[:2],[0.5,1.0])
+    def test_inline_worker_restarts_after_crash_in_on_demand_mode(self):
+        import app
+        calls=[]
+        def run(stop):
+            calls.append(1)
+            if len(calls)<3:raise sqlite3.OperationalError('WordPress state changed; retry the operation')
+        waits=[]
+        class Stop(threading.Event):
+            def wait(self,timeout=None):
+                waits.append(timeout);return False
+        with patch.dict(os.environ,{'PIPELINE_RUNTIME_MODE':'on_demand'}),patch('tools.run_pipeline_handoffs.run_worker',side_effect=run):
+            app._pipeline_worker_loop(Stop())
+        self.assertEqual(len(calls),3)
+        self.assertEqual(waits,[2,4])
     def test_inline_worker_is_not_respawned_after_normal_idle_exit(self):
         import app
         with patch.dict(os.environ,{'PIPELINE_RUNTIME_MODE':'on_demand'}),patch('tools.run_pipeline_handoffs.run_worker') as run:

@@ -545,5 +545,218 @@ class SheetSyncIntegrationTests(unittest.TestCase):
         self.assertEqual(self.queue.get_sheet_conflict(conflict_id)['choice'], 'preserve')
 
 
+
+class VariantV1SheetTests(unittest.TestCase):
+    def product(self, label, sale, scope='variant', **extra):
+        return {
+            'name': f'آبمیوه سون ۲۲۰ میلی لیتر طعم {label}',
+            'base_name': 'آبمیوه سون ۲۲۰ میلی لیتر', 'variant_kind': 'طعم',
+            'variant_label': label, 'variation_type': label,
+            'price_scope': scope, 'consumer_price_scope': 'shared',
+            'stock_scope': 'unknown', 'sale_price': sale, 'price': sale,
+            'consumer_price': 50000, 'actual_price': 50000,
+            'volume': '220 میل', 'package_count': 36, 'packaging': 'تتراپک',
+            'currency': 'IRT', 'stock_status': 'Unknown',
+            'confidence': 0.98, 'extraction_confidence': 0.98, **extra,
+        }
+
+    def import_products(self, store, products, batch='b1', message='m1'):
+        from catalog.sync import import_product_data
+        with patch.dict(os.environ, {}, clear=True):
+            return import_product_data(store, {
+                'id': message, 'batch_id': batch, 'content': 'supplier post',
+                'channel_username': '@supplier', 'channel': 'telegram',
+            }, prepared_products=products)
+
+    def records(self, store, sheet):
+        from catalog.sync import _records
+        return _records(store.read(sheet))[1]
+
+    def test_group_columns_are_appended_to_sheet_headers(self):
+        from catalog.extract import MESSAGE_HEADERS, OFFER_HEADERS
+        self.assertEqual(PRODUCT_HEADERS[-6:], [
+            'Variant Group ID', 'Base Name', 'Variant Kind', 'Variant Label',
+            'Price Mode', 'Group Source'])
+        self.assertEqual(OFFER_HEADERS[-5:], [
+            'Variant Group ID', 'Variant Label', 'Price Scope', 'Stock Scope',
+            'Consumer Price Scope'])
+        self.assertEqual(MESSAGE_HEADERS[-1], 'Album Image File IDs')
+
+    def test_group_id_hash_dims_and_kind_normalization(self):
+        from catalog.sync import variant_group_id
+        flavour = variant_group_id('@Supplier', 'آبمیوه سون', 'مزه', 'انبه',
+                                   volume='220 میل', package_count=36)
+        self.assertEqual(flavour, variant_group_id(
+            'supplier', 'آبمیوه سون', 'طعم', 'هلو', volume='220 میل', package_count=36))
+        self.assertNotEqual(flavour, variant_group_id(
+            '@supplier', 'آبمیوه سون', 'طعم', 'انبه', volume='500 میل', package_count=36))
+        self.assertEqual(
+            variant_group_id('@supplier', 'دفتر', 'تم', 'گل'),
+            variant_group_id('@supplier', 'دفتر', 'طرح', 'ماشین'))
+        size_a = variant_group_id('@supplier', 'نوشیدنی آلوورا', 'سایز', '1.5 لیتر',
+                                  volume='1.5 لیتر', package_count=6)
+        size_b = variant_group_id('@supplier', 'نوشیدنی آلوورا', 'سایز', '500 میل',
+                                  volume='500 میل', package_count=20)
+        self.assertEqual(size_a, size_b)
+        self.assertEqual(variant_group_id('@supplier', '', 'طعم', 'انبه'), '')
+        self.assertEqual(variant_group_id('@supplier', 'آبمیوه', '', 'انبه'), '')
+        self.assertEqual(variant_group_id('@supplier', 'آبمیوه', 'طعم', ''), '')
+
+    def test_group_fields_flow_from_offers_to_products_with_price_mode(self):
+        store = MemoryStore()
+        result = self.import_products(store, [
+            self.product('انبه', 18500), self.product('هلو', 20000)])
+        self.assertTrue(result['success'], result)
+        offers = self.records(store, 'Offers')
+        self.assertEqual(len({row['Variant Group ID'] for row in offers}), 1)
+        self.assertTrue(all(row['Variant Group ID'] for row in offers))
+        self.assertEqual([row['Variant Label'] for row in offers], ['انبه', 'هلو'])
+        self.assertEqual([row['Price Scope'] for row in offers], ['variant', 'variant'])
+        self.assertEqual([row['Consumer Price Scope'] for row in offers],
+                         ['shared', 'shared'])
+        products = self.records(store, 'Products')
+        self.assertEqual([row['Base Name'] for row in products],
+                         ['آبمیوه سون ۲۲۰ میلی لیتر'] * 2)
+        self.assertEqual([row['Variant Kind'] for row in products], ['طعم', 'طعم'])
+        self.assertEqual([row['Price Mode'] for row in products],
+                         ['per_variant', 'per_variant'])
+        self.assertEqual([row['Group Source'] for row in products],
+                         ['extraction', 'extraction'])
+
+    def test_price_mode_derivation_rules(self):
+        from catalog.sync import _derive_price_mode
+        def offers(*rows):
+            return [{'Price Scope': scope, 'Sale Price': price} for scope, price in rows]
+        self.assertEqual(_derive_price_mode(offers(('shared', 10), ('shared', 10))), 'shared')
+        self.assertEqual(_derive_price_mode(offers(('variant', 10), ('variant', 12))),
+                         'per_variant')
+        self.assertEqual(_derive_price_mode(offers(('variant', 10), ('variant', 10))), 'shared')
+        self.assertEqual(_derive_price_mode(offers(('subset', 10), ('variant', 12))), 'mixed')
+        self.assertEqual(_derive_price_mode(offers(('shared', 10), ('variant', 12))), 'mixed')
+        self.assertEqual(_derive_price_mode(offers(('unknown', 10), ('variant', 12))), 'unknown')
+        self.assertEqual(_derive_price_mode(offers(('variant', ''), ('variant', 12))), 'unknown')
+        self.assertEqual(_derive_price_mode([]), 'unknown')
+
+    def test_owner_group_source_and_fields_survive_rebuild(self):
+        store = MemoryStore()
+        self.import_products(store, [self.product('انبه', 18500), self.product('هلو', 20000)])
+        rows = store.read('Products')
+        headers = rows[0]
+        store.write_cells('Products', 2, headers, {
+            'Variant Group ID': 'owner-group', 'Base Name': 'نام مالک',
+            'Variant Kind': 'طعم', 'Variant Label': 'انبه',
+            'Price Mode': 'shared', 'Group Source': 'owner',
+        })
+        result = self.import_products(
+            store, [self.product('انبه', 19000)], batch='b2', message='m2')
+        self.assertTrue(result['success'], result)
+        mango = next(row for row in self.records(store, 'Products')
+                     if row['Variant Label'] == 'انبه')
+        self.assertEqual(mango['Variant Group ID'], 'owner-group')
+        self.assertEqual(mango['Base Name'], 'نام مالک')
+        self.assertEqual(mango['Price Mode'], 'shared')
+        self.assertEqual(mango['Group Source'], 'owner')
+        self.assertEqual(mango['Sale Price'], 19000)
+
+    def test_opening_offer_carries_group_fields(self):
+        from catalog.sync import _row_from_map
+        store = MemoryStore()
+        store.ensure('Products', PRODUCT_HEADERS)
+        store.append('Products', [_row_from_map(PRODUCT_HEADERS, {
+            'Product ID': 'existing-1',
+            'Product Name': 'آبمیوه سون ۲۲۰ میلی لیتر طعم انبه',
+            'Variation Type': 'انبه', 'Sale Price': 18000, 'Consumer Price': 50000,
+            'Channel Username': '@supplier', 'Channel': 'telegram',
+            'Volume': '220 میل', 'Package Count': 36, 'Packaging': 'تتراپک',
+            'Variant Group ID': 'group-1', 'Base Name': 'آبمیوه سون ۲۲۰ میلی لیتر',
+            'Variant Kind': 'طعم', 'Variant Label': 'انبه',
+            'Price Mode': 'per_variant', 'Group Source': 'migration',
+        })])
+        result = self.import_products(store, [self.product('انبه', 18500)])
+        self.assertTrue(result['success'], result)
+        opening = next(row for row in self.records(store, 'Offers')
+                       if str(row['Offer ID']).startswith('sheet:'))
+        self.assertEqual(opening['Variant Group ID'], 'group-1')
+        self.assertEqual(opening['Variant Label'], 'انبه')
+        self.assertEqual(opening['Price Scope'], 'variant')
+
+    def test_group_columns_are_conflict_text_not_provenance(self):
+        from catalog.sheet_reconcile import field_values_equal
+        from catalog.sync import (
+            PRODUCT_GROUP_FIELDS, SHEET_CONFLICT_TEXT_FIELDS, SHEET_PROVENANCE_FIELDS)
+        self.assertEqual(SHEET_CONFLICT_TEXT_FIELDS, set(PRODUCT_GROUP_FIELDS))
+        self.assertTrue(SHEET_CONFLICT_TEXT_FIELDS.isdisjoint(SHEET_PROVENANCE_FIELDS))
+        self.assertFalse(field_values_equal('Base Name', '0123', '123'))
+
+    def test_album_image_ids_written_to_message_data_and_filled_back(self):
+        import json as json_module
+        from catalog.sync import _fill_message_from_sheet
+        store = MemoryStore()
+        messages = [
+            {'id': 'a1', 'channel': 'telegram', 'channel_username': '@supplier',
+             'content': '', 'media_group_id': 'album',
+             'image_file_id': 'AgACAgQAAxkBAAIB1', 'image_file_unique_id': 'u1'},
+            {'id': 'a2', 'channel': 'telegram', 'channel_username': '@supplier',
+             'content': 'چای نمونه', 'media_group_id': 'album',
+             'image_file_id': 'AgACAgQAAxkBAAIB2', 'image_file_unique_id': 'u2'},
+        ]
+        with patch.dict(os.environ, {}, clear=True), \
+                patch('catalog.sync.extract_message_products', return_value=[]):
+            result = finalize_batch(store, {
+                'batch_id': 'album-batch', 'messages': messages, 'expected_count': 2})
+        self.assertEqual(result['status'], 'success')
+        rows = self.records(store, 'MessageData')
+        by_id = {row['ID']: row for row in rows}
+        self.assertEqual(by_id['a1']['Image File ID'], 'AgACAgQAAxkBAAIB1')
+        self.assertEqual(json_module.loads(by_id['a1']['Album Image File IDs']),
+                         ['AgACAgQAAxkBAAIB1', 'AgACAgQAAxkBAAIB2'])
+        self.assertEqual(json_module.loads(by_id['a2']['Album Image File IDs']),
+                         ['AgACAgQAAxkBAAIB2', 'AgACAgQAAxkBAAIB1'])
+        data = {'id': 'a2'}
+        _fill_message_from_sheet(store, data)
+        self.assertEqual(data['album_image_file_ids'],
+                         ['AgACAgQAAxkBAAIB2', 'AgACAgQAAxkBAAIB1'])
+        self.assertEqual(data['image_file_id'], 'AgACAgQAAxkBAAIB2')
+
+    def test_backfill_helper_derives_families_and_flags_ambiguous(self):
+        from catalog.sync import derive_variant_group_backfill
+        result = derive_variant_group_backfill([
+            {'Product ID': '1', 'Product Name': 'آبمیوه موکوکوکو طعم انبه',
+             'Channel Username': '@s', 'Variation Type': 'انبه',
+             'Sale Price': 55000, 'Package Count': 12},
+            {'Product ID': '2', 'Product Name': 'آبمیوه موکوکوکو طعم هلو',
+             'Channel Username': '@s', 'Variation Type': 'هلو',
+             'Sale Price': 55000, 'Package Count': 12},
+            {'Product ID': '3', 'Product Name': 'نوشیدنی آلوورا',
+             'Channel Username': '@s', 'Variation Type': '',
+             'Sale Price': 105000, 'Volume': '1.5 لیتر', 'Package Count': 6},
+            {'Product ID': '4', 'Product Name': 'نوشیدنی آلوورا',
+             'Channel Username': '@s', 'Variation Type': '',
+             'Sale Price': 60000, 'Volume': '500 میل', 'Package Count': 20},
+            {'Product ID': '5', 'Product Name': 'آدامس در ۴ طعم جور',
+             'Channel Username': '@s', 'Variation Type': '', 'Sale Price': 10000},
+            {'Product ID': '6', 'Product Name': 'چای نمونه',
+             'Channel Username': '@s', 'Variation Type': '۱۲ عددی', 'Sale Price': 10000},
+            {'Product ID': '7', 'Product Name': 'کیکس در ۶ طعم',
+             'Channel Username': '@s', 'Variation Type': '', 'Sale Price': 10000},
+        ], [])
+        updates = {item['product_id']: item['fields'] for item in result['updates']}
+        self.assertEqual(set(updates), {'1', '2', '3', '4'})
+        self.assertEqual(updates['1']['Variant Group ID'], updates['2']['Variant Group ID'])
+        self.assertEqual(updates['1']['Variant Kind'], 'طعم')
+        self.assertEqual(updates['1']['Group Source'], 'migration')
+        # Equal legacy prices do not prove a shared statement.
+        self.assertEqual(updates['1']['Price Mode'], 'unknown')
+        self.assertEqual(updates['3']['Variant Group ID'], updates['4']['Variant Group ID'])
+        self.assertEqual(updates['3']['Variant Kind'], 'سایز')
+        self.assertEqual(updates['3']['Price Mode'], 'per_variant')
+        reasons = {item['product_id']: item['reason'] for item in result['ambiguous']}
+        self.assertEqual(reasons, {
+            '5': 'assortment_mixed_single_product',
+            '6': 'variation_type_without_kind_marker',
+            '7': 'unnamed_variants_not_named',
+        })
+
+
 if __name__ == '__main__':
     unittest.main()

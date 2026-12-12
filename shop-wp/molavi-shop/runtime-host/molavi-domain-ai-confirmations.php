@@ -87,12 +87,16 @@ function molavi_domain_ai_confirmations_custody(): array {
 /** Fetch the open cases + recent decisions from the Railway fallback, via raw curl (bypasses the WP HTTP intercept). Read-only. */
 function molavi_domain_ai_confirmations_fetch_railway(): array {
     if (!defined('MOLAVI_REFERENCE_SERVER_URL') || !defined('MOLAVI_REFERENCE_BRIDGE_TOKEN')
-        || trim((string) MOLAVI_REFERENCE_SERVER_URL) === '' || trim((string) MOLAVI_REFERENCE_BRIDGE_TOKEN) === '') {
+        || trim((string) MOLAVI_REFERENCE_SERVER_URL) === '' || trim((string) MOLAVI_REFERENCE_BRIDGE_TOKEN) === ''
+        // The bridge token must never travel over cleartext or to a
+        // redirect target: https server URL only, fail closed otherwise.
+        || wp_parse_url(trim((string) MOLAVI_REFERENCE_SERVER_URL), PHP_URL_SCHEME) !== 'https') {
         molavi_domain_fail('railway_bridge_unconfigured', 503);
     }
     $ch = curl_init(rtrim((string) MOLAVI_REFERENCE_SERVER_URL, '/') . '/pipeline/ai-confirmations');
     if ($ch === false) molavi_domain_fail('railway_unavailable', 503);
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 120,
+        CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_HTTPHEADER => ['X-Molavi-Reference-Token: ' . MOLAVI_REFERENCE_BRIDGE_TOKEN, 'X-Molavi-Actor: wp:1', 'Accept: application/json']]);
     $body = curl_exec($ch);
     $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);

@@ -7,7 +7,9 @@ import re
 import unicodedata
 from urllib.parse import quote
 
-from catalog.extract import extract_category, pack_count, persian_to_english_numbers
+from catalog.extract import (
+    extract_category, normalize_variant_kind, pack_count, persian_to_english_numbers,
+)
 from catalog.measurements import (
     extract_measurement,
     measurement_signature,
@@ -23,7 +25,7 @@ from catalog.google_quota import (
 DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
 # Increment when extraction behavior changes outside the prompt/model, such as
 # source-backed normalization or validation. Prompt/model changes are fingerprinted.
-_EXTRACTION_POLICY_REVISION = 'supplier-extract-v7-explicit-keys-title-alias'
+_EXTRACTION_POLICY_REVISION = 'supplier-extract-v8-text-only-variant-v1-scopes'
 _ARABIC_DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789')
 _SUPPLIER_SALE_LABEL = re.compile(r'قیمت\s*فروش(?:\s*ما)?', re.I)
 _UNIT_PRICE_LABEL = re.compile(
@@ -62,12 +64,21 @@ _SOURCE_PRICE_LABELS = (
 )
 _PRICE_NUMBER = re.compile(r'(?<!\d)\d+(?:[,٬٫./ ]\d{3})*(?!\d)')
 _PRICE_CURRENCY = re.compile(r'تومان|تومن|ریال|\b(?:IRT|IRR|TOMAN)\b', re.I)
-_VARIANT_KIND = r'(?:طعم|مزه|رنگ|مدل|نوع)'
+# All variant dimensions the post may state. سایز is deliberately absent from
+# the list-expansion vocabulary: size blocks keep their existing title (the
+# size lives in volume/weight), so adding سایز to title construction would
+# rename every size product and change its Product ID. Size records are
+# stamped kind=سایز with the size as label instead (see _product).
+_VARIANT_KIND = r'(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)'
+_VARIANT_LIST_KIND = r'(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم)'
+# A mixed assortment box (جور/میکس/ترکیبی) is one product, not selectable
+# variants: expansion is suppressed for it.
+_ASSORTMENT_MIXED = re.compile(r'(?<!\w)(?:جور|میکس|ترکیبی)(?!\w)', re.I)
 _VARIANT_LIST_LABEL = re.compile(
-    rf'{_VARIANT_KIND}[\s\u200c]*(?:های|ها)\s*[:：]?\s*'
+    rf'{_VARIANT_LIST_KIND}[\s\u200c]*(?:های|ها)\s*[:：]?\s*'
     r'(?:(?:موجود|در\s*دسترس|available)\s*[:：]?\s*)?(.+)', re.I)
 _VARIANT_PARENTHETICAL = re.compile(
-    rf'(?:در\s*\d+\s*)?{_VARIANT_KIND}[\s\u200c]*[（(]([^()]+)[)）]', re.I)
+    rf'(?:در\s*\d+\s*)?{_VARIANT_LIST_KIND}[\s\u200c]*[（(]([^()]+)[)）]', re.I)
 _KNOWN_VARIANT_SUFFIXES = (
     'سیب موز', 'سبزیجات', 'آناناس', 'آلبالو', 'پرتقال', 'انبه', 'انار', 'هلو',
     'مرغ', 'گوشت', 'قارچ', 'پنیر', 'شکلات', 'تند', 'مخلوط',
@@ -138,7 +149,9 @@ Copy each complete product title exactly as written, including size, flavor and 
 Emojis are decorative, including before Latin titles. Read through blank lines and dividers.
 Assign facts only within the same product block.
 
-Each record MUST use exactly these keys: name, brand, category, variant, currency,
+Each record MUST use exactly these keys: name, brand, category, base_name,
+variant_kind, variant_label, price_scope, consumer_price_scope, stock_scope,
+variant_list_complete, unnamed_variant_count, assortment_mixed, currency,
 packaging, volume, weight, stock_status, description, review_reason, sale_price,
 unit_price, package_price, consumer_price, consumer_package_price, package_count,
 minimum_order_quantity, confidence, needs_review. The complete product title goes
@@ -146,13 +159,31 @@ in name — never title or product_name. volume and weight are strings with unit
 (for example "500 g" or "1 L") or null. stock_status is "In Stock", "Out of Stock"
 or "Unknown".
 
-Return separate records for named flavors, colors and models, including bare comma lists
-directly after a title. Apply shared facts to all listed variants and specific facts only to
-their named variant. A stated number of flavors without names does not identify variants.
+Return separate records for named flavors, colors, themes/designs and models,
+including bare comma lists directly after a title. Apply shared facts to all listed
+variants and specific facts only to their named variant. base_name is the product
+name without the variant. variant_kind is one of طعم, رنگ, طرح, مدل, سایز, نوع
+(مزه means طعم, تم means طرح) or null. variant_label is this record's variant
+(for example انبه), or null when no variant is named. A stated number of flavors
+without names does not identify variants: keep one record, set
+variant_list_complete false and unnamed_variant_count to the stated number, and
+never invent variant names. When named variants are fewer than a stated count,
+variant_list_complete is false and unnamed_variant_count is the remainder.
+جور, میکس or ترکیبی is a mixed assortment, not selectable variants: keep one
+record and set assortment_mixed true.
+
+price_scope records how the supplier price is stated: "shared" when one price
+covers all variants, "variant" when this variant has its own stated price,
+"subset" when a price line names a subset including this variant, "unknown"
+when the layout is ambiguous. consumer_price_scope is the same for the consumer
+price. stock_scope is "shared", "variant" or "unknown" for the stock statement;
+«فقط طعم انار موجود» means only that flavor is in stock. Never assume variants
+share a price the post does not state as shared.
 For repeated size/count blocks with separate prices, never skip a middle size or its prices.
 Return every block with its own prices,
-measurement and count, even when the title appears once. Keep the title and use variant,
-volume, weight and package_count to distinguish the offers.
+measurement and count, even when the title appears once. Keep the title and use
+variant_kind سایز with the size as variant_label, plus volume, weight and
+package_count, to distinguish the offers.
 
 Brand is the manufacturer name on the product, for example روژین، تحفه or تیمز.
 It is usually a word in the product title. Copy it to brand when the message
@@ -182,11 +213,16 @@ Supplier post as JSON-quoted text:
 # Limit generation to fields consumed by the adapter. Google may omit optional values.
 _FIELDS = {
     **{key: {"type": "STRING", "nullable": True} for key in (
-        'brand', 'category', 'variant', 'currency', 'packaging', 'volume', 'weight',
+        'brand', 'category', 'base_name', 'variant_kind', 'variant_label',
+        'price_scope', 'consumer_price_scope', 'stock_scope',
+        'currency', 'packaging', 'volume', 'weight',
         'stock_status', 'description', 'review_reason')},
     **{key: {"type": "INTEGER", "nullable": True} for key in (
+        'unnamed_variant_count',
         'sale_price', 'unit_price', 'package_price', 'consumer_price',
         'consumer_package_price', 'package_count', 'minimum_order_quantity')},
+    **{key: {"type": "BOOLEAN", "nullable": True} for key in (
+        'variant_list_complete', 'assortment_mixed')},
     'name': {"type": "STRING"},
     'confidence': {"type": "NUMBER", "minimum": 0, "maximum": 1},
     'needs_review': {"type": "BOOLEAN"},
@@ -279,6 +315,8 @@ def _clean_variant(value):
                 return tail
             return ''
     text = _strip_variant_prefix(text)
+    if text in {'جور', 'میکس', 'ترکیبی'}:
+        return ''
     if not text or _VARIANT_LIST_LABEL.search(text) or re.fullmatch(
             rf'(?:در\s*)?\d+\s*{_VARIANT_KIND}(?:\s+(?:موجود|مختلف|متنوع))?', _label_text(text)):
         return ''
@@ -296,7 +334,7 @@ def _explicit_variant(text):
         return _clean_variant(tail) if tail else ''
     if re.search(rf'(?:در\s*\d+\s*)?{_VARIANT_KIND}\s+(?:متفاوت|مختلف|متنوع)\b', text, re.I):
         return ''
-    match = re.search(rf'(?:با\s*)?{_VARIANT_KIND}\s*[:：]?\s*([^،,؛;\n]+)', text, re.I)
+    match = re.search(rf'(?:با\s*)?{_VARIANT_LIST_KIND}\s*[:：]?\s*([^،,؛;\n]+)', text, re.I)
     if not match:
         return ''
     value = _VARIANT_TRAILING_DETAILS.sub('', match.group(1)).strip(' :،,؛;*-–—')
@@ -421,8 +459,241 @@ def _variant_consumer_prices(source_context, variants):
     return result
 
 
+_PRICE_SCOPES = {'shared', 'variant', 'subset', 'unknown'}
+_STOCK_SCOPES = {'shared', 'variant', 'unknown'}
+
+
+def _valid_scope(value, allowed):
+    scope = str(value or '').strip().casefold()
+    return scope if scope in allowed else ''
+
+
+def _assortment_mixed_text(text):
+    return bool(_ASSORTMENT_MIXED.search(_label_text(text)))
+
+
+def _stated_variant_count(text, kind=''):
+    """Stated variant total («در ۶ طعم») and its raw kind, never invented names."""
+    wanted = normalize_variant_kind(kind)
+    counts = []
+    raw_kind = ''
+    for match in re.finditer(
+            rf'(?<!\d)(\d{{1,3}})\s*({_VARIANT_KIND})(?=$|[^\w])', _label_text(text), re.I):
+        if wanted and normalize_variant_kind(match.group(2)) != wanted:
+            continue
+        counts.append(int(match.group(1)))
+        raw_kind = raw_kind or match.group(2)
+    return (max(counts) if counts else 0), raw_kind
+
+
+def _only_available_variants(context, variants):
+    """«فقط طعم انار موجود» — the named variants that alone are in stock."""
+    for line in context:
+        text = _label_text(line)
+        if not re.search(r'(?<!\w)فقط(?!\w)', text):
+            continue
+        if explicit_stock_status(line) != 'Available':
+            continue
+        mentions = _variant_mentions(line, variants) if variants else []
+        if mentions:
+            return mentions
+    return []
+
+
+def _only_available_label(context):
+    """Single named variant in a «فقط طعم X موجود» line, with its raw kind."""
+    for line in context:
+        text = _label_text(line)
+        match = re.search(
+            rf'(?<!\w)فقط\s+(?:({_VARIANT_LIST_KIND})\s+)?(.+?)\s+'
+            r'(?:موجود|هستش|هست|داریم)(?=$|[^\w])', text, re.I)
+        if not match or explicit_stock_status(line) != 'Available':
+            continue
+        label = _clean_variant(match.group(2))
+        if label and len(label.split()) <= 4 and not re.search(
+                r'قیمت|تومان|تومن|ریال|کارتن|باکس|بسته', label):
+            return label, match.group(1) or ''
+    return '', ''
+
+
+def _price_scope_evidence(context, variants, price_kind):
+    """Deterministic price scope per variant from the post's own price lines.
+
+    A price line naming one variant is variant scope, naming some is subset,
+    naming all or none is shared. A variant left without a price while its
+    siblings have scoped prices, or a line carrying several amounts for named
+    variants, is ambiguous: unknown, never assumed shared.
+    """
+    if price_kind == 'consumer':
+        roles = ((_CONSUMER_PRICE_LABEL, False), (_CONSUMER_PACKAGE_PRICE_LABEL, False))
+    else:
+        roles = ((_UNIT_PRICE_LABEL, False), (_PACKAGE_PRICE_LABEL, True),
+                 (_SUPPLIER_SALE_LABEL, False), (None, False))
+    keys = [_title_identity(variant) for variant in variants]
+    role_scopes = []
+    for pattern, package in roles:
+        evidence = {key: [] for key in keys}
+        scoped_keys = set()
+        any_evidence = False
+        for line in context:
+            if pattern is None:
+                # Unlabeled supplier amount: a تومان/قیمت line with an amount
+                # and no role label. Consumer lines are not supplier evidence.
+                text = _label_text(line)
+                if _CONSUMER_PRICE_LABEL.search(text) or list(_price_labels(text)):
+                    continue
+                if not re.search(r'قیمت|تومان|تومن|ریال', text):
+                    continue
+                amounts = {int(re.sub(r'\D', '', raw)) for raw in
+                           _PRICE_NUMBER.findall(strip_measurement_tokens(text))}
+                amounts = {amount for amount in amounts if amount >= 1000}
+            else:
+                amounts = _labeled_amounts(line, pattern, skip_leading_package_count=package)
+            if price_kind == 'consumer' and re.search(
+                    r'بدون\s*(?:قیمت\s*)?(?:مصرف|خرده)|قیمت\s*(?:مصرف\s*(?:کننده)?|خرده\s*فروشی)\s*'
+                    r'(?:ندارد|نداره|نیست|ثبت\s*نشده|وجود\s*ندارد)', line):
+                amounts = amounts or {0}
+            if not amounts:
+                continue
+            any_evidence = True
+            mentions = _variant_mentions(line, variants)
+            if len(amounts) > 1 and mentions:
+                targets, scope = mentions, 'unknown'
+            elif not mentions or len(mentions) == len(keys):
+                targets, scope = keys, 'shared'
+            elif len(mentions) == 1:
+                targets, scope = mentions, 'variant'
+            else:
+                targets, scope = mentions, 'subset'
+            if scope != 'shared':
+                scoped_keys.update(targets)
+            for key in targets:
+                for amount in amounts:
+                    evidence[key].append((scope, amount))
+        resolved = {}
+        for key in keys:
+            entries = evidence[key]
+            if not entries:
+                resolved[key] = ('unknown', True) if (any_evidence and scoped_keys) else (None, False)
+                continue
+            classes = {scope for scope, _amount in entries}
+            if 'unknown' in classes:
+                resolved[key] = ('unknown', True)
+                continue
+            specific = classes - {'shared'}
+            if not specific:
+                # Several distinct unnamed amounts cannot be assigned to
+                # variants: ambiguous layout, never assumed shared.
+                shared_amounts = {amount for scope, amount in entries if scope == 'shared'}
+                resolved[key] = (('unknown', True) if len(shared_amounts) > 1
+                                 else ('shared', False))
+                continue
+            specific_amounts = {amount for scope, amount in entries if scope in specific}
+            if len(specific) > 1 and len(specific_amounts) > 1:
+                resolved[key] = ('unknown', True)
+            elif 'subset' in specific:
+                resolved[key] = ('subset', False)
+            else:
+                resolved[key] = ('variant', False)
+        role_scopes.append(resolved)
+    result = {}
+    for key in keys:
+        scopes = [resolved[key][0] for resolved in role_scopes if resolved[key][0]]
+        ambiguous = any(resolved[key][1] for resolved in role_scopes)
+        if not scopes:
+            result[key] = (None, False)
+            continue
+        specific = {scope for scope in scopes if scope in {'variant', 'subset'}}
+        if specific:
+            # A variant/subset-scoped unit price is the supplier price fact;
+            # a shared or missing package line does not widen it.
+            result[key] = ('subset' if 'subset' in specific else 'variant', False)
+        elif 'unknown' in scopes:
+            result[key] = ('unknown', True)
+        else:
+            result[key] = ('shared', ambiguous and False)
+    return result
+
+
+def _stock_evidence(context, variants):
+    """Deterministic stock status + scope per variant from the post's lines."""
+    keys = [_title_identity(variant) for variant in variants]
+    entries = {key: [] for key in keys}
+    only = _only_available_variants(context, variants)
+    for line in context:
+        status = explicit_stock_status(line)
+        if status == 'Unknown':
+            continue
+        mentions = _variant_mentions(line, variants)
+        if only and re.search(r'(?<!\w)فقط(?!\w)', _label_text(line)):
+            for key in keys:
+                entries[key].append(
+                    ('Available' if key in only else 'Out of Stock', 'variant'))
+            continue
+        if mentions:
+            for key in mentions:
+                entries[key].append((status, 'variant'))
+        else:
+            for key in keys:
+                entries[key].append((status, 'shared'))
+    result = {}
+    for key in keys:
+        scoped = [status for status, scope in entries[key] if scope == 'variant']
+        shared = [status for status, scope in entries[key] if scope == 'shared']
+        chosen, scope = (scoped, 'variant') if scoped else (shared, 'shared')
+        if not chosen:
+            result[key] = (None, 'unknown', False)
+        elif len(set(chosen)) > 1:
+            result[key] = ('Unknown', 'unknown', True)
+        else:
+            result[key] = (chosen[0], scope, False)
+    return result
+
+
+def _base_name_from_title(name, label='', raw_kind=''):
+    """Product name without its variant/count wording; title itself untouched."""
+    text = re.sub(r'\s+', ' ', str(name or '')).strip()
+    parenthetical = _VARIANT_PARENTHETICAL.search(text)
+    if parenthetical and len(_split_variant_value(parenthetical.group(1))) > 1:
+        text = text[:parenthetical.start()].rstrip(' :：،,;')
+    text = re.sub(
+        rf'\s*(?:در\s*)?\d{{1,3}}\s*{_VARIANT_KIND}'
+        r'(?:\s+(?:متفاوت|مختلف|متنوع|موجود))?'
+        r'(?:\s+(?:جور|میکس|ترکیبی))?\s*$', '', text, flags=re.I).strip()
+    if label:
+        label_pattern = re.escape(str(label)).replace(r'\ ', r'\s+')
+        kind_pattern = rf'(?:{_VARIANT_KIND}\s+)?' if raw_kind else rf'(?:{_VARIANT_LIST_KIND}\s+)?'
+        stripped = re.sub(rf'\s+{kind_pattern}{label_pattern}\s*$', '', text, flags=re.I)
+        if stripped.strip():
+            text = stripped.strip(' :：،,;')
+    text = re.sub(r'\s+(?:جور|میکس|ترکیبی)\s*$', '', text).strip(' :：،,;')
+    return text or str(name or '').strip()
+
+
+def _variant_kind_evidence(name, context, model_kind='', label=''):
+    """Stored (normalized) kind from the model or the post's own marker."""
+    kind = normalize_variant_kind(model_kind)
+    if kind:
+        return kind
+    patterns = [
+        rf'(?:در\s*\d+\s*)({_VARIANT_KIND})(?=$|[^\w])',
+        rf'({_VARIANT_LIST_KIND})[\s\u200c]*(?:های|ها)(?=$|[^\w])',
+        rf'فقط\s+({_VARIANT_LIST_KIND})(?=$|[^\w])',
+        rf'({_VARIANT_LIST_KIND})[\s\u200c]*[（(]',
+    ]
+    if label:
+        label_pattern = re.escape(_label_text(label)).replace(r'\ ', r'\s+')
+        patterns.append(rf'({_VARIANT_LIST_KIND})\s+{label_pattern}(?=$|[^\w])')
+    for text in [name, *context]:
+        for pattern in patterns:
+            match = re.search(pattern, _label_text(text), re.I)
+            if match:
+                return normalize_variant_kind(match.group(1))
+    return ''
+
+
 def _variant_marker_kind(value):
-    match = re.search(r'(?:در\s*\d+\s*)?(طعم|مزه|رنگ|مدل|نوع)', str(value or ''), re.I)
+    match = re.search(r'(?:در\s*\d+\s*)?(طعم|مزه|رنگ|مدل|نوع|طرح|تم)', str(value or ''), re.I)
     return match.group(1) if match else ''
 
 
@@ -431,7 +702,7 @@ def _variant_base_title(value):
     parenthetical = _VARIANT_PARENTHETICAL.search(text)
     if parenthetical and len(_split_variant_value(parenthetical.group(1))) > 1:
         return text[:parenthetical.start()].rstrip(' :：،,;')
-    single = re.search(r'\s*(طعم|مزه|رنگ|مدل|نوع)\s*[:：]?\s*([^\n]+)$', text, re.I)
+    single = re.search(r'\s*(طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s*[:：]?\s*([^\n]+)$', text, re.I)
     if single and _clean_variant(single.group(2)):
         return text[:single.start()].rstrip(' :：،,;')
     return text
@@ -653,7 +924,7 @@ def _source_title_context(source_title, content, source_titles=(), ambiguous=Fal
     }
     context = [lines[start]]
     detail_terms = re.compile(
-        r'(?:\bدر\s*(?:کارتن|کارتون|باکس|بسته)|عدد|تعداد|تایی|ع|طعم|رنگ|'
+        r'(?:\bدر\s*(?:کارتن|کارتون|باکس|بسته)|عدد|تعداد|تایی|ع|طعم|مزه|رنگ|طرح|تم|سایز|جور|میکس|ترکیبی|'
         r'درجه|کیفی(?:ت)?|عالی|ویژه|اصالت|'
         r'لیتری|گرمی|میل|مصرف|فروش|قیمت|دونه|دانه|واحد|باکس|کارتن|بسته)', re.I)
     footer = re.compile(r'(?:https?://|آدرس|شعبه\s*[۱۲12]?|ثبت\s*سفارش|خرید\s*(?:آنلاین|حضوری))', re.I)
@@ -810,7 +1081,8 @@ def _product(item, content, channel, source_titles=()):
     explicit_volume = extract_measurement(name, 'volume')
     explicit_weight = extract_measurement(name, 'weight')
     measurement_review_reasons = []
-    variant_value = item.get('variation_type') or item.get('variant') or ''
+    variant_value = (item.get('variant_label') or item.get('variation_type')
+                     or item.get('variant') or '')
     variation_type = _explicit_variant(name) or _clean_variant(variant_value)
     source_title, ambiguous_source_title = _source_title_evidence(name, content, variant_value)
     source_title_verified = bool(source_title)
@@ -1141,6 +1413,103 @@ def _product(item, content, channel, source_titles=()):
         'needs_review': review,
         'review_reason': '; '.join(dict.fromkeys(x for x in reasons if x)),
     }
+    # Variant V1 stamping. Deterministic source evidence wins over the model
+    # for kind/scopes/stock; the model fills gaps only. Title construction and
+    # variation_type (Product ID identity) are untouched: stored kind is
+    # normalized (مزه→طعم, تم→طرح) and a size label never enters the title.
+    variant_context = source_context or [line.strip() for line in str(content or '').splitlines()
+                                         if line.strip()]
+    mixed = bool(item.get('assortment_mixed')) or _assortment_mixed_text(
+        '\n'.join([name, *variant_context]))
+    kind = 'سایز' if size_block else _variant_kind_evidence(
+        name, variant_context, item.get('variant_kind'), variation_type)
+    if size_block:
+        label = explicit_volume or explicit_weight or str(
+            item.get('volume') or item.get('weight') or '').strip()
+    elif mixed:
+        label = ''
+    else:
+        label = variation_type
+        if not label:
+            only_label, _only_kind = _only_available_label(variant_context)
+            label = only_label
+    if size_block:
+        base_name = source_title[0] if source_title else name
+    elif source_title and variants:
+        base_name = _base_name_from_title(_variant_base_title(source_title[0]), label)
+    elif str(item.get('base_name') or '').strip() and not source_title_verified:
+        base_name = _base_name_from_title(str(item['base_name']).strip(), label)
+    else:
+        base_name = _base_name_from_title(name, label, _variant_marker_kind(name))
+    stated_count, _stated_kind = _stated_variant_count(
+        '\n'.join([name, *variant_context]), kind)
+    named_count = len(variants) or (1 if label else 0)
+    if stated_count:
+        unnamed_count = max(0, stated_count - named_count)
+        list_complete = named_count >= stated_count
+    else:
+        try:
+            unnamed_count = max(0, _count(item.get('unnamed_variant_count')))
+        except GeminiError:
+            unnamed_count = 0
+        list_complete = item.get('variant_list_complete') is not False and not unnamed_count
+    price_scope = _valid_scope(item.get('price_scope'), _PRICE_SCOPES) or 'unknown'
+    consumer_scope = _valid_scope(item.get('consumer_price_scope'), _PRICE_SCOPES) or 'unknown'
+    stock_scope = _valid_scope(item.get('stock_scope'), _STOCK_SCOPES) or 'unknown'
+    scope_ambiguous = False
+    if mixed:
+        price_scope = consumer_scope = stock_scope = 'unknown'
+    elif size_block:
+        price_scope = 'variant'
+        consumer_scope = 'variant' if consumer > 0 else 'unknown'
+        stock_scope = 'variant' if product['stock_status'] != 'Unknown' else 'unknown'
+        # A stock line inside this size's own block is variant-scope evidence.
+        stock_status, _scope, _amb = _stock_evidence(source_context, [label or name]).get(
+            _title_identity(label or name), (None, 'unknown', False))
+        if stock_status:
+            product['stock_status'] = stock_status
+            stock_scope = 'variant'
+    else:
+        scope_variants = variants if len(variants) > 1 else ([label] if label else [])
+        if scope_variants:
+            key = _title_identity(label)
+            if key not in {_title_identity(variant) for variant in scope_variants}:
+                key = _title_identity(scope_variants[0])
+            supplier_scope, scope_ambiguous = _price_scope_evidence(
+                variant_context, scope_variants, 'supplier').get(key, (None, False))
+            if supplier_scope:
+                price_scope = supplier_scope
+            consumer_evidence, _camb = _price_scope_evidence(
+                variant_context, scope_variants, 'consumer').get(key, (None, False))
+            if consumer_evidence:
+                consumer_scope = consumer_evidence
+            elif consumer <= 0:
+                consumer_scope = 'unknown'
+            stock_status, evidence_scope, stock_ambiguous = _stock_evidence(
+                variant_context, scope_variants).get(key, (None, 'unknown', False))
+            if stock_status:
+                product['stock_status'] = stock_status
+                stock_scope = evidence_scope
+            elif stock_ambiguous:
+                product['stock_status'] = 'Unknown'
+                stock_scope = 'unknown'
+    if len(variants) > 1 and price_scope == 'unknown' and not mixed:
+        product['needs_review'] = True
+        reason = 'variant price scope is ambiguous'
+        if reason not in product['review_reason']:
+            product['review_reason'] = '; '.join(
+                part for part in (product['review_reason'], reason) if part)
+    product.update({
+        'base_name': base_name,
+        'variant_kind': kind,
+        'variant_label': label,
+        'price_scope': price_scope,
+        'consumer_price_scope': consumer_scope,
+        'stock_scope': stock_scope,
+        'variant_list_complete': bool(list_complete),
+        'unnamed_variant_count': unnamed_count,
+        'assortment_mixed': mixed,
+    })
     if sale <= 0:
         product['needs_review'] = True
     return product
@@ -1161,6 +1530,7 @@ def _dedupe_extracted_products(products):
         key = (
             canonical_name_key(product.get("name")),
             _title_identity(_clean_variant(product.get("variation_type"))),
+            _title_identity(_clean_variant(product.get("variant_label"))),
             product.get("volume") or "",
             product.get("weight") or "",
             product.get("package_count") or "",
@@ -1174,6 +1544,64 @@ def _dedupe_extracted_products(products):
     return deduped
 
 
+
+def _stamp_sibling_variant_scopes(products, content):
+    """Recompute scopes when the model returned sibling records separately.
+
+    One record alone cannot tell a variant-scoped price line from a shared
+    one; with every sibling label known, the post's price/stock lines can.
+    """
+    families = {}
+    for product in products:
+        if product.get('assortment_mixed') or not product.get('variant_label') \
+                or not product.get('variant_kind') or not product.get('base_name') \
+                or product['variant_kind'] == 'سایز':
+            # Size blocks already carry variant scope from their own block.
+            continue
+        dims = () if product['variant_kind'] == 'سایز' else (
+            product.get('volume') or '', product.get('weight') or '',
+            product.get('package_count') or '')
+        key = (canonical_name_key(product['base_name']), product['variant_kind'], dims)
+        families.setdefault(key, []).append(product)
+    context = [line.strip() for line in str(content or '').splitlines() if line.strip()]
+    for members in families.values():
+        labels = []
+        for product in members:
+            if product['variant_label'] not in labels:
+                labels.append(product['variant_label'])
+        if len(labels) < 2:
+            continue
+        supplier = _price_scope_evidence(context, labels, 'supplier')
+        consumer = _price_scope_evidence(context, labels, 'consumer')
+        stock = _stock_evidence(context, labels)
+        stated_count, _kind = _stated_variant_count(
+            '\n'.join(context), members[0]['variant_kind'])
+        for product in members:
+            key = _title_identity(product['variant_label'])
+            scope, _amb = supplier.get(key, (None, False))
+            if scope:
+                product['price_scope'] = scope
+                if scope == 'unknown':
+                    product['needs_review'] = True
+                    reason = 'variant price scope is ambiguous'
+                    if reason not in product['review_reason']:
+                        product['review_reason'] = '; '.join(
+                            part for part in (product['review_reason'], reason) if part)
+            scope, _amb = consumer.get(key, (None, False))
+            if scope:
+                product['consumer_price_scope'] = scope
+            status, stock_scope, stock_ambiguous = stock.get(key, (None, 'unknown', False))
+            if status:
+                product['stock_status'] = status
+                product['stock_scope'] = stock_scope
+            elif stock_ambiguous:
+                product['stock_status'] = 'Unknown'
+                product['stock_scope'] = 'unknown'
+            if stated_count:
+                product['unnamed_variant_count'] = max(0, stated_count - len(labels))
+                product['variant_list_complete'] = len(labels) >= stated_count
+    return products
+
 def parse_message_products(response_text, content, channel):
     items = _array(response_text)
     source_titles = []
@@ -1182,7 +1610,8 @@ def parse_message_products(response_text, content, channel):
             or item.get('title') or item.get('product_title'))
         if not isinstance(name, str) or not name.strip():
             continue
-        variant = item.get('variation_type') or item.get('variant') or ''
+        variant = (item.get('variant_label') or item.get('variation_type')
+                   or item.get('variant') or '')
         source_title, _ambiguous = _source_title_evidence(name.strip(), content, variant)
         if source_title and source_title not in source_titles:
             source_titles.append(source_title)
@@ -1195,10 +1624,17 @@ def parse_message_products(response_text, content, channel):
         if (blocks and not _listed_source_variants(context)
                 and all(_title_identity(item.get('name') or item.get('product_name')
                                 or item.get('title') or item.get('product_title')) == _title_identity(title[0])
-                        and not (item.get('variant') or item.get('variation_type')) for item in items)):
+                        and not (item.get('variant') or item.get('variation_type')
+                                 or (item.get('variant_label')
+                                     and normalize_variant_kind(item.get('variant_kind')) != 'سایز'
+                                     and not extract_measurement(
+                                         str(item.get('variant_label')), 'volume')
+                                     and not extract_measurement(
+                                         str(item.get('variant_label')), 'weight')))
+                        for item in items)):
             represented = [_matching_size_block(blocks, item) for item in items]
             title_only = len(items) == 1 and not items[0].get('needs_review') and not any(
-                items[0].get(field) for field in ('volume', 'weight', 'variant', 'variation_type',
+                items[0].get(field) for field in ('volume', 'weight', 'variant', 'variant_label', 'variation_type',
                 'unit_price', 'package_price', 'sale_price', 'carton_price', 'price', 'wholesale_price'))
             if all(represented) or title_only:
                 template = items[0]
@@ -1218,12 +1654,15 @@ def parse_message_products(response_text, content, channel):
     groups = {}
     for item in items:
         product = _product(item, content, channel, source_titles)
-        raw_variant_hint = item.get('variation_type') or item.get('variant') or product.get('variation_type')
+        raw_variant_hint = (item.get('variant_label') or item.get('variation_type')
+                            or item.get('variant') or product.get('variation_type'))
         source_title, ambiguous = _source_title_evidence(product['name'], content, raw_variant_hint)
         variant_hint = _clean_variant(raw_variant_hint)
         context = _source_title_context(
             source_title, content, source_titles, ambiguous, variant_hint)
         variants = _listed_source_variants(context, variant_hint)
+        # Mixed assortments are grouped too, then collapsed below: a
+        # جور/میکس/ترکیبی box is one product even if the model split it.
         if variants:
             key = source_title[0]
             groups.setdefault(key, {
@@ -1238,6 +1677,22 @@ def parse_message_products(response_text, content, channel):
     # Expand every explicit variant list. Preserve model-returned fields per variant;
     # only missing variants inherit shared listing fields from a prototype.
     for group in groups.values():
+        if (any(product.get('assortment_mixed') for product in group['products'])
+                or _assortment_mixed_text(group.get('base_title') or '')
+                or _assortment_mixed_text('\n'.join(group['source_context']))):
+            single = dict(group['products'][0])
+            single['assortment_mixed'] = True
+            single['variant_label'] = ''
+            if single.get('variation_type') in {'جور', 'میکس', 'ترکیبی'}:
+                single['variation_type'] = ''
+            stated_count, _kind = _stated_variant_count(
+                '\n'.join([group.get('base_title') or ''] + list(group['source_context'])))
+            if stated_count:
+                single['unnamed_variant_count'] = max(
+                    0, stated_count - len(group['variants']))
+                single['variant_list_complete'] = len(group['variants']) >= stated_count
+            products.append(single)
+            continue
         prototype = group['products'][0]
         by_variant_item = {}
         for product, item in zip(group['products'], group['items']):
@@ -1246,24 +1701,77 @@ def parse_message_products(response_text, content, channel):
                 by_variant_item.setdefault(variant_key, item)
         consumer_prices = _variant_consumer_prices(
             group['source_context'], group['variants'])
-        variant_kind = next((kind for line in group['source_context']
-                             for kind in [_variant_marker_kind(line)] if kind), '')
+        # Raw marker kind builds the title exactly as before (مزه/تم stay in
+        # the title); the stored kind is normalized (طعم/طرح).
+        raw_kind = next((kind for line in group['source_context']
+                         for kind in [_variant_marker_kind(line)] if kind), '')
+        supplier_scopes = _price_scope_evidence(
+            group['source_context'], group['variants'], 'supplier')
+        consumer_scopes = _price_scope_evidence(
+            group['source_context'], group['variants'], 'consumer')
+        stock_evidence = _stock_evidence(group['source_context'], group['variants'])
+        stored_kind = normalize_variant_kind(raw_kind)
+        stated_count, _stated_kind = _stated_variant_count(
+            '\n'.join(group['source_context']), stored_kind)
         for variant in group['variants']:
             variant_key = _title_identity(variant)
-            source_item = dict(by_variant_item.get(variant_key) or group['items'][0])
+            own_item = by_variant_item.get(variant_key)
+            source_item = dict(own_item or group['items'][0])
             source_item['variation_type'] = variant
+            source_item['variant_label'] = variant
+            if stored_kind:
+                source_item['variant_kind'] = stored_kind
             source_item['name'] = _source_title_for_variant(
-                group.get('base_title'), variant, variant_kind)
+                group.get('base_title'), variant, raw_kind)
             expanded = _product(source_item, content, channel, source_titles)
             expanded['variation_type'] = variant
             expanded['name'] = _title_for_variant(
-                expanded['name'], group.get('base_title'), variant, variant_kind)
+                expanded['name'], group.get('base_title'), variant, raw_kind)
+            expanded['base_name'] = _base_name_from_title(
+                _variant_base_title(group.get('base_title')), variant)
+            expanded['variant_kind'] = stored_kind or expanded.get('variant_kind') or ''
+            expanded['variant_label'] = variant
+            expanded['assortment_mixed'] = False
+            if stated_count:
+                expanded['unnamed_variant_count'] = max(
+                    0, stated_count - len(group['variants']))
+                expanded['variant_list_complete'] = (
+                    len(group['variants']) >= stated_count)
+            supplier_scope, _amb = supplier_scopes.get(variant_key, (None, False))
+            if supplier_scope:
+                expanded['price_scope'] = supplier_scope
+            consumer_scope, _camb = consumer_scopes.get(variant_key, (None, False))
+            if consumer_scope:
+                expanded['consumer_price_scope'] = consumer_scope
+            stock_status, stock_scope, stock_ambiguous = stock_evidence.get(
+                variant_key, (None, 'unknown', False))
+            if stock_status:
+                expanded['stock_status'] = stock_status
+                expanded['stock_scope'] = stock_scope
+            elif stock_ambiguous:
+                expanded['stock_status'] = 'Unknown'
+                expanded['stock_scope'] = 'unknown'
+            elif own_item is None:
+                # An omitted variant inherits shared listing fields from the
+                # prototype, but not its stock: no shared stock statement in
+                # the post means this variant's stock is unknown.
+                expanded['stock_status'] = 'Unknown'
+                expanded['stock_scope'] = 'unknown'
+            if expanded.get('price_scope') == 'unknown':
+                expanded['needs_review'] = True
+                reason = 'variant price scope is ambiguous'
+                if reason not in expanded['review_reason']:
+                    expanded['review_reason'] = '; '.join(
+                        part for part in (expanded['review_reason'], reason) if part)
             if consumer_prices is not None:
                 consumer = consumer_prices.get(variant_key, 0)
                 expanded['consumer_price'] = consumer or None
                 expanded['actual_price'] = consumer or None
+                if not consumer and not consumer_scope:
+                    expanded['consumer_price_scope'] = 'unknown'
             products.append(expanded)
-    products = _dedupe_extracted_products(products)
+    products = _dedupe_extracted_products(
+        _stamp_sibling_variant_scopes(products, content))
     if len(products) == 1:
         source_stock = explicit_stock_status(content)
         if source_stock != 'Unknown':

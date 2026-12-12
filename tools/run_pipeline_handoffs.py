@@ -5,6 +5,7 @@ use the synthetic replay suite, which mocks every external write instead.
 """
 import argparse
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -213,8 +214,14 @@ def run_worker(stop_event: threading.Event | None = None, *, once: bool = False)
             queue.set_worker_state(worker_id, 'idle')
             worked = False
             if USE_SHEETS:
-                queue.batch()
-                worked = run_durable_handoff(queue, worker_id=worker_id)
+                try:
+                    queue.batch()
+                    worked = run_durable_handoff(queue, worker_id=worker_id)
+                except sqlite3.OperationalError:
+                    # Retryable WordPress state conflict; keep the worker alive.
+                    print('Pipeline worker state conflict; retrying shortly', file=sys.stderr)
+                    stop_event.wait(2)
+                    continue
             if once:
                 break
             if not worked:
@@ -244,19 +251,37 @@ def run_on_demand_worker(stop_event=None, *, once=False):
             try:queue.heartbeat_worker(worker_id)
             except Exception:pass
     heartbeat_thread=threading.Thread(target=heartbeat,daemon=True,name='active-worker-heartbeat');heartbeat_thread.start()
+    failures=0
     try:
         while not stop_event.is_set():
-            queue.batch()
-            worked=run_durable_handoff(queue,worker_id=worker_id)
-            if once:break
-            if not worked:
-                due=next_work_at(queue)
-                if due is None or due-time.time()>20:break
-                stop_event.wait(2)
+            try:
+                queue.batch()
+                worked=run_durable_handoff(queue,worker_id=worker_id)
+                if once:break
+                if not worked:
+                    due=next_work_at(queue)
+                    if due is None or due-time.time()>20:break
+                    stop_event.wait(2)
+                failures=0
+            except sqlite3.OperationalError:
+                # WordPress-backed state uses optimistic concurrency: a 409
+                # ("state changed; retry") is expected under concurrent writes
+                # and must not kill the on-demand worker, or queued supplier
+                # messages sit unprocessed until an unrelated wake. Retry the
+                # whole pass with bounded exponential backoff; the durable
+                # queue makes re-running batch()/handoff safe.
+                failures+=1
+                if failures>10:raise
+                delay=min(30,0.5*(2**(failures-1)))
+                print(f'On-demand worker state conflict; retry {failures}/10 in {delay:g}s',file=sys.stderr)
+                if stop_event.wait(delay):break
     finally:
         heartbeat_stop.set();heartbeat_thread.join(timeout=2)
-        queue.set_worker_state(worker_id,'stopped')
-        if not schedule_on_wordpress(queue):print('WordPress wake schedule unconfirmed; host watchdog will retry',file=sys.stderr)
+        try:queue.set_worker_state(worker_id,'stopped')
+        except Exception:pass
+        try:
+            if not schedule_on_wordpress(queue):print('WordPress wake schedule unconfirmed; host watchdog will retry',file=sys.stderr)
+        except Exception:print('WordPress wake schedule failed; host watchdog will retry',file=sys.stderr)
         release_idle_memory()
 
 

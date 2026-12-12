@@ -191,7 +191,7 @@ def publish_shop(
         return {"ok": False, "pushed": False, "reason": "unconfigured"}
     with _publish_lock:
         if images_only:
-            result = _post_shop(url, secret, {"mode": "images", "token": secret})
+            result = _post_shop(url, secret, {"mode": "images"})
             if not result.get("ok"):
                 result["pushed"] = False
                 return result
@@ -200,7 +200,7 @@ def publish_shop(
             products = site_products(store)
             if products is None:
                 return {"ok": False, "pushed": False, "reason": "sheet unread"}
-            payload: dict[str, Any] = {"products": products, "catalog_complete": True, "token": secret}
+            payload: dict[str, Any] = {"products": products, "catalog_complete": True}
             settings = site_settings(store)
             if settings:
                 payload["settings"] = settings
@@ -214,12 +214,11 @@ def publish_shop(
             item = pending[0] if isinstance(pending[0], dict) else {}
             photo = _telegram_photo(str(item.get("file") or ""))
             if photo is None:
-                body = {"mode": "images", "token": secret, "skip": [item]}
+                body = {"mode": "images", "skip": [item]}
             else:
                 blob, mime = photo
                 body = {
                     "mode": "images",
-                    "token": secret,
                     "images": [{
                         "product": item.get("product"),
                         "file": item.get("file"),

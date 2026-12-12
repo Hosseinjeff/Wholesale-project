@@ -361,16 +361,17 @@ function shop_customer_orders(array $customer): array
 
 function shop_public_base(): string
 {
+    // Password-reset links carry a bearer token, so their origin comes
+    // only from configuration — never from the request Host header, which
+    // an attacker can spoof to point a victim's reset link at their own
+    // host. Unconfigured or non-https means reset mail is not sent.
     $config = shop_config();
     $explicit = trim((string) ($config['public_url'] ?? ''));
-    if ($explicit !== '') {
-        return rtrim($explicit, '/');
+    if ($explicit === '' || parse_url($explicit, PHP_URL_SCHEME) !== 'https'
+        || !is_string(parse_url($explicit, PHP_URL_HOST)) || parse_url($explicit, PHP_URL_HOST) === '') {
+        return '';
     }
-    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
-    $host = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
-    $dir = str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '')));
-    $dir = rtrim($dir, '/');
-    return ($https ? 'https' : 'http') . '://' . $host . $dir;
+    return rtrim($explicit, '/');
 }
 
 function shop_request_reset(string $email, string $role): string
@@ -379,7 +380,7 @@ function shop_request_reset(string $email, string $role): string
     if (!in_array($role, ['admin', 'customer'], true) || !shop_email_ok($email)) {
         return 'sent';
     }
-    if (!shop_mail_configured()) {
+    if (!shop_mail_configured() || shop_public_base() === '') {
         return 'unconfigured';
     }
     $table = $role === 'admin' ? 'admins' : 'customers';

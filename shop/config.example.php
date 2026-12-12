@@ -12,7 +12,8 @@ return [
     'notify_secret' => 'same-value-as-SHOP_NOTIFY_SECRET',
     // Public bot origin. Product photos from posts are loaded from /media/file/<id>.
     'media_base' => 'https://your-service.up.railway.app',
-    // Used in password-reset links. Empty means the current host.
+    // Used in password-reset links. Required (https): without it reset
+    // mail is not sent; the request Host header is never trusted.
     'public_url' => 'https://shop.example.com',
     'smtp' => [
         'host' => 'smtp.example.com',
