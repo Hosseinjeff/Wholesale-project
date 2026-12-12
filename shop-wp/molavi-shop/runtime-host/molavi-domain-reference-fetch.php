@@ -202,15 +202,43 @@ function molavi_domain_reference_fetch_attempt(int $size=100,?callable $progress
     $products=[];for($page=1;$page<=$pages;$page++)array_push($products,...($byPage[$page]??[]));
     if ($progress) $progress('validating',$pages,$pages,count($products),$total);
     if(count($products)!==$total)molavi_domain_fail('woocommerce_product_coverage_incomplete',503);
-    $ids=[];$skus=[];$currency=null;
+    $ids=[];$skus=[];$currency=null;$valid=[];$quarantined=[];
     foreach($products as $product){if(!is_array($product))molavi_domain_fail('woocommerce_product_invalid',503);
         $code=molavi_domain_reference_code($product);$id=(string)$product['id'];if(isset($ids[$id]))molavi_domain_fail('woocommerce_duplicate_product_id',503);$ids[$id]=true;
         $sku=(string)($product['sku']??'');if($sku!==''){$key=function_exists('mb_strtolower')?mb_strtolower(trim($sku),'UTF-8'):strtolower(trim($sku));
             if(isset($skus[$key]))molavi_domain_fail('woocommerce_duplicate_sku',503);$skus[$key]=true;}
+        // One product with a zero/missing/non-numeric effective price is
+        // quarantined with a receipt instead of aborting the whole
+        // catalog refresh; its price is never guessed or carried over.
+        // A previously active quarantined product therefore reconciles
+        // as removed (owner review), exactly like a delisted product.
+        $quarantine=molavi_domain_reference_price_quarantine($product['prices']??null);
+        if($quarantine!==null){
+            if($quarantine['currency']!==null){
+                if($currency!==null&&$quarantine['currency']!==$currency)molavi_domain_fail('woocommerce_currency_mismatch',503);
+                $currency=$quarantine['currency'];
+            }
+            $name=is_string($product['name']??null)?trim($product['name']):'';
+            $quarantined[]=['source_product_id'=>$id,'product_code'=>$code,
+                'product_name'=>function_exists('mb_substr')?mb_substr($name,0,200,'UTF-8'):substr($name,0,200),
+                'reason'=>$quarantine['reason'],'raw_price'=>$quarantine['raw_price']];
+            continue;
+        }
         [, $currentCurrency]=molavi_domain_reference_price($product['prices']??null);
         if($currency!==null&&$currentCurrency!==$currency)molavi_domain_fail('woocommerce_currency_mismatch',503);$currency=$currentCurrency;
+        $valid[]=$product;
     }
-    return molavi_domain_reference_candidate($products,$pages,(string)$currency,molavi_domain_now());
+    // Quarantine is for isolated defects only. Widespread invalid prices
+    // signal a source-format break, so fail closed and keep the previous
+    // snapshot behind the owner decision instead of publishing a hollow
+    // catalog: at most 10 products and at most 1% of the catalog.
+    $quarantineLimit=min(10,max(1,intdiv($total,100)));
+    if(!$valid||count($quarantined)>$quarantineLimit)
+        molavi_domain_fail('woocommerce_price_invalid_systemic',503,
+            ['quarantined_count'=>count($quarantined),'catalog_total'=>$total]);
+    if($quarantined)error_log('[molavi-native] reference_quarantine count='.count($quarantined)
+        .' codes='.implode(',',array_column($quarantined,'product_code')));
+    return molavi_domain_reference_candidate($valid,$pages,(string)$currency,molavi_domain_now(),$quarantined);
 }
 function molavi_domain_reference_fetch_products(int $size=100,?callable $progress=null,float $budgetSeconds=MOLAVI_REFERENCE_FETCH_BUDGET_SECONDS,?callable $clock=null,bool $persistCheckpoint=false,?int $memoryBudgetBytes=null): array {
     $checkpoint=$persistCheckpoint?molavi_domain_reference_checkpoint_load($size):['total'=>null,'pages'=>null,'rows'=>[]];

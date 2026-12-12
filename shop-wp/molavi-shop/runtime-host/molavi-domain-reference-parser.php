@@ -141,6 +141,26 @@ function molavi_domain_reference_price($prices): array {
     $model=molavi_domain_reference_price_model($prices);
     return [$model['price'],$model['currency']];
 }
+/** Classify one product whose effective price cannot be used, without
+ *  inventing a replacement. A missing/invalid effective price is a
+ *  per-product defect the fetch may quarantine (bounded, with a receipt);
+ *  an unsupported currency or precision is a source-format change and
+ *  still hard-fails here, so quarantine can never mask systemic drift.
+ *  Returns null when the effective price is usable. */
+function molavi_domain_reference_price_quarantine($prices): ?array {
+    if(!is_array($prices))return ['reason'=>'woocommerce_prices_missing','currency'=>null,'raw_price'=>null];
+    $currency=strtoupper(trim((string)($prices['currency_code']??'')));
+    if(!in_array($currency,['IRR','IRT'],true))molavi_domain_fail('woocommerce_currency_unsupported',400);
+    $minor=$prices['currency_minor_unit']??0;
+    if(!is_int($minor)||$minor<0||$minor>4)molavi_domain_fail('woocommerce_currency_precision_invalid',400);
+    $raw=$prices['price']??null;
+    $rawPrice=is_scalar($raw)&&!is_bool($raw)?substr((string)$raw,0,64):null;
+    if($raw===null||$raw===''||is_bool($raw))
+        return ['reason'=>'woocommerce_prices_missing','currency'=>$currency,'raw_price'=>$rawPrice];
+    if(molavi_domain_reference_price_value($raw,$minor,$currency)===null)
+        return ['reason'=>'woocommerce_price_invalid','currency'=>$currency,'raw_price'=>$rawPrice];
+    return null;
+}
 function molavi_domain_reference_code(array $product): string {
     $id=$product['id']??null;if(!is_int($id)||$id<1)molavi_domain_fail('woocommerce_product_id_invalid',400);
     $sku=$product['sku']??null;if($sku===null||!is_scalar($sku)||is_bool($sku))molavi_domain_fail('woocommerce_sku_invalid',400);

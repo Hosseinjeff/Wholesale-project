@@ -102,6 +102,21 @@ check($second['change_summary']['changed'],[['source_product_id'=>'86163','old_p
 check($second['change_summary']['reconcile_reference_ids'],['TEA-12'],'regular-only change reconciles');
 $payload2=molavi_domain_decode(molavi_domain_read('reference',static fn(SQLite3 $db)=>molavi_domain_row($db,'SELECT payload FROM reference_snapshots WHERE snapshot_id=?',[$second['snapshot_id']])['payload']));
 check(tail($payload2['rows'][0]),[480000,40000,520000,43333,''],'merged row carries the new regular price');
+// A previously active product whose effective price turns invalid is
+// quarantined with a receipt and reconciles as removed — never kept at
+// its old price and never given an invented one.
+$quarantine=[['source_product_id'=>'86163','product_code'=>'TEA-12','product_name'=>$tea,
+    'reason'=>'woocommerce_price_invalid','raw_price'=>'0']];
+$third=molavi_domain_reference_stage(molavi_domain_reference_candidate([$products[1]],1,'IRT','2026-11-16T05:00:00+00:00',$quarantine));
+check($third['state'],'staged','quarantine candidate stages instead of blocking the refresh');
+check($third['row_count'],1,'quarantined product is excluded from rows');
+check($third['change_summary']['quarantined_count'],1,'quarantine count is receipted');
+check($third['change_summary']['quarantined'],$quarantine,'quarantine receipt names the product and raw price');
+check($third['change_summary']['removed_count'],1,'previously active quarantined product reconciles as removed');
+check($third['change_summary']['reconcile_reference_ids'],['TEA-12'],'quarantined product is flagged for owner review');
+$payloadQ=molavi_domain_decode(molavi_domain_read('reference',static fn(SQLite3 $db)=>molavi_domain_row($db,'SELECT payload FROM reference_snapshots WHERE snapshot_id=?',[$third['snapshot_id']])['payload']));
+check($payloadQ['source_catalog_total'],2,'catalog total keeps the quarantined product visible');
+check($payloadQ['quarantined_products'],$quarantine,'snapshot payload carries the quarantine receipt');
 // Schema v1 rows upgrade in place instead of re-adding every product.
 reset_reference();
 $v1=$payload;$v1['schema_version']=1;$v1['headers']=array_slice($v1['headers'],0,21);

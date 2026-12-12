@@ -97,6 +97,27 @@ same($GLOBALS['source_fields'],'id,sku,name,categories,attributes,prices','sourc
 $GLOBALS['source_calls']=0;$GLOBALS['source_unstable']=true;
 try{molavi_domain_reference_fetch_products();$error=false;}catch(MolaviWorkflowError $e){$error=$e->getMessage()==='woocommerce_pagination_changed';}
 same($error,true,'continuously changing source stays unaccepted');same($GLOBALS['source_calls'],4,'unstable source retry is bounded');
+unset($GLOBALS['source_unstable']);
+// One zero-price product is quarantined with a receipt; the rest of the
+// catalog still refreshes. Widespread invalid prices fail closed.
+$GLOBALS['source_stable']=true;$GLOBALS['source_calls']=0;
+$GLOBALS['source_products'][3]['prices']['price']='0';
+$GLOBALS['source_products'][3]['prices']['regular_price']='0';
+$GLOBALS['source_products'][3]['prices']['sale_price']='0';
+$quarantinedCandidate=molavi_domain_reference_fetch_products();
+same(count($quarantinedCandidate['_source_products']),100,'zero-price product is excluded, catalog proceeds');
+same($quarantinedCandidate['source_catalog_total'],101,'catalog total includes the quarantined product');
+same($quarantinedCandidate['quarantined_products'],
+    [['source_product_id'=>'60003','product_code'=>'SYNTH-GENERATION-3',
+      'product_name'=>$GLOBALS['source_products'][3]['name'],
+      'reason'=>'woocommerce_price_invalid','raw_price'=>'0']],
+    'quarantine receipt names id, code, name, reason and raw price');
+for($i=0;$i<5;$i++)$GLOBALS['source_products'][$i]['prices']['price']='0';
+$GLOBALS['source_calls']=0;
+try{molavi_domain_reference_fetch_products();$error=false;}
+catch(MolaviWorkflowError $e){$error=$e->getMessage();}
+same($error,'woocommerce_price_invalid_systemic','widespread invalid prices fail closed, not quarantined');
+unset($GLOBALS['source_stable']);
 reset_reference();
 $base['extracted_at']=gmdate('c');
 $initial=molavi_domain_reference_refresh(true,static fn()=>$base);

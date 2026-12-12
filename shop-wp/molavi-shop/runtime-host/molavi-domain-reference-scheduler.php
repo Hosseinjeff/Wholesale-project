@@ -156,7 +156,7 @@ function molavi_domain_reference_refresh(bool $force=false,?callable $fetch=null
             molavi_domain_reference_progress($occurrence,'comparing');
             $staged=molavi_domain_lock('activation',static fn()=>molavi_domain_reference_stage($candidate),'reference');unset($candidate);
             molavi_domain_reference_checkpoint_clear();
-            $summary=array_intersect_key($staged['change_summary']??[],array_flip(['added_count','updated_count','removed_count','has_changes','metadata_upgrade','order_changed']));
+            $summary=array_intersect_key($staged['change_summary']??[],array_flip(['added_count','updated_count','removed_count','quarantined_count','quarantined','has_changes','metadata_upgrade','order_changed']));
             molavi_domain_tx('reference',static fn(SQLite3 $db)=>molavi_domain_sql($db,'UPDATE reference_refresh_state SET state=?,snapshot_id=?,error_code=NULL,change_summary=? WHERE singleton=1 AND occurrence_id=?',
                 [$staged['state'],$staged['snapshot_id'],molavi_domain_json($summary),$occurrence]));
             molavi_domain_reference_progress($occurrence,'saved');
@@ -302,7 +302,7 @@ add_action('rest_api_init',static function():void {
             // host execution limit still bounds the call.
             $started=microtime(true);$candidate=molavi_domain_reference_fetch_products(100,null,0.0);
             [$prepared]=molavi_domain_reference_incremental($candidate);unset($candidate);
-            $summary=array_intersect_key($prepared['change_summary']??[],array_flip(['added_count','updated_count','removed_count','has_changes','metadata_upgrade','order_changed']));
+            $summary=array_intersect_key($prepared['change_summary']??[],array_flip(['added_count','updated_count','removed_count','quarantined_count','quarantined','has_changes','metadata_upgrade','order_changed']));
             return ['ok'=>true,'source'=>'woocommerce_store_api','coverage_verified'=>molavi_domain_reference_coverage($prepared),
                 'row_count'=>$prepared['row_count'],'source_page_count'=>$prepared['source_page_count'],'change_summary'=>$summary,
                 'elapsed_seconds'=>round(microtime(true)-$started,3),'writes'=>false];

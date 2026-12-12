@@ -529,12 +529,25 @@
             }
             current.append(facts);
         }
-        if (refresh.state==='updated') {
+        if (refresh.state==='updated' || refresh.state==='unchanged') {
             const summary = refresh.change_summary || {};
             const changes = [['added_count','اضافه شد'],['updated_count','تغییر کرد'],['removed_count','حذف شد']]
                 .filter(([key])=>Number(summary[key])>0)
                 .map(([key,label])=>formatCount(summary[key],label));
             if (changes.length) current.append(element('p','آخرین تغییرات · '+changes.join(' · '),'description'));
+            const quarantined = Array.isArray(summary.quarantined) ? summary.quarantined : [];
+            if (quarantined.length) {
+                const names = quarantined.map(item => {
+                    const label = String(item.product_name || item.product_code || item.source_product_id || '');
+                    const code = item.product_code ? ' (' + item.product_code + ')' : '';
+                    const raw = item.raw_price !== null && item.raw_price !== undefined && item.raw_price !== ''
+                        ? '، قیمت ثبت‌شده: ' + item.raw_price : '، بدون قیمت';
+                    return label + code + raw;
+                }).join('؛ ');
+                current.append(notice(
+                    formatCount(quarantined.length,'کالا') + ' به دلیل قیمت نامعتبر در فهرست رضوان پخش کنار گذاشته شد و برای بررسی شما علامت خورد: ' + names,
+                    'error'));
+            }
         }
 
         if (refresh.state || snapshots.length || manualRefresh) {

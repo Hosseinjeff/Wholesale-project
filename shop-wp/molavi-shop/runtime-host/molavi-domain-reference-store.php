@@ -18,9 +18,10 @@ function molavi_domain_reference_active(): ?array {
         if(($check['snapshot_id']??null)===$row['snapshot_id'])$result['last_checked_at']=$check['checked_at'];return $result;
     });
 }
-function molavi_domain_reference_candidate(array $products,int $pages,string $currency,string $timestamp): array {
+function molavi_domain_reference_candidate(array $products,int $pages,string $currency,string $timestamp,array $quarantined=[]): array {
     return ['schema_version'=>2,'status'=>'staged','requires_review'=>true,'source_type'=>'woocommerce_store_api',
         'source_url'=>molavi_domain_reference_source(),'source_currency'=>$currency,'source_total'=>count($products),
+        'source_catalog_total'=>count($products)+count($quarantined),'quarantined_products'=>$quarantined,
         'source_page_count'=>$pages,'processed_page_count'=>$pages,'first_source_row_number'=>1,'last_source_row_number'=>count($products),
         'model'=>null,'extracted_at'=>$timestamp,'row_count'=>0,'coverage_verified'=>false,'headers'=>molavi_domain_reference_headers(),
         'rows'=>[],'_source_products'=>$products];
@@ -79,7 +80,9 @@ function molavi_domain_reference_incremental(array $candidate): array {
     $reconcile=array_map('strval',array_keys($reconcile));sort($reconcile,SORT_STRING);
     $upgrade=(bool)($active&&($active['source_type']??null)==='woocommerce_store_api'&&($activeIds===null||$legacyUpgraded));
     $reordered=$activeIds!==null&&array_map('strval',$activeIds)!==$sourceIds;
+    $quarantined=is_array($candidate['quarantined_products']??null)?$candidate['quarantined_products']:[];
     $summary=['added_count'=>count($added),'removed_count'=>count($removed),'updated_count'=>count($changed),
+        'quarantined_count'=>count($quarantined),'quarantined'=>$quarantined,
         'added'=>$added,'removed'=>$removed,'changed'=>$changed,'reconcile_reference_ids'=>$reconcile,
         'metadata_upgrade'=>$upgrade,'order_changed'=>$reordered,'has_changes'=>(bool)($added||$removed||$changed||$upgrade||$reordered)];
     unset($candidate['_source_products']);$candidate['rows']=$rows;$candidate['row_count']=count($rows);$candidate['source_total']=count($rows);
