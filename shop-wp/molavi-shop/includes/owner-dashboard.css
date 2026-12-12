@@ -392,6 +392,19 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-matrix-chip-clear {min-height:44px;}
 #molavi-owner-workflow .md-matrix-match {outline:2px solid #b88b4a;outline-offset:-2px;}
 #molavi-owner-workflow .md-matrix-judge {background:#f0f2ef;color:var(--md-ink);}
+/* Temporal price matrix: per-product timelines inside the panel. */
+#molavi-owner-workflow .md-temporal-item {border:1px solid var(--md-line);border-radius:8px;background:#fafbf8;min-width:0;}
+#molavi-owner-workflow .md-temporal-head {display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-height:44px;padding:8px 12px;cursor:pointer;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-temporal-name {font-weight:700;font-size:12px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-temporal-level {color:var(--md-muted);font-size:11px;}
+#molavi-owner-workflow .md-temporal-flag {padding:2px 8px;border-radius:999px;background:#f6e3de;color:#8c3527;font-size:11px;font-weight:700;}
+#molavi-owner-workflow .md-temporal-kind {padding:0 12px;color:var(--md-muted);font-size:11px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-temporal-obs {list-style:none;margin:0;padding:4px 12px 10px;display:grid;gap:6px;}
+#molavi-owner-workflow .md-temporal-row {display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;font-size:12px;min-width:0;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-temporal-when {color:var(--md-muted);font-size:11px;}
+#molavi-owner-workflow .md-temporal-kindlabel {font-size:11px;}
+#molavi-owner-workflow .md-temporal-source {color:var(--md-muted);font-size:11px;overflow-wrap:anywhere;}
+#molavi-owner-workflow .md-temporal-weights {color:var(--md-muted);font-size:11px;overflow-wrap:anywhere;}
 @media(max-width:782px){
     #molavi-owner-workflow .md-matrix-host {padding:10px 12px 0;}
     #molavi-owner-workflow .md-matrix-zones {grid-template-columns:repeat(2,minmax(0,1fr));}

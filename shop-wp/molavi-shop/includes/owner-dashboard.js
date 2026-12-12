@@ -756,6 +756,70 @@
                 judges.appendChild(item);
             });
             body.append(judges,judgeDetail);
+            // Temporal price matrix (2026-12-12): per-product price
+            // history over time with source credibility, extraction
+            // confidence and freshness weights, and consistency of the
+            // observations with each other. Advisory display only.
+            const temporal=ps.temporal;
+            if (temporal && temporal.ok) {
+                const levelLabels={high:'سازگاری بالا',medium:'سازگاری متوسط',
+                    low:'سازگاری پایین',single:'تک‌مشاهده'};
+                const kindLabels={supplier:'قیمت تأمین‌کننده',consumer:'قیمت مصرف‌کننده',regular:'قیمت عادی بازار'};
+                const moveLabels={lone_jump:'پرش تنها — نیازمند بررسی',
+                    corroborated:'حرکت تأییدشده با چند منبع',drift:'روند تدریجی',none:''};
+                body.appendChild(el('h3','ماتریس زمانی قیمت','md-matrix-subtitle'));
+                const lv=temporal.levels||{};
+                body.appendChild(el('p',
+                    `${fa(temporal.observations_total||0)} مشاهده در طول زمان · `+
+                    `${fa(temporal.products_with_history||0)} کالا با سابقه · `+
+                    `سازگاری بالا ${fa(lv.high||0)} · متوسط ${fa(lv.medium||0)} · `+
+                    `پایین ${fa(lv.low||0)} · تک‌مشاهده ${fa(lv.single||0)}`+
+                    (temporal.owner_flagged?` · ${fa(temporal.owner_flagged)} مورد نیازمند نگاه شما`:''),
+                    'md-matrix-header'));
+                (Array.isArray(temporal.timelines)?temporal.timelines:[]).slice(0,15).forEach(timeline=>{
+                    const item=el('details',null,'md-temporal-item');
+                    const head=el('summary',null,'md-temporal-head');
+                    head.append(el('span',timeline.name||timeline.product_id,'md-temporal-name'),
+                        el('span',levelLabels[timeline.level]||timeline.level,'md-temporal-level'));
+                    if (timeline.owner_flag) head.appendChild(el('span','نیازمند بررسی','md-temporal-flag'));
+                    item.appendChild(head);
+                    Object.entries(timeline.kinds||{}).forEach(([kind,c])=>{
+                        const parts=[kindLabels[kind]||kind,
+                            `${fa(c.observations)} مشاهده`,
+                            levelLabels[c.level]||c.level];
+                        if (c.weighted_median) parts.push(`میانهٔ وزنی ${fa(c.weighted_median)} تومان/واحد`);
+                        if (c.move && moveLabels[c.move]) parts.push(moveLabels[c.move]);
+                        if (c.drift!==null && c.drift!==undefined && Math.abs(c.drift)>0.01) {
+                            parts.push(`تغییر ۱۴ روز اخیر ${fa(Math.round(c.drift*100))}٪`);
+                        }
+                        item.appendChild(el('p',parts.join(' · '),'md-temporal-kind'));
+                    });
+                    const list=el('ul',null,'md-temporal-obs');
+                    (Array.isArray(timeline.observations)?timeline.observations:[]).slice(0,12).forEach(obs=>{
+                        const row=el('li',null,'md-temporal-row');
+                        const when=obs.observed_at?localDateTime.format(obs.observed_at*1000):'';
+                        row.append(
+                            el('span',when,'md-temporal-when'),
+                            el('span',kindLabels[obs.kind]||obs.kind,'md-temporal-kindlabel'),
+                            el('strong',`${fa(obs.value)} تومان/واحد`,'md-temporal-value'),
+                            el('span',obs.source_label||obs.source_id,'md-temporal-source'),
+                            el('small',
+                                `اعتبار منبع ${fa(Math.round((obs.credibility||0)*100))}٪ · `+
+                                `اطمینان استخراج ${fa(Math.round((obs.extraction||0)*100))}٪ · `+
+                                `تازگی ${fa(Math.round((obs.freshness||0)*100))}٪`,
+                                'md-temporal-weights'));
+                        list.appendChild(row);
+                    });
+                    item.appendChild(list);
+                    body.appendChild(item);
+                });
+                const sources=(temporal.sources||[]).slice(0,8);
+                if (sources.length) {
+                    body.appendChild(el('p','اعتبار منابع: '+sources.map(source=>
+                        `${source.label} ${fa(Math.round((source.credibility||0)*100))}٪ (${fa(source.observations)} مشاهده)`
+                    ).join(' · '),'md-matrix-header'));
+                }
+            }
             return panel;
         }
         const activeAction = item => ['queued','running','submitting','quota_wait','waiting_publication','needs_reference','cancelling'].includes(item.state);

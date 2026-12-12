@@ -1,0 +1,165 @@
+<?php
+/**
+ * Temporal price matrix harness (2026-12-12). Pure compute: nothing
+ * here admits, publishes, or writes. Run with
+ * `php tests/native_temporal_matrix.php` on a host with PHP.
+ */
+declare(strict_types=1);
+define('ABSPATH', sys_get_temp_dir() . '/wp/');
+$root = __DIR__ . '/../shop-wp/molavi-shop/runtime-host/';
+require $root . 'molavi-domain-core.php';
+require $root . 'molavi-domain-publisher.php';
+require $root . 'molavi-domain-temporal-matrix.php';
+function check_temporal(bool $condition, string $label): void {
+    if (!$condition) throw new RuntimeException($label);
+    $GLOBALS['passed'] = ($GLOBALS['passed'] ?? 0) + 1; echo 'PASS ' . $label . "\n";
+}
+$now = 1797100000; // 2026-12-12 evening Tehran-ish epoch.
+
+// 1 — A newly found source starts low; discovery is not credibility.
+check_temporal(molavi_temporal_source_prior('market', 'unknown-shop.example') <= 0.30,
+    'unknown market domain starts low');
+check_temporal(molavi_temporal_source_prior('market', 'basalam.com') > molavi_temporal_source_prior('market', 'unknown-shop.example'),
+    'known retailer prior above unknown domain');
+check_temporal(molavi_temporal_source_prior('market', 'basalam.com', 'snippet')
+    < molavi_temporal_source_prior('market', 'basalam.com'),
+    'snippet from known domain still discounted');
+check_temporal(molavi_temporal_source_prior('manual', 'owner') >= 0.90, 'owner manual prior high');
+
+// 2 — Credibility learns gradually, capped.
+$prior = 0.30;
+check_temporal(molavi_temporal_credibility($prior, 0, 0) === $prior, 'no history keeps prior');
+$earned = molavi_temporal_credibility($prior, 20, 0);
+check_temporal($earned > 0.60 && $earned < 0.85, 'confirmations raise credibility gradually');
+$lost = molavi_temporal_credibility(0.60, 0, 20);
+check_temporal($lost < 0.35, 'refutations lower credibility');
+check_temporal(molavi_temporal_credibility($prior, 1, 0) - $prior < 0.15,
+    'one confirmation cannot swing credibility fully');
+
+// 3 — Extraction confidence: method order + ambiguity discounts.
+check_temporal(molavi_temporal_extraction_confidence('structured_api', null)
+    > molavi_temporal_extraction_confidence('page_read', null)
+    && molavi_temporal_extraction_confidence('page_read', null)
+    > molavi_temporal_extraction_confidence('snippet', null),
+    'extraction method order structured>page>snippet');
+check_temporal(molavi_temporal_extraction_confidence('model_text', 0.85) === 0.85
+    && molavi_temporal_extraction_confidence('model_text', 1.0) === 0.90,
+    'model text uses stored score, capped (coarse scale)');
+check_temporal(molavi_temporal_extraction_confidence('model_text', null) <= 0.55,
+    'model text without score defaults low');
+check_temporal(molavi_temporal_extraction_confidence('page_read', null, ['pack_unknown' => true])
+    < molavi_temporal_extraction_confidence('page_read', null),
+    'unknown pack discounts extraction');
+check_temporal(molavi_temporal_extraction_confidence('human', null) === 1.00, 'human extraction is 1');
+
+// 4 — Freshness decay is weighting only.
+check_temporal(molavi_temporal_freshness('regular', $now, $now) === 1.0, 'fresh observation weight 1');
+check_temporal(abs(molavi_temporal_freshness('regular', $now - 3 * 86400, $now) - exp(-1)) < 0.001,
+    'regular half-life 3d decay');
+check_temporal(molavi_temporal_freshness('supplier', $now - 14 * 86400, $now) < 0.15,
+    'supplier 14d nearly weightless');
+
+// 5 — Offers backfill: supplier + consumer observations with weights.
+$offers = [
+    ['Product ID' => 'p1', 'Sale Price' => 55000, 'Consumer Price' => 70000,
+     'Channel Username' => 'supplierchan', 'Message Timestamp' => gmdate('Y-m-d\TH:i:s\Z', $now - 86400),
+     'Extraction Confidence Score' => 0.9, 'Package Count' => 12, 'Packaging' => 'کارتن',
+     'Status' => 'ok', 'Source Post URL' => 'https://t.me/supplierchan/1'],
+    ['Product ID' => 'p1', 'Sale Price' => 55000, 'Consumer Price' => 0,
+     'Channel Username' => 'supplierchan', 'Message Timestamp' => gmdate('Y-m-d\TH:i:s\Z', $now - 8 * 86400),
+     'Extraction Confidence Score' => 0.9, 'Package Count' => 12, 'Packaging' => 'کارتن', 'Status' => 'ok'],
+    ['Product ID' => '', 'Sale Price' => 1000, 'Message Timestamp' => gmdate('Y-m-d\TH:i:s\Z', $now)],
+];
+$obs = molavi_temporal_from_offers($offers, $now);
+check_temporal(count($obs) === 3, 'offers backfill yields supplier+consumer observations');
+check_temporal($obs[0]['credibility'] > 0 && $obs[0]['extraction'] === 0.9 && $obs[0]['weight'] > 0,
+    'observation carries three separate weights');
+
+// 6 — Quotes: snippet from unknown shop weighs less than Basalam API.
+$quotes = [
+    ['merchant' => 'باسلام', 'provider' => 'basalam', 'url' => 'https://basalam.com/p/1',
+     'regular_unit_price' => 6000, 'pack_count' => 12, 'verified' => 'source',
+     'verification_status' => 'verified', 'verified_at' => $now - 3600],
+    ['merchant' => 'unknown', 'provider' => 'tavily', 'url' => 'https://unknown-shop.example/p',
+     'regular_unit_price' => 9000, 'pack_count' => 12, 'verified' => 'snippet',
+     'verification_status' => 'verified', 'verified_at' => $now - 3600],
+    ['merchant' => 'bad', 'url' => 'https://x.example', 'regular_unit_price' => 1,
+     'verification_status' => 'unverified', 'verified_at' => $now],
+];
+$qobs = molavi_temporal_from_quotes('p1', $quotes, $now);
+check_temporal(count($qobs) === 2, 'unverified quote excluded');
+check_temporal($qobs[0]['value'] === 6000 && $qobs[0]['weight'] > $qobs[1]['weight'] * 3,
+    'basalam structured quote outweighs unknown snippet');
+
+// 7 — Consistency: agreeing history high, lone jump flagged,
+// corroborated move recognized, outlier listed.
+$mk = static fn(int $value, int $ageDays, string $src, float $w) => [
+    'value' => $value, 'observed_at' => $now - $ageDays * 86400,
+    'source_id' => $src, 'source_label' => $src, 'weight' => $w];
+$agree = molavi_temporal_consistency([
+    $mk(55000, 20, '@a', 0.2), $mk(55000, 10, '@a', 0.3),
+    $mk(56000, 2, '@a', 0.4), $mk(54500, 1, '@b', 0.3)], $now);
+check_temporal($agree['level'] === 'high' && $agree['agreement'] >= 0.8,
+    'consistent history is high');
+$lone = molavi_temporal_consistency([
+    $mk(55000, 20, '@a', 0.3), $mk(55000, 10, '@a', 0.3),
+    $mk(55000, 5, '@a', 0.4), $mk(90000, 0, 'unknown.example', 0.05)], $now);
+check_temporal($lone['move'] === 'lone_jump' && count($lone['outliers']) === 1,
+    'lone low-weight jump flagged with outlier');
+$corroborated = molavi_temporal_consistency([
+    $mk(55000, 30, '@a', 0.2), $mk(55000, 25, '@a', 0.2),
+    $mk(70000, 3, '@a', 0.4), $mk(71000, 2, 'basalam.com', 0.4),
+    $mk(70000, 0, '@b', 0.4)], $now);
+check_temporal($corroborated['move'] === 'corroborated', 'multi-source move corroborated');
+$single = molavi_temporal_consistency([$mk(55000, 1, '@a', 0.4)], $now);
+check_temporal($single['level'] === 'single', 'single observation labelled single');
+
+// 8 — Build: dedupe, levels, owner flag fail-closed, timelines bounded.
+$tables = ['Products' => [['Product ID', 'Product Name'], ['p1', 'موکوکوکو']],
+    'Offers' => [array_keys($offers[0]), array_values($offers[0]), array_values($offers[1])]];
+$built = molavi_temporal_build($tables,
+    ['quotes_by_product' => ['p1' => $quotes], 'tracked' => [], 'events' => [], 'matches' => []],
+    $now, ['p1' => 'موکوکوکو']);
+check_temporal($built['ok'] && $built['observations_total'] === 5, 'build counts observations');
+check_temporal($built['by_kind']['supplier'] === 2 && $built['by_kind']['regular'] === 2,
+    'build splits kinds');
+check_temporal(count($built['timelines']) === 1 && $built['timelines'][0]['name'] === 'موکوکوکو',
+    'timeline carries product name');
+check_temporal($built['sources'] !== [] && isset($built['sources'][0]['credibility']),
+    'source credibility table present');
+// 9 — Re-extraction duplicates of one post count once; search-provider
+// quote without verified tier is snippet-grade.
+$dupTables = ['Products' => [['Product ID', 'Product Name'], ['p2', 'چای']],
+    'Offers' => [['Product ID', 'Sale Price', 'Consumer Price', 'Channel Username', 'Message Timestamp', 'Extraction Confidence Score', 'Package Count', 'Packaging', 'Status'],
+        ['p2', 620000, 940000, 'top_shop_rahimi', gmdate('Y-m-d\TH:i:s\Z', $now - 86400), 0.9, 1, 'بسته', 'needs_review'],
+        ['p2', 620000, 940000, 'top_shop_rahimi', gmdate('Y-m-d\TH:i:s\Z', $now - 86400), 0.95, 1, 'بسته', 'needs_review'],
+        ['p2', 645000, 1000000, 'top_shop_rahimi', gmdate('Y-m-d\TH:i:s\Z', $now - 3600), 0.95, 1, 'بسته', 'needs_review']]];
+$dup = molavi_temporal_build($dupTables, ['quotes_by_product' => ['p2' => [
+    ['merchant' => 'https:', 'provider' => 'exa', 'url' => 'https://unknown.example/x',
+     'regular_unit_price' => 900000, 'pack_count' => 1,
+     'verification_status' => 'verified', 'verified_at' => $now - 3600]]],
+    'tracked' => [], 'events' => [], 'matches' => []], $now, ['p2' => 'چای']);
+check_temporal($dup['by_kind']['supplier'] === 2, 're-extracted post counts once per date');
+$regularObs = array_values(array_filter($dup['timelines'][0]['observations'],
+    static fn($o) => $o['kind'] === 'regular'));
+check_temporal($regularObs !== [] && $regularObs[0]['method'] === 'snippet'
+    && $regularObs[0]['source_label'] === 'unknown.example',
+    'search quote without tier is snippet, merchant artifact replaced by domain');
+// 10 — Judge blocking fixes: catalog is supplier evidence, never
+// regular; pack changes do not fake jumps (per-unit normalization).
+$storeObs = molavi_temporal_from_store_rows([], [], [
+    ['product_id' => 'p3', 'source' => 'catalog', 'status' => 'active',
+     'regular_price' => 500000, 'pack_count' => 10, 'price_role' => 'pack',
+     'url' => '', 'created_at' => $now - 86400]], $now);
+check_temporal($storeObs !== [] && $storeObs[0]['kind'] === 'supplier'
+    && $storeObs[0]['value'] === 50000,
+    'catalog match is supplier-kind per-unit, never regular');
+$packTables = ['Products' => [['Product ID', 'Product Name'], ['p4', 'x']],
+    'Offers' => [['Product ID', 'Sale Price', 'Consumer Price', 'Channel Username', 'Message Timestamp', 'Extraction Confidence Score', 'Package Count', 'Packaging', 'Status'],
+        ['p4', 120000, 0, 'chan', gmdate('Y-m-d\TH:i:s\Z', $now - 86400), 0.9, 12, 'کارتن', 'ok'],
+        ['p4', 60000, 0, 'chan', gmdate('Y-m-d\TH:i:s\Z', $now - 3600), 0.9, 6, 'کارتن', 'ok']]];
+$packBuilt = molavi_temporal_build($packTables,
+    ['quotes_by_product' => [], 'tracked' => [], 'events' => [], 'matches' => []], $now, ['p4' => 'x']);
+check_temporal($packBuilt['timelines'][0]['kinds']['supplier']['move'] === 'none',
+    'pack size change at same unit price is not a jump');
+echo 'TEMPORAL PASS ' . ($GLOBALS['passed'] ?? 0) . " FAIL 0\n";

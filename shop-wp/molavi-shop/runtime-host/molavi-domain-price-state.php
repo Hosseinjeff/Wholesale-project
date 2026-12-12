@@ -855,6 +855,20 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
         try { $report['price_bridge'] = molavi_domain_price_bridge_status($now); }
         catch (Throwable $e) { /* bridge summary is best-effort */ }
     }
+    // Temporal price matrix (2026-12-12): per-product observation
+    // timelines with source credibility, extraction confidence and
+    // freshness weights, plus consistency over time. Advisory only —
+    // it admits/publishes/changes nothing. The by_product map is internal and
+    // folded into the rows compactly and not shipped whole.
+    if (function_exists('molavi_temporal_live_section')) {
+        try {
+            $temporal = molavi_temporal_live_section($tables, $now);
+            if (is_array($temporal) && ($temporal['ok'] ?? false)) {
+                unset($temporal['by_product']);
+                $report['temporal'] = $temporal;
+            }
+        } catch (Throwable $e) { /* temporal section is best-effort */ }
+    }
     return $report;
 }
 
@@ -873,7 +887,7 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
  * to an invented value, and never fails the caller. A failed compute
  * returns the same unavailable marker the dashboard already renders.
  */
-define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v3');
+define('MOLAVI_PRICE_STATE_SECTION_TRANSIENT', 'molavi_price_state_section_v4');
 define('MOLAVI_PRICE_STATE_SECTION_TTL', 300); // 5 minutes; failures 60s.
 
 /**
