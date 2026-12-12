@@ -1124,19 +1124,18 @@
                 ...receipts.map(actionRow),...automatic.filter(entry=>!featured.includes(entry)).map(entry=>groupRow(entry,quota))];
             const focused=activityBar.contains(document.activeElement);
             const focusIndex=focused?[...activityBar.querySelectorAll('button')].indexOf(document.activeElement):-1;
-            const visible=rows.slice(0,2);
-            top.append(...visible);
-            const announcement=visible.map(row=>row.firstChild.textContent).join(' | ');
+            // All activity notifications live inside one collapsed
+            // section (default closed) — nothing expanded above it.
+            const announcement=rows.slice(0,2).map(row=>row.firstChild.textContent).join(' | ');
             if (activityLive.textContent!==announcement) activityLive.textContent=announcement;
-            activityBar.replaceChildren(top);
+            activityBar.replaceChildren();
             activityBar.hidden=!rows.length;
-            if (rows.length>2) {
+            if (rows.length) {
                 const history=el('details',null,'md-activity-history');
                 history.open=activityHistoryOpen;
                 history.addEventListener('toggle',()=>{if(history.isConnected) activityHistoryOpen=history.open;});
-                const list=el('ul',null,'md-activity-list');
-                list.append(...rows.slice(2));
-                history.append(el('summary',`فعالیت‌های دیگر (${fa(rows.length-2)})`),list);
+                top.append(...rows);
+                history.append(el('summary',`فعالیت داشبورد (${fa(rows.length)})`),top);
                 activityBar.append(history);
             }
             if (focusIndex>=0) activityBar.querySelectorAll('button')[focusIndex]?.focus({preventScroll:true});

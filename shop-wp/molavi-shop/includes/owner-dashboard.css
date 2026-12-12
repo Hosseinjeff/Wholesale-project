@@ -440,3 +440,10 @@ body.admin-bar #molavi-owner-workflow .md-navigation {top:32px;}
 #molavi-owner-workflow .md-back-to-top[hidden]{display:none;}
 #molavi-owner-workflow .md-collapsible-summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:700;overflow-wrap:anywhere;}
 @media (prefers-reduced-motion: reduce){#molavi-owner-workflow .md-back-to-top{scroll-behavior:auto;}}
+/* Disclosure chevrons everywhere (2026-12-12 live check): same rotating
+   chevron as the matrix panel on product-card and activity rows. */
+#molavi-owner-workflow :is(.md-history-summary,.md-collapsible-summary,.md-identifiers>summary,.md-activity-history>summary){display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;list-style:none;}
+#molavi-owner-workflow :is(.md-history-summary,.md-collapsible-summary,.md-identifiers>summary,.md-activity-history>summary)::-webkit-details-marker{display:none;}
+#molavi-owner-workflow :is(.md-history-summary,.md-collapsible-summary,.md-identifiers>summary,.md-activity-history>summary)::after{content:"";flex:0 0 auto;margin-inline-start:auto;width:9px;height:9px;border-inline-end:2px solid var(--md-muted);border-block-end:2px solid var(--md-muted);transform:rotate(-45deg);transition:transform .18s ease;}
+#molavi-owner-workflow details[open]>:is(.md-history-summary,.md-collapsible-summary,.md-identifiers>summary,.md-activity-history>summary)::after{transform:rotate(135deg);}
+@media (prefers-reduced-motion: reduce){#molavi-owner-workflow :is(.md-history-summary,.md-collapsible-summary,.md-identifiers>summary,.md-activity-history>summary)::after{transition:none;}}
