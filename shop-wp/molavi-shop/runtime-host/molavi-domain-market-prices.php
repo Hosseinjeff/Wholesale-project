@@ -1680,6 +1680,11 @@ function molavi_domain_auto99_rule5_classify(array $quotes, array $identity, flo
         // traceable in the kept match / source row quote_json.
         $pick = $ranked[intdiv(count($ranked), 2)];
         $pick['match_path'] = molavi_domain_auto99_rule5_quote_match_path($pick, $identity);
+        // Slice 3: a tolerant/fuzzy match is never auto-picked.
+        if ($pick['match_path'] !== 'strict') {
+            return ['outcome'=>'surface', 'reason_code'=>'fuzzy_not_auto', 'quote'=>$pick,
+                'matched_count'=>count($sane), 'quote_count'=>$count, 'spread'=>$spread];
+        }
         return ['outcome'=>'pick', 'reason_code'=>'agreement', 'quote'=>$pick,
             'matched_count'=>count($sane), 'quote_count'=>$count, 'spread'=>$spread];
     }
@@ -1687,6 +1692,11 @@ function molavi_domain_auto99_rule5_classify(array $quotes, array $identity, flo
     $pick = $sane[0];
     // Step 4: record how the pick's name matched (see above).
     $pick['match_path'] = molavi_domain_auto99_rule5_quote_match_path($pick, $identity);
+    // Slice 3: a tolerant/fuzzy match is never auto-picked.
+    if ($pick['match_path'] !== 'strict') {
+        return ['outcome'=>'surface', 'reason_code'=>'fuzzy_not_auto', 'quote'=>$pick,
+            'matched_count'=>1, 'quote_count'=>$count, 'spread'=>null];
+    }
     if ($count === 1) {
         return ['outcome'=>'pick', 'reason_code'=>'single_quote', 'quote'=>$pick,
             'matched_count'=>1, 'quote_count'=>1, 'spread'=>0.0];

@@ -24,7 +24,7 @@ $root=__DIR__.'/../shop-wp/molavi-shop/runtime-host/';
 foreach(['state-host','domain-core','domain-schemas','domain-bot-capabilities','domain-dashboard-activity',
     'domain-reference-scheduler','domain-market-prices','domain-reference-parser','domain-products',
     'domain-publication-recovery','domain-reconciliation','domain-sale-offers','domain-market-agreement',
-    'domain-publisher','domain-price-state','domain-price-reread'] as $part) require $root.'molavi-'.$part.'.php';
+    'domain-publisher','domain-price-state','domain-price-reread','domain-price-bridge'] as $part) require $root.'molavi-'.$part.'.php';
 function check_price_state(bool $condition,string $label): void {
     if(!$condition)throw new RuntimeException($label);
     $GLOBALS['passed']=($GLOBALS['passed']??0)+1;echo 'PASS '.$label."\n";
@@ -341,4 +341,40 @@ $budgetPriority=(int)$refDb->querySingle("SELECT priority FROM market_price_look
 $refDb->close();
 check_price_state(($tickBudget['market_dispatch']['result']??'')==='budget_spent'&&$budgetPriority===0,
     'reread tick defers unpinned market forcing when the Basalam budget is spent');
+// 18 — Slice 3: lookup->tracked bridge gates (strict only, band, pack, fresh).
+$bridgeIdentity=['terms'=>['چای','بهاران'],'sizes'=>[],'pack_count'=>1];
+$bridgeQuote=['title'=>'چای بهاران','url'=>'https://example.com/tea1','merchant'=>'نمونه',
+    'provider'=>'basalam','regular_unit_price'=>80000,'unit_price'=>75000,'pack_count'=>1,
+    'verified_at'=>$now-60,'verification_status'=>'verified'];
+$bridgeQuote2=array_replace($bridgeQuote,['url'=>'https://example.com/tea2','regular_unit_price'=>82000]);
+$d=molavi_domain_price_bridge_classify([$bridgeQuote,$bridgeQuote2],$bridgeIdentity,60000.0,1,$now,$now-60);
+check_price_state($d['outcome']==='pick'&&($d['quote']['match_path']??'')==='strict',
+    'bridge promotes strict quotes agreeing within the 5% band');
+$fuzzyIdentity=['terms'=>['تن','ماهی'],'sizes'=>[],'pack_count'=>1];
+$fuzzyQuote=array_replace($bridgeQuote,['title'=>'تنماهی','url'=>'https://example.com/tuna']);
+$d=molavi_domain_price_bridge_classify([$fuzzyQuote,
+    array_replace($fuzzyQuote,['url'=>'https://example.com/tuna2','regular_unit_price'=>81000])],
+    $fuzzyIdentity,60000.0,1,$now,$now-60);
+check_price_state($d['outcome']==='surface'&&$d['reason_code']==='fuzzy_not_auto',
+    'bridge never auto-picks a tolerant/fuzzy match');
+$d=molavi_domain_price_bridge_classify([$bridgeQuote],$bridgeIdentity,60000.0,1,$now,$now-60,0);
+check_price_state($d['outcome']==='surface'&&$d['reason_code']==='single_no_crosscheck',
+    'bridge lone quote without a reference cross-check surfaces');
+$d=molavi_domain_price_bridge_classify([$bridgeQuote],$bridgeIdentity,60000.0,1,$now,$now-60,78000);
+check_price_state($d['outcome']==='pick'&&$d['reason_code']==='single_crosscheck',
+    'bridge lone quote within 5% of the reference promotes');
+$d=molavi_domain_price_bridge_classify([array_replace($bridgeQuote,['pack_count'=>12]),
+    array_replace($bridgeQuote2,['pack_count'=>12])],$bridgeIdentity,60000.0,1,$now,$now-60);
+check_price_state($d['outcome']==='surface'&&$d['reason_code']==='pack_mismatch',
+    'bridge pack-mismatched quote surfaces (same form only)');
+$d=molavi_domain_price_bridge_classify([array_replace($bridgeQuote,['verified_at'=>$now-90000]),
+    $bridgeQuote2],$bridgeIdentity,60000.0,1,$now,$now-60);
+check_price_state($d['outcome']==='pick'||$d['reason_code']==='stale_quote',
+    'bridge stale quote is never the promoted pick');
+$GLOBALS['options']['molavi_price_bridge_receipts']=[];
+molavi_domain_price_bridge_receipt(['at'=>$now,'product_id'=>'p-bridge','result'=>'promoted',
+    'url'=>'https://example.com/tea1','unit_price'=>80000]);
+$bridgeStatus=molavi_domain_price_bridge_status($now);
+check_price_state(($bridgeStatus['promoted_today']??0)===1&&($bridgeStatus['receipts_total']??0)===1,
+    'bridge receipt ring counts today promotions');
 echo 'PRICE_STATE PASS '.($GLOBALS['passed']??0)." FAIL 0\n";

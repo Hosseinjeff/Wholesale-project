@@ -1944,10 +1944,25 @@ function molavi_domain_autopilot_rule_market(array $settings,array $tables,float
             });
             $counts['shadow']++;continue;
         }
+        // Slice 3: a tolerant/fuzzy match is never auto-picked live;
+        // it surfaces for the owner instead.
+        $matchPath=function_exists('molavi_domain_auto99_rule5_quote_match_path')
+            ?molavi_domain_auto99_rule5_quote_match_path($pick,$identity):null;
+        $inputs['match_path']=$matchPath;
+        if($matchPath!=='strict') { $hold('تطابق نام قطعی نیست؛ انتخاب خودکار انجام نمی‌شود.',0.0); continue; }
         $cap=(int)($settings['cap_per_gate_per_day']??20);
         $done=molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
             molavi_domain_autopilot_live_count_today($db,'market',$dayStart));
         if($done>=$cap) { $hold('سقف روزانهٔ اقدام خودکار پر شده است.',0.0); continue; }
+        // Slice 3: consecutive-auto limit per product (shared with bridge).
+        if($productId!=='') {
+            $chainLimit=max(1,(int)($settings['consecutive_auto_limit']??3));
+            $recent=(int)molavi_domain_read('pipeline',static fn(SQLite3 $db)=>
+                (int)(molavi_domain_row($db,"SELECT COUNT(*) c FROM autopilot_log
+                    WHERE gate='market' AND product_id=? AND action='live' AND created_at>=?",
+                    [$productId,$now-7*86400])['c']??0));
+            if($recent>=$chainLimit) { $hold('چند بار پیاپی خودکار انتخاب شده؛ نوبت بررسی دستی است.',0.0); continue; }
+        }
         try {
             $event=molavi_domain_market_choose_source($subject,$pick,$sources['price']??null,(int)$now,$checked);
         } catch(MolaviWorkflowError $e) {
@@ -2660,10 +2675,24 @@ function molavi_domain_autopilot_api(string $method,array $query,?array $body,st
         $priceStateDigest=function_exists('molavi_domain_price_state_live_section')
             ?molavi_domain_price_state_live_section()
             :null;
+        // Slice 3: lookup->tracked bridge status + today's live gate
+        // counts (g3/g4 actions, gA admissions) for the digest.
+        $bridgeDigest=function_exists('molavi_domain_price_bridge_status')
+            ?molavi_domain_price_bridge_status((int)microtime(true)):null;
+        $gateLive=molavi_domain_read('pipeline',static function(SQLite3 $db)use($dayStart): array {
+            $count=static fn(string $gate): int=>(int)(molavi_domain_row($db,
+                "SELECT COUNT(*) c FROM autopilot_log WHERE gate=? AND action='live' AND created_at>=?",
+                [$gate,$dayStart])['c']??0);
+            return ['g3_supplier_price'=>$count('supplier_price'),'g4_market'=>$count('market'),
+                'gA_admissions'=>(int)(molavi_domain_row($db,
+                    "SELECT COUNT(*) c FROM autopilot_log WHERE gate='admission' AND action='live'
+                     AND result='admitted' AND created_at>=?",[$dayStart])['c']??0)];
+        });
         return ['ok'=>true,'settings'=>$settings,'rules'=>$rules,'log'=>$log,'holds'=>$holds,
             'admission_evidence'=>$evidence,'ticks'=>$ticks,'digest_watches'=>$watches,
             'admission_rollout'=>$rollout,'risk_digest'=>$riskDigest,'match_digest'=>$matchDigest,
             'conflict_digest'=>$conflictDigest,'price_state_digest'=>$priceStateDigest,
+            'price_bridge_digest'=>$bridgeDigest,'gate_live_today'=>$gateLive,
             'unreviewed_decisions'=>$unreviewed];
     }
     if($method!=='POST'||!is_array($body))molavi_domain_fail('invalid_body',400);

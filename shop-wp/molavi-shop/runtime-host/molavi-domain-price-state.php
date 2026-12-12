@@ -809,6 +809,11 @@ function molavi_domain_price_state_scan_tables(array $tables, int $now, array $c
             ];
         } catch (Throwable $e) { /* queue summary is best-effort */ }
     }
+    // Slice 3: lookup->tracked bridge status rides the same report.
+    if (function_exists('molavi_domain_price_bridge_status')) {
+        try { $report['price_bridge'] = molavi_domain_price_bridge_status($now); }
+        catch (Throwable $e) { /* bridge summary is best-effort */ }
+    }
     return $report;
 }
 

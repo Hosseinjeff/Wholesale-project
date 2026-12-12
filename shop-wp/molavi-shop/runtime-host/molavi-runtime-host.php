@@ -199,6 +199,14 @@ function molavi_runtime_tick():void {
             &&molavi_domain_route_enabled('GET','/pipeline/supplier-link-checks')){
             try{molavi_domain_auto99_tick($now);}catch(Throwable $e){error_log('[molavi-native] auto99_pending');}
         }
+        // Price-management package Slice 3: lookup->tracked bridge.
+        // Runs before the autopilot tick so a promotion this minute is
+        // visible to g4/gA; live only when master + g4 are live,
+        // shadow otherwise. Caps/receipts live in the bridge module.
+        if(function_exists('molavi_domain_price_bridge_tick')&&get_option('molavi_state_active',false)
+            &&molavi_domain_route_enabled('GET','/pipeline/supplier-link-checks')){
+            try{molavi_domain_price_bridge_tick($now);}catch(Throwable $e){error_log('[molavi-native] price_bridge_pending');}
+        }
         if(function_exists('molavi_domain_autopilot_tick')&&get_option('molavi_state_active',false)){
             try{molavi_domain_autopilot_tick($now);}catch(Throwable $e){error_log('[molavi-native] autopilot_pending');}
         }

@@ -276,6 +276,12 @@
             section.appendChild(el('small',
                 `سبز ${fa(byRegion.R1||0)} · زرد ${fa(byRegion.R2||0)} · قرمز ${fa(byRegion.R3||0)} · خاکستری ${fa(byRegion.R4||0)}`+
                 (ps.generated_at?` · به‌روز شده ${localDateTime.format(ps.generated_at*1000)}`:'')));
+            if (ps.price_bridge && ps.price_bridge.ok) {
+                section.appendChild(el('small',
+                    `پل نقل‌قول به منبع رهگیری‌شده: ${fa(ps.price_bridge.tracked_sources||0)} منبع · `+
+                    `${fa(ps.price_bridge.excluded_ready_untracked||0)} آمادهٔ بدون منبع · `+
+                    `${fa(ps.price_bridge.promoted_today||0)} ارتقای امروز`));
+            }
             const causes=Object.entries(ps.by_cause||{});
             if (causes.length) {
                 const details=el('details');
