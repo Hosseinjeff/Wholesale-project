@@ -217,6 +217,11 @@ const ownerWorkflowsJs = read('shop-wp/molavi-shop/includes/owner-workflows.js')
 checkTrue(!/toFixed\([0-9]\)\}٪/.test(ownerWorkflowsJs),
     'owner workflows percent has no Latin-dot toFixed');
 
+checkTrue(css.includes('DESIGN TOKENS'), 'design tokens documented');
+checkTrue(css.includes('background: #294b40; border: 0; border-radius: 9px'), 'expand reuses primary add green');
+checkTrue(customerCss.includes('body.molavi-site-page .molavi-variant-add{background:#294b40'), 'customer layer harmonised');
+checkTrue(css.includes('background: #f7faf6; border: 1px solid #dbe5dc'), 'stepper reuses step well');
+
 if (failures.length) {
     console.error('FAIL\n' + failures.join('\n'));
     process.exit(1);

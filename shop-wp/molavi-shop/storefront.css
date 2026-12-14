@@ -3861,3 +3861,120 @@ body.molavi-variant-sheet-open { overflow: hidden; }
 .molavi-variant-stepper button:disabled {
     background: #f3efe8; color: #b8aa9c; cursor: default; opacity: .55;
 }
+
+/* ============================================================
+   DESIGN TOKENS — the storefront's existing visual language
+   (audited 2026-12-14; variant UI must reuse, never invent):
+   Ink #20382e/#294b40 · muted #627166 · line #dce4db/#dbe5dc
+   Surface #fff · bg #f6f7f2 · primary deep green #294b40,
+   hover #203d34, accent icon lime #dced80 · step well #f7faf6,
+   step hover #e7efe6, step glyph #315447 · rate pill #fff1e7
+   text #a95332 · card radius 14, photo/control radius 9-10,
+   pill radius 999 · card shadow 0 2px 8px rgba(39,39,39,.025)
+   Type: Vazirmatn; card title 14px/650, amount 15px/900
+   #294b40, facts .62-.7rem, control label .75rem/700.
+   Buttons: primary = .molavi-add/.molavi-checkout (deep green,
+   radius 9-10, hover darker, active scale .98); stepper =
+   .molavi-step well; ghost = header icon (radius 12, hover
+   #edf2e9); segmented = buyer-choice (#edf2e9 track, ink pill).
+   Harmonisation layer below maps every variant element onto
+   those exact values; the earlier orange/beige variant palette
+   (#e86a17, #fff3eb, #e3d5c8) is retired. */
+.molavi-variant-expand {
+    align-items: center; background: #294b40; border: 0; border-radius: 9px;
+    color: #fff; cursor: pointer; display: flex; font: inherit; font-size: .75rem;
+    font-weight: 700; gap: 6px; justify-content: center; min-height: 36px;
+    padding: 4px 8px; transition: background-color .16s ease, transform .16s ease;
+    width: 100%;
+}
+.molavi-variant-expand:hover { background: #203d34; }
+.molavi-variant-expand:active { transform: scale(.98); }
+.molavi-product-grid:not(.is-list-view) .molavi-variant-expand { height: 36px; min-height: 36px; }
+.molavi-product-grid.is-list-view .molavi-variant-expand { height: 36px; min-height: 36px; }
+@media (max-width: 760px) {
+    .molavi-product-grid:not(.is-list-view) .molavi-variant-expand { height: 36px; min-height: 36px; }
+}
+.molavi-variant-add {
+    align-items: center; background: #294b40; border: 0; border-radius: 10px;
+    color: #fff; cursor: pointer; display: inline-flex; font: inherit;
+    font-size: .85rem; font-weight: 700; justify-content: center;
+    min-height: 46px; padding: 10px 20px;
+    transition: background-color .16s ease, transform .16s ease;
+}
+.molavi-variant-add:hover:not(:disabled) { background: #203d34; }
+.molavi-variant-add:active:not(:disabled) { transform: scale(.98); }
+.molavi-variant-add:disabled { background: #dbe5dc; color: #627166; cursor: not-allowed; }
+.molavi-variant-table { border-top: 1px solid var(--molavi-line); margin-top: 4px; }
+.molavi-variant-row {
+    align-items: center; border-bottom: 1px solid var(--molavi-line);
+    display: flex; flex-wrap: wrap; gap: 6px 10px; min-height: 56px; padding: 8px 2px;
+}
+.molavi-variant-row.is-selected { background: #f7faf6; }
+.molavi-variant-row.is-disabled { color: var(--molavi-muted); }
+.molavi-variant-row-label { color: var(--molavi-ink); flex: 1 1 auto; font-size: .9rem; font-weight: 650; min-width: 0; }
+.molavi-variant-row-price, .molavi-variant-line-total, .molavi-variant-total {
+    color: #294b40; font-size: .85rem; font-weight: 900; white-space: nowrap;
+}
+.molavi-variant-reason { color: var(--molavi-muted); font-size: .78rem; white-space: nowrap; }
+.molavi-variant-stepper {
+    align-items: center; background: #f7faf6; border: 1px solid #dbe5dc;
+    border-radius: 9px; display: inline-flex; gap: 0; min-height: 44px; padding: 2px;
+}
+.molavi-variant-stepper button {
+    background: transparent; border: 0; border-radius: 7px; color: #315447;
+    cursor: pointer; font-size: 1.05rem; height: 40px; line-height: 1;
+    min-width: 40px; padding: 0; transition: background-color .14s ease;
+}
+.molavi-variant-stepper button:hover:not(:disabled) { background: #e7efe6; }
+.molavi-variant-stepper button:disabled { background: transparent; color: #315447; cursor: not-allowed; opacity: .42; }
+.molavi-variant-stepper input {
+    background: transparent; border: 0; color: #294b40; font: inherit;
+    font-size: 16px; font-weight: 800; height: 40px; padding: 0;
+    text-align: center; width: 48px;
+}
+.molavi-variant-line-total { flex: 1 0 100%; text-align: end; }
+.molavi-variant-incart {
+    background: #fff1e7; border-radius: 999px; color: #a95332;
+    font-size: .66rem; font-weight: 800; line-height: 1.2; padding: 3px 8px;
+}
+.molavi-variant-flavours {
+    background: rgba(255,255,255,.94); border: 1px solid var(--molavi-line);
+    border-radius: 999px; box-shadow: 0 2px 8px rgba(39,39,39,.06);
+    padding: 4px 9px;
+}
+.molavi-variant-flavour-pill { color: var(--molavi-ink); font-size: .68rem; font-weight: 800; }
+.molavi-variant-step-note {
+    background: #f6f7f2; border: 1px solid var(--molavi-line); border-radius: 12px;
+    color: var(--molavi-muted); font-size: .8rem; line-height: 1.9;
+    margin: 10px 0 4px; padding: 10px 12px;
+}
+.molavi-variant-sheet {
+    background: var(--molavi-surface); border-radius: 14px 14px 0 0;
+    box-shadow: var(--molavi-shadow); padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+}
+.molavi-variant-sheet-head { margin: -16px -16px 6px; padding: 16px 16px 8px; }
+.molavi-variant-sheet-head strong { color: var(--molavi-ink); font-size: .95rem; font-weight: 700; line-height: 1.7; }
+.molavi-variant-sheet-head span { color: var(--molavi-muted); font-size: .78rem; }
+.molavi-variant-sheet-close {
+    align-items: center; background: transparent; border: 0; border-radius: 12px;
+    color: var(--molavi-ink); cursor: pointer; display: inline-flex;
+    font-size: 1.25rem; height: 44px; justify-content: center; line-height: 1; width: 44px;
+}
+.molavi-variant-sheet-close:hover { background: #edf2e9; }
+.molavi-variant-footer { align-items: center; display: flex; gap: 12px; padding: 12px 0 2px; }
+.molavi-variant-chips { gap: 3px; background: #edf2e9; border-radius: 10px; padding: 3px; }
+.molavi-variant-chip {
+    background: transparent; border: 0; border-radius: 8px; color: var(--molavi-muted);
+    font-size: .8rem; min-height: 40px; padding: 6px 14px;
+}
+.molavi-variant-chip.is-selected { background: var(--molavi-ink); color: #fff; font-weight: 700; }
+.molavi-variant-chip.is-disabled { color: var(--molavi-muted); opacity: .55; text-decoration: line-through; }
+.molavi-variant-chip-badge { background: #294b40; color: #fff; font-size: .66rem; font-weight: 800; padding: 2px 8px; }
+.molavi-variant-expand:focus-visible, .molavi-variant-add:focus-visible,
+.molavi-variant-stepper button:focus-visible, .molavi-variant-stepper input:focus-visible,
+.molavi-variant-sheet-close:focus-visible, .molavi-variant-chip:focus-visible {
+    outline: 2px solid var(--molavi-accent, #246347); outline-offset: 2px;
+}
+/* Favourite heart: same 31px visual, 44px touch target. */
+.molavi-card-photo .molavi-favorite::after { content: ""; inset: -7px; position: absolute; }
+@media (min-width: 761px) { .molavi-variant-sheet { border-radius: 14px; } }
