@@ -888,38 +888,28 @@ function molavi_set_cart_qty(int $productId, int $qty): bool
     }
     $parentId = method_exists($product, 'get_parent_id') ? (int) $product->get_parent_id() : 0;
     if ($parentId > 0) {
-        $attributes = method_exists($product, 'get_variation_attributes')
-            ? (array) $product->get_variation_attributes() : [];
-        $added = $cart->add_to_cart($parentId, $qty, $product->get_id(), $attributes);
-        if (!$added) {
-            // Attribute keys can differ between the variation meta and
-            // the parent's attribute definition (custom Persian kind
-            // names); rebuild from the parent definition + recorded
-            // label and retry once, then try the variation id directly.
-            $kind = (string) $product->get_meta('_molavi_variant_kind', true);
-            $label = (string) $product->get_meta('_molavi_variant_label', true);
-            $retry = [];
-            $parent = wc_get_product($parentId);
-            if ($parent instanceof WC_Product && method_exists($parent, 'get_attributes')) {
-                foreach ((array) $parent->get_attributes() as $attribute) {
-                    $name = is_object($attribute) && method_exists($attribute, 'get_name')
-                        ? (string) $attribute->get_name() : (string) $attribute;
-                    if ($name !== '' && $label !== '') {
-                        $retry['attribute_' . $name] = $label;
-                    }
-                }
+        // WooCommerce validates the passed variation array against
+        // 'attribute_' . sanitize_title(parent attribute name), which
+        // percent-encodes Persian kinds (طعم -> %d8%b7%d8%b9%d9%85),
+        // while variation meta / get_variation_attributes() can carry
+        // the raw Persian key. Sending only the raw key rolls back
+        // with "طعم is a required field". Try every exact key form
+        // the variation/parent actually carry, in order, until the
+        // real cart holds the line.
+        $candidates = molavi_variation_attribute_candidates($product, $parentId);
+        $added = false;
+        $attributes = $candidates[0] ?? [];
+        foreach ($candidates as $candidate) {
+            if (function_exists('wc_clear_notices')) {
+                wc_clear_notices();
             }
-            if ($retry === [] && $kind !== '' && $label !== '') {
-                $retry = ['attribute_' . $kind => $label];
+            $added = $cart->add_to_cart($parentId, $qty, $product->get_id(), $candidate);
+            if ($added && molavi_cart_qty($product->get_id()) === $qty) {
+                $attributes = $candidate;
+                break;
             }
-            if ($retry !== [] && $retry !== $attributes) {
-                $added = $cart->add_to_cart($parentId, $qty, $product->get_id(), $retry);
-            }
-            if (!$added) {
-                $added = $cart->add_to_cart($product->get_id(), $qty, $product->get_id(), $retry ?: $attributes);
-            }
+            $added = false;
         }
-        // Truthful success: the real cart must hold the line at qty.
         $ok = (bool) $added && molavi_cart_qty($product->get_id()) === $qty;
         if (!$ok) {
             error_log('[molavi-cart] variation_add_failed variation=' . $product->get_id()
@@ -928,7 +918,7 @@ function molavi_set_cart_qty(int $productId, int $qty): bool
                 . ' in_stock=' . ($product->is_in_stock() ? '1' : '0')
                 . ' status=' . $product->get_status()
                 . ' price=' . (string) $product->get_price()
-                . ' attributes=' . json_encode($attributes, JSON_UNESCAPED_UNICODE)
+                . ' candidates=' . json_encode($candidates, JSON_UNESCAPED_UNICODE)
                 . ' notices=' . json_encode(molavi_cart_error_notices(), JSON_UNESCAPED_UNICODE));
         }
         return $ok;
@@ -939,6 +929,80 @@ function molavi_set_cart_qty(int $productId, int $qty): bool
     }
     $added = $cart->add_to_cart($product->get_id(), $qty);
     return (bool) $added && molavi_cart_qty($product->get_id()) === $qty;
+}
+
+/**
+ * Every attribute-array form WooCommerce might validate a variation
+ * add against, most-exact first: stored variation postmeta keys,
+ * get_variation_attributes(), variation attribute names raw +
+ * sanitize_title() (percent-encoded Persian), parent attribute
+ * definition names raw + sanitized, recorded kind raw + sanitized.
+ * Values are the stored variation value / recorded label only.
+ */
+function molavi_variation_attribute_candidates($product, int $parentId): array
+{
+    $label = (string) $product->get_meta('_molavi_variant_label', true);
+    $kind = (string) $product->get_meta('_molavi_variant_kind', true);
+    $candidates = [];
+    $push = static function (array $candidate) use (&$candidates): void {
+        $candidate = array_filter($candidate, static fn($v): bool => (string) $v !== '');
+        if ($candidate !== [] && !in_array($candidate, $candidates, true)) {
+            $candidates[] = $candidate;
+        }
+    };
+    $keyForms = static function (string $name): array {
+        $forms = [$name];
+        if (function_exists('sanitize_title')) {
+            $forms[] = sanitize_title($name);
+        }
+        if (function_exists('wc_sanitize_taxonomy_name')) {
+            $forms[] = wc_sanitize_taxonomy_name($name);
+        }
+        $forms[] = rawurlencode($name);
+        return array_values(array_unique(array_filter($forms)));
+    };
+    if (function_exists('get_post_meta')) {
+        $stored = [];
+        foreach ((array) get_post_meta($product->get_id()) as $metaKey => $values) {
+            if (strpos((string) $metaKey, 'attribute_') === 0) {
+                $stored[(string) $metaKey] = is_array($values) ? (string) ($values[0] ?? '') : (string) $values;
+            }
+        }
+        $push($stored);
+    }
+    if (method_exists($product, 'get_variation_attributes')) {
+        $push((array) $product->get_variation_attributes());
+    }
+    if (method_exists($product, 'get_attributes')) {
+        foreach ((array) $product->get_attributes() as $name => $value) {
+            foreach ($keyForms((string) $name) as $form) {
+                $push(['attribute_' . $form => (string) $value]);
+            }
+        }
+    }
+    $parent = wc_get_product($parentId);
+    if ($parent instanceof WC_Product && method_exists($parent, 'get_attributes')) {
+        foreach ((array) $parent->get_attributes() as $attribute) {
+            $name = is_object($attribute) && method_exists($attribute, 'get_name')
+                ? (string) $attribute->get_name() : (string) $attribute;
+            foreach ($keyForms($name) as $form) {
+                $push(['attribute_' . $form => $label]);
+            }
+        }
+    }
+    foreach ($keyForms($kind) as $form) {
+        $push(['attribute_' . $form => $label]);
+    }
+    return $candidates;
+}
+
+/** Translate WooCommerce required-field notices shopper-side. */
+function molavi_translate_cart_notice(string $text): string
+{
+    if (preg_match('/^(.+?) is a required field\.?$/u', trim($text), $m)) {
+        return 'انتخاب ' . trim($m[1]) . ' لازم است.';
+    }
+    return $text;
 }
 
 /** WooCommerce error notices from the last cart operation, if any. */
@@ -952,7 +1016,7 @@ function molavi_cart_error_notices(): array
         $text = is_array($notice) ? (string) ($notice['notice'] ?? '') : (string) $notice;
         $text = trim(strip_tags($text));
         if ($text !== '') {
-            $notices[] = $text;
+            $notices[] = molavi_translate_cart_notice($text);
         }
     }
     return $notices;

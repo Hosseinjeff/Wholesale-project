@@ -443,6 +443,7 @@ add_filter('gettext_woocommerce', static function (string $translation, string $
         'Out of stock' => 'ناموجود',
         'No products were found matching your selection.' => 'کالایی با این مشخصات پیدا نشد.',
         '%s is a required field' => 'انتخاب %s لازم است.',
+        '%s is a required field.' => 'انتخاب %s لازم است.',
         'Rate' => 'امتیاز',
         'Rate&hellip;' => 'امتیاز بدهید…',
         'Rate…' => 'امتیاز بدهید…',
@@ -519,3 +520,10 @@ function molavi_legacy_config(): array
     }
     return [];
 }
+
+// Required-field notices can arrive already formatted; translate the
+// pattern so shoppers never see English (e.g. «طعم is a required field»).
+add_filter('woocommerce_add_error', static function (string $message): string {
+    return function_exists('molavi_translate_cart_notice')
+        ? molavi_translate_cart_notice($message) : $message;
+});

@@ -583,3 +583,17 @@ body.molavi-site-page .molavi-variant-stepper button:hover:not(:disabled){backgr
 body.molavi-site-page .molavi-variant-flavours{border-color:var(--molavi-line);box-shadow:0 2px 8px rgba(39,39,39,.06)}
 body.molavi-site-page .molavi-variant-sheet{border-radius:14px 14px 0 0;box-shadow:var(--molavi-shadow)}
 @media (min-width:761px){body.molavi-site-page .molavi-variant-sheet{border-radius:14px}}
+
+/* Cart drawer harmony (2026-12-14): drawer steppers/trash/badge use
+   the site green tokens (#294b40/#203d34/#315447/#e7efe6/#dbe5dc),
+   retiring orange steppers, beige trash and the brown badge. */
+body.molavi-site-page .molavi-store-basket .molavi-step{background:#f7faf6;border:1px solid #dbe5dc;border-radius:9px}
+body.molavi-site-page .molavi-store-basket .molavi-step button{background:transparent;border:0;color:#315447}
+body.molavi-site-page .molavi-store-basket .molavi-step button:hover:not(:disabled){background:#e7efe6;color:#203d34}
+body.molavi-site-page .molavi-store-basket .molavi-step button:disabled{cursor:not-allowed;opacity:.42}
+body.molavi-site-page .molavi-store-basket .molavi-step b{color:#294b40}
+body.molavi-site-page .molavi-store-basket .molavi-trash{background:transparent;border:1px solid #dbe5dc;border-radius:9px;color:#627166}
+body.molavi-site-page .molavi-store-basket .molavi-trash:hover{background:#e7efe6;color:#203d34}
+body.molavi-site-page .molavi-header-cart span,body.molavi-site-page .molavi-mobile-basket span{background:#294b40;color:#fff}
+body.molavi-site-page .molavi-mobile-basket{background:#294b40;color:#fff}
+body.molavi-site-page .molavi-mobile-basket:hover{background:#203d34}

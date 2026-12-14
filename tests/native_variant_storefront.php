@@ -52,11 +52,31 @@ function delete_option($key) { unset($GLOBALS['options'][$key]); return true; }
 function get_transient($key) { return $GLOBALS['transients'][$key] ?? false; }
 function set_transient($key, $value, $ttl = 0) { $GLOBALS['transients'][$key] = $value; return true; }
 function delete_transient($key) { unset($GLOBALS['transients'][$key]); return true; }
-function get_post_meta($id, $key, $single = true) {
+function get_post_meta($id, $key = '', $single = true) {
+    if ($key === '') {
+        $all = $GLOBALS['postmeta'][(int) $id] ?? [];
+        $product = $GLOBALS['products'][(int) $id] ?? null;
+        if ($product) foreach ($product->meta as $k => $v) $all[$k] = [$v];
+        return $all;
+    }
     $product = $GLOBALS['products'][(int) $id] ?? null;
     if ($product && array_key_exists($key, $product->meta)) return $product->meta[$key];
     return $GLOBALS['postmeta'][(int) $id][$key] ?? '';
 }
+// Mirror WP sanitize_title: non-ASCII bytes percent-encoded
+// (طعم -> %d8%b7%d8%b9%d9%85), existing %xx octets preserved.
+function sanitize_title($title) {
+    $title = preg_replace_callback('/[^A-Za-z0-9%_-]+/u', static function ($m) {
+        if (trim($m[0]) !== '' && preg_match('/^\s+$/', $m[0])) return '-';
+        $out = '';
+        foreach (str_split($m[0]) as $ch) {
+            $out .= ctype_space($ch) ? '-' : sprintf('%%%02x', ord($ch));
+        }
+        return $out;
+    }, (string) $title);
+    return trim(strtolower($title), '-');
+}
+function wc_clear_notices() { $GLOBALS['notices'] = []; }
 function update_post_meta($id, $key, $value) {
     $GLOBALS['postmeta'][(int) $id][$key] = $value;
     $product = $GLOBALS['products'][(int) $id] ?? null;
@@ -202,6 +222,7 @@ class WC_Product {
             $this->attributes = [];
             foreach ((array) $attrs as $name => $value) {
                 $this->attributes['attribute_' . $name] = $value;
+                $this->meta['attribute_' . $name] = $value;
             }
         } else {
             $this->attributes = (array) $attrs;
@@ -308,10 +329,35 @@ class WC_Cart {
             return false;
         }
         if ($product->type === 'variation') {
-            foreach ($product->get_variation_attributes() as $attribute => $value) {
-                if (!isset($attributes[$attribute]) || $attributes[$attribute] !== $value) {
-                    $GLOBALS['notices'][] = 'Please choose product options.';
-                    return false;
+            // Mirror real WooCommerce: validate against the PARENT
+            // attribute definition with key
+            // 'attribute_' . sanitize_title(name) — percent-encoded
+            // for Persian kinds. Raw Persian keys roll back with
+            // "<kind> is a required field" (staging parent 240).
+            $parent = wc_get_product($product->parent_id);
+            $validated = false;
+            if ($parent) {
+                foreach ((array) $parent->get_attributes() as $attribute) {
+                    if (!is_object($attribute) || empty($attribute->variation)) continue;
+                    $validated = true;
+                    $key = 'attribute_' . sanitize_title($attribute->get_name());
+                    $value = $attributes[$key] ?? '';
+                    if ($value === '') {
+                        $GLOBALS['notices'][] = $attribute->get_name() . ' is a required field';
+                        return false;
+                    }
+                    if (!in_array($value, (array) $attribute->get_options(), true)) {
+                        $GLOBALS['notices'][] = 'Please choose product options.';
+                        return false;
+                    }
+                }
+            }
+            if (!$validated) {
+                foreach ($product->get_variation_attributes() as $attribute => $value) {
+                    if (!isset($attributes[$attribute]) || $attributes[$attribute] !== $value) {
+                        $GLOBALS['notices'][] = 'Please choose product options.';
+                        return false;
+                    }
                 }
             }
         }
@@ -524,7 +570,13 @@ check($page['total'], 1, 'catalog index lists family once');
 
 /* Cart: multi-variant add, sequential add, pack split per variant */
 $peach = variationByLabel($parent->get_id(), 'هلو');
-check_true(molavi_set_cart_qty($mango->get_id(), 3), 'add mango variation');
+check(sanitize_title('طعم'), '%d8%b7%d8%b9%d9%85', 'sanitize_title percent-encodes Persian kind');
+    check_true(in_array(['attribute_%d8%b7%d8%b9%d9%85' => $mango->get_meta('_molavi_variant_label', true)],
+        molavi_variation_attribute_candidates($mango, $mango->get_parent_id()), true),
+        'candidates include exact sanitized attribute key');
+    check(molavi_translate_cart_notice('طعم is a required field'), 'انتخاب طعم لازم است.',
+        'required-field notice translated');
+    check_true(molavi_set_cart_qty($mango->get_id(), 3), 'add mango variation');
 check_true(molavi_set_cart_qty($peach->get_id(), 3), 'add peach variation in same cart');
 check(molavi_cart_qty($parent->get_id()), 6, 'parent cart qty sums variant lines');
 check(molavi_cart_qty($mango->get_id()), 3, 'variation cart qty is its own line');
