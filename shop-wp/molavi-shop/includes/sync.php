@@ -115,7 +115,7 @@ function molavi_catalog_identity_snapshot(bool $publishedOnly = false, bool $inc
             'catalog_state' => (string) get_post_meta((int) $productId, '_molavi_catalog_state', true),
             'published' => $product->get_status() === 'publish',
             'purchasable' => (bool) $product->is_purchasable(),
-            'product_type' => (string) $product->get_type(),
+            'product_type' => molavi_product_type($product),
             'parent_id' => method_exists($product, 'get_parent_id') ? (int) $product->get_parent_id() : 0,
             'variant_group_key' => (string) get_post_meta((int) $productId, '_molavi_variant_group_key', true),
             'variant_label' => (string) get_post_meta((int) $productId, '_molavi_variant_label', true),
@@ -729,7 +729,7 @@ function molavi_apply_catalog(array $payload, bool $native = false): array
             if ($matchedId > 0) {
                 $matched = wc_get_product($matchedId);
                 if ($matched instanceof WC_Product) {
-                    if ((method_exists($matched, 'is_type') && $matched->is_type('variation'))
+                    if (molavi_product_is_type($matched, 'variation')
                         || (string) $matched->get_meta('_molavi_variant_label', true) !== '') {
                         $matchedType = 'variation';
                     } elseif ((string) $matched->get_meta('_molavi_variant_group_key', true) !== '') {
@@ -846,7 +846,7 @@ function molavi_apply_catalog(array $payload, bool $native = false): array
         if ($productId > 0) {
             $matchedProduct = wc_get_product($productId);
             if ($matchedProduct instanceof WC_Product
-                && ((method_exists($matchedProduct, 'is_type') && $matchedProduct->is_type('variation'))
+                && (molavi_product_is_type($matchedProduct, 'variation')
                     || (string) $matchedProduct->get_meta('_molavi_variant_label', true) !== '')) {
                 // No longer grouped (family shrank/changed): the variation
                 // is retained disabled, never deleted or sold standalone.

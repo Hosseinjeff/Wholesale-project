@@ -30,6 +30,39 @@ if (!defined('ABSPATH')) {
  * variation with its reason; a never-admitted variant is absent.
  */
 
+/**
+ * Product type across WooCommerce versions. Staging's WC_Product_Simple
+ * has no get_type() (fatal in catalog identity snapshot, 2026-12-14), so
+ * never call it unguarded: get_type() when present, else is_type() probes,
+ * else the legacy public product_type property, else post type.
+ */
+function molavi_product_type($product): string
+{
+    if (!$product instanceof WC_Product) {
+        return '';
+    }
+    if (method_exists($product, 'get_type')) {
+        return (string) $product->get_type();
+    }
+    if (method_exists($product, 'is_type')) {
+        foreach (['variation', 'variable', 'simple', 'grouped', 'external'] as $type) {
+            if ($product->is_type($type)) {
+                return $type;
+            }
+        }
+    }
+    if (isset($product->product_type) && (string) $product->product_type !== '') {
+        return (string) $product->product_type;
+    }
+    return function_exists('get_post_type') && get_post_type($product->get_id()) === 'product_variation'
+        ? 'variation' : 'simple';
+}
+
+function molavi_product_is_type($product, string $type): bool
+{
+    return molavi_product_type($product) === $type;
+}
+
 function molavi_variant_normalize(string $value): string
 {
     $value = strtr($value, ['ي' => 'ی', 'ى' => 'ی', 'ك' => 'ک', "\u{200c}" => ' ']);
@@ -263,13 +296,13 @@ function molavi_variant_is_parent($product): bool
     return $product instanceof WC_Product
         && (string) $product->get_meta('_molavi_variant_group_key', true) !== ''
         && (string) $product->get_meta('_molavi_variant_label', true) === ''
-        && !(method_exists($product, 'is_type') && $product->is_type('variation'));
+        && !molavi_product_is_type($product, 'variation');
 }
 
 function molavi_variant_is_variation($product): bool
 {
     return $product instanceof WC_Product
-        && ($product->is_type('variation')
+        && (molavi_product_is_type($product, 'variation')
             || (string) $product->get_meta('_molavi_variant_label', true) !== '');
 }
 

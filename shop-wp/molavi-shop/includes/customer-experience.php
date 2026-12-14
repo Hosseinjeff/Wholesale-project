@@ -90,7 +90,7 @@ add_action('woocommerce_single_product_summary', static function (): void {
     echo '<small>قیمت فعلی شامل تخفیف است؛ با تغییر سبد، قیمت کالاهای مشمول دوباره محاسبه می‌شود.</small></div>';
 }, 25);
 add_filter('woocommerce_product_single_add_to_cart_text', static function (string $text, $product): string {
-    return $product instanceof WC_Product && ($product->is_type('simple') || $product->is_type('variable'))
+    return $product instanceof WC_Product && (molavi_product_is_type($product, 'simple') || molavi_product_is_type($product, 'variable'))
         ? 'افزودن به سبد' : $text;
 }, 20, 2);
 add_filter('body_class', static function (array $classes): array {
@@ -200,7 +200,7 @@ function molavi_restore_shopping_list(): void {
             }
         }
         if (!$product instanceof WC_Product
-            || !($product->is_type('simple') || $product->is_type('variation'))
+            || !(molavi_product_is_type($product, 'simple') || molavi_product_is_type($product, 'variation'))
             || !$product->is_purchasable() || !$product->is_in_stock()) {
             $skipped[]=(int)$id; continue;
         }
