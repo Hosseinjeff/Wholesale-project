@@ -130,12 +130,13 @@ add_action('woocommerce_single_product_summary', static function (): void {
             . '>تخفیف فعلی <b class="molavi-rate">' . esc_html(molavi_percent($rate)) . '</b></span>'
             . '<span class="molavi-amount" data-molavi-variant-price-text>'
             . esc_html($price['text']) . '</span></div>'
-            . '<div class="molavi-price-meta"><span class="molavi-price-kind" data-molavi-price-kind>'
-            . esc_html($price['kind_label']) . '</span>';
+            . '<div class="molavi-price-meta">';
         if ($rate > 0) {
             echo '<span class="molavi-reference-label"><span class="molavi-reference-caption">قیمت مصرف</span> '
-                . '<s class="molavi-was">' . esc_html(molavi_toman($price['shelf'])) . '</s></span>';
+                . molavi_was_price_html($price['shelf']) . '</span>';
         }
+        echo '<span class="molavi-price-kind" data-molavi-price-kind>'
+            . esc_html($price['kind_label']) . '</span>';
         echo '</div></div>';
         // One selector only: the qty table. No dead chips above it.
         molavi_render_variant_table($product, $quote, true);

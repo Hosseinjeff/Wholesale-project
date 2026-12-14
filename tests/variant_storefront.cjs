@@ -108,6 +108,19 @@ checkTrue(customerCss.includes('is-list-view .molavi-variant-flavours'), 'list p
 checkTrue(customerCss.includes('.molavi-reference-label{flex:0 0 auto')
     && customerCss.includes('.molavi-was{display:inline-block;line-height:1.6;overflow:visible;white-space:nowrap}'),
     'was-price never shrinks/clips over toman label, wraps to own line');
+checkTrue(customerCss.includes('.molavi-was .molavi-was-digits{text-decoration:line-through')
+    && customerCss.includes('.molavi-was .molavi-was-unit{color:#5f6b70;text-decoration:none}')
+    && customerCss.includes('.molavi-reference-label{margin-inline-start:0}'),
+    'was-price: digits-only strikethrough, toman unstruck, adjacent not far left');
+const pricingPhpWas = read('shop-wp/molavi-shop/includes/pricing.php');
+checkTrue(pricingPhpWas.includes('function molavi_was_price_html')
+    && pricingPhpWas.includes('<s class="molavi-was-digits">')
+    && pricingPhpWas.includes('<span class="molavi-was-unit">تومان</span>'),
+    'was-price helper strikes digits only');
+checkTrue(!read('shop-wp/molavi-shop/molavi-shop.php').includes('<del>'),
+    'no del wrapping was-price digits+toman');
+checkTrue(shopJs.includes('querySelector(".molavi-was-digits")'),
+    'JS repaints was digits only, unit untouched');
 checkTrue(css.includes('.molavi-reference-label {\n    flex: 0 0 auto;'),
     'storefront layer: was-price reference label fixed natural width');
 checkTrue(customerCss.includes('.molavi-amount{white-space:nowrap}')

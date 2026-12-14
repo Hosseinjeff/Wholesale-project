@@ -100,7 +100,7 @@ body {
 .molavi-sub { margin: 2px 0 0; min-height: 1.2em; }
 .molavi-was {
     color: #157a3a;
-    text-decoration: line-through;
+    text-decoration: none;
     font-size: 0.8rem;
     font-weight: 400;
 }
@@ -637,3 +637,6 @@ body.molavi-cart-open { overflow: hidden; }
     .elementor-widget-loop-grid .elementor-grid { gap: 12px !important; }
     .molavi-now { font-size: 1.02rem; }
 }
+
+.molavi-was .molavi-was-digits{text-decoration:line-through;text-decoration-thickness:1.5px}
+.molavi-was .molavi-was-unit{color:#5f6b70;text-decoration:none}

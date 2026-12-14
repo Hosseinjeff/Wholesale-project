@@ -89,7 +89,7 @@ class Price extends Widget_Base
         echo '<span class="molavi-rate-label"' . ($rate > 0 ? '' : ' hidden') . '>تخفیف فعلی <b class="molavi-rate">' . esc_html(molavi_percent($rate)) . '</b></span>';
         echo '<span class="molavi-amount">' . esc_html(molavi_toman($unit)) . '</span>';
         echo '</p>';
-        echo '<p class="molavi-sub"><span class="molavi-was"' . ($shelf > $unit ? '' : ' hidden') . '>' . esc_html(molavi_toman($shelf)) . '</span></p>';
+        echo '<p class="molavi-sub">' . molavi_was_price_html($shelf, $shelf <= $unit) . '</p>';
         echo '</div>';
     }
 }

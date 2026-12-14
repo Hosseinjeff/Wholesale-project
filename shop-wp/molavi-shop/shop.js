@@ -764,7 +764,8 @@
             if (was) {
                 was.hidden = !(shelf > unit);
                 if (shelf > unit) {
-                    was.textContent = toman(shelf);
+                    var wasDigits = was.querySelector(".molavi-was-digits");
+                    if (wasDigits) wasDigits.textContent = digits(String(shelf).replace(/\B(?=(\d{3})+(?!\d))/g, ","));
                     was.title = toman(shelf);
                 }
             }

@@ -353,8 +353,8 @@ add_filter('woocommerce_get_price_html', static function (string $html, $product
         }
         $markup = '<span class="molavi-public-price">';
         if (!$price['differ'] && $price['shelf'] > $price['min']) {
-            $markup .= '<span class="molavi-public-reference">قیمت مصرف <del>'
-                . esc_html(molavi_toman($price['shelf'])) . '</del></span>';
+            $markup .= '<span class="molavi-public-reference">قیمت مصرف '
+                . molavi_was_price_html($price['shelf']) . '</span>';
         }
         $markup .= '<span class="molavi-public-current">' . esc_html($price['text']) . '</span>'
             . '<span class="molavi-price-kind" data-molavi-price-kind>'
@@ -371,7 +371,7 @@ add_filter('woocommerce_get_price_html', static function (string $html, $product
     $rate = $shelf > $unit ? ($shelf - $unit) / $shelf : 0.0;
     $markup = '<span class="molavi-public-price">';
     if ($shelf > $unit) {
-        $markup .= '<span class="molavi-public-reference">قیمت مصرف <del>' . esc_html(molavi_toman($shelf)) . '</del></span>';
+        $markup .= '<span class="molavi-public-reference">قیمت مصرف ' . molavi_was_price_html($shelf) . '</span>';
     }
     $markup .= '<span class="molavi-public-current">' . esc_html(molavi_toman($unit)) . '</span>';
     if ($rate > 0) {

@@ -670,3 +670,11 @@ body.molavi-site-page .molavi-product-grid .molavi-reference-label{flex:0 0 auto
 body.molavi-site-page .molavi-product-grid .molavi-reference-label .molavi-was{display:inline-block;line-height:1.6;overflow:visible;white-space:nowrap}
 body.molavi-site-page .molavi-product-grid .molavi-amount{white-space:nowrap}
 body.molavi-site-page .molavi-product-grid .molavi-variant-price .molavi-amount{white-space:normal}
+
+/* Was-price (2026-12-15): digits-only strikethrough, تومان unstruck;
+   adjacent to current price, not far left (grid + list). */
+body.molavi-site-page .molavi-was{text-decoration:none;white-space:nowrap}
+body.molavi-site-page .molavi-was .molavi-was-digits{text-decoration:line-through;text-decoration-thickness:1.5px}
+body.molavi-site-page .molavi-was .molavi-was-unit{color:#5f6b70;text-decoration:none}
+body.molavi-site-page .molavi-product-grid .molavi-price-meta{justify-content:flex-start}
+body.molavi-site-page .molavi-product-grid .molavi-reference-label{margin-inline-start:0}

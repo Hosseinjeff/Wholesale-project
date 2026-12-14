@@ -4006,3 +4006,13 @@ body.molavi-variant-sheet-open { overflow: hidden; }
 }
 .molavi-product-grid .molavi-amount { white-space: nowrap; }
 .molavi-product-grid .molavi-variant-price .molavi-amount { white-space: normal; }
+
+/* Was-price (2026-12-15): strikethrough digits only, تومان unstruck
+   and readable; was-price sits adjacent to the current price
+   (start-aligned in the meta row), never pushed to the far left.
+   Grid and list view alike. */
+.molavi-was { text-decoration: none; white-space: nowrap; }
+.molavi-was .molavi-was-digits { text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.molavi-was .molavi-was-unit { color: #5f6b70; text-decoration: none; }
+.molavi-product-grid .molavi-price-meta { justify-content: flex-start; }
+.molavi-product-grid .molavi-reference-label { margin-inline-start: 0; }

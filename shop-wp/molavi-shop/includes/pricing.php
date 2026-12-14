@@ -813,6 +813,15 @@ function molavi_toman(int $amount): string
     return molavi_digits(number_format($amount, 0, '.', ',')) . ' تومان';
 }
 
+/** Was-price: strikethrough on the digits only; تومان stays unstruck/readable. */
+function molavi_was_price_html(int $amount, bool $hidden = false): string
+{
+    return '<span class="molavi-was" title="' . esc_attr(molavi_toman($amount)) . '"'
+        . ($hidden ? ' hidden' : '') . '><s class="molavi-was-digits">'
+        . esc_html(molavi_digits(number_format($amount, 0, '.', ',')))
+        . '</s> <span class="molavi-was-unit">تومان</span></span>';
+}
+
 function molavi_percent(float $rate): string
 {
     $percent = round($rate * 100, 1);
