@@ -1592,7 +1592,7 @@
             if (!sourcePost) return null;
             const variationType = String(st.variation_type || '').replace(/\s+/g,' ').trim();
             if (variationType
-                && /^[0-9۰-۹]+(?:[./٫][0-9۰-۹]+)?\s*(?:لیتر|میل|میلی‌?لیتر|گرم|کیلوگرم|کیلو|cc|ml|l|g|kg)$/i.test(variationType)
+                && /^[0-9۰-۹]+(?:[.\/٫][0-9۰-۹]+)?\s*(?:لیتر|میل|میلی‌?لیتر|گرم|کیلوگرم|کیلو|cc|ml|l|g|kg)$/i.test(variationType)
                 && normalize(name).includes(normalize(variationType))) {
                 let base = name.split(variationType).join(' ').replace(/\s+/g,' ').trim();
                 base = base.replace(/\s*(?:تعداد\s*)?[0-9۰-۹]+\s*عددی\s*$/,'')

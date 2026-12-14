@@ -190,7 +190,7 @@ function molavi_variant_identity(array $clean): ?array
         return null;
     }
     $variationType = trim((string) preg_replace('/\s+/u', ' ', (string) ($clean['variation_type'] ?? '')));
-    $sizePattern = '/^[0-9۰-۹]+(?:[./٫][0-9۰-۹]+)?\s*(?:لیتر|میل|میلی‌?لیتر|گرم|کیلوگرم|کیلو|cc|ml|l|g|kg)$/iu';
+    $sizePattern = '/^[0-9۰-۹]+(?:[.\/٫][0-9۰-۹]+)?\s*(?:لیتر|میل|میلی‌?لیتر|گرم|کیلوگرم|کیلو|cc|ml|l|g|kg)$/iu';
     if ($variationType !== '' && preg_match($sizePattern, $variationType)
         && str_contains(molavi_variant_normalize($name), molavi_variant_normalize($variationType))) {
         // Size inside the name, pack count after it («… ۵۰۰ میل تعداد
