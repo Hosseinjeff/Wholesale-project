@@ -25,7 +25,7 @@ function molavi_storefront_product_category(\WC_Product $product): string
 {
     $category = trim((string) $product->get_meta('_molavi_category'));
     if ($category !== '' && !molavi_storefront_is_default_category_label($category)) {
-        return $category;
+        return molavi_storefront_category_label($category);
     }
 
     $terms = get_the_terms($product->get_id(), 'product_cat');
@@ -41,10 +41,26 @@ function molavi_storefront_product_category(\WC_Product $product): string
             || ($defaultCategoryId > 0 && (int) $term->term_id === $defaultCategoryId)) {
             continue;
         }
-        return trim((string) $term->name);
+        return molavi_storefront_category_label(trim((string) $term->name));
     }
 
     return '';
+}
+
+/** Known English catalogue labels in Persian; anything else as recorded. */
+function molavi_storefront_category_label(string $category): string
+{
+    return [
+        'uncategorized' => '',
+        'rate' => 'امتیاز',
+        'beverages' => 'نوشیدنی',
+        'drinks' => 'نوشیدنی',
+        'food' => 'مواد غذایی',
+        'groceries' => 'مواد غذایی',
+        'snacks' => 'تنقلات',
+        'dairy' => 'لبنیات',
+        'household' => 'کالای خانگی',
+    ][strtolower(trim($category))] ?? $category;
 }
 
 function molavi_render_storefront(): void
@@ -78,7 +94,7 @@ function molavi_render_storefront(): void
                             <svg class="molavi-buyer-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
                     </button>
                     <button class="molavi-toolbar-icon molavi-toolbar-search-trigger molavi-compact-search-trigger" type="button" data-molavi-search-toggle aria-label="جست‌وجوی محصولات" aria-expanded="false" aria-controls="molavi-toolbar-search" title="جست‌وجو">
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 4.5 4.5"></path></svg>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"></circle><path d="m16 16 4.5 4.5"></path></svg><span class="molavi-toolbar-label">جست‌وجو</span>
                     </button>
                     <button class="molavi-toolbar-icon molavi-category-trigger" type="button" data-molavi-open-panel="category" aria-label="فیلتر دسته‌بندی محصولات" aria-haspopup="dialog" aria-expanded="false" aria-controls="molavi-category-panel" title="دسته‌بندی">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6.2 7.1V18l-3.6 2v-7.9L4 5Z"></path></svg><span class="molavi-toolbar-label">دسته‌بندی</span><span class="molavi-toolbar-value" data-molavi-category-current>همه</span>
@@ -90,8 +106,8 @@ function molavi_render_storefront(): void
                     <div class="molavi-toolbar-meta">
                     <span class="molavi-result-count" data-molavi-result-count aria-label="<?php echo esc_attr(molavi_digits((string) $page['total']) . ' کالا'); ?>" aria-live="polite"><span data-molavi-result-value><?php echo esc_html(molavi_digits((string) $page['total'])); ?></span><span class="molavi-result-label"> کالا</span></span>
                     <div class="molavi-view-toggle" role="group" aria-label="نحوه نمایش محصولات">
-                        <button type="button" class="is-active" data-molavi-view="grid" aria-label="نمایش شبکه‌ای" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"></rect><rect x="12" y="2" width="6" height="6" rx="1"></rect><rect x="2" y="12" width="6" height="6" rx="1"></rect><rect x="12" y="12" width="6" height="6" rx="1"></rect></svg></button>
-                        <button type="button" data-molavi-view="list" aria-label="نمایش فهرستی" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h11M7 10h11M7 16h11"></path><circle cx="3" cy="4" r="1"></circle><circle cx="3" cy="10" r="1"></circle><circle cx="3" cy="16" r="1"></circle></svg></button>
+                        <button type="button" class="is-active" data-molavi-view="grid" aria-label="نمایش شبکه‌ای" title="نمایش شبکه‌ای" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"></rect><rect x="12" y="2" width="6" height="6" rx="1"></rect><rect x="2" y="12" width="6" height="6" rx="1"></rect><rect x="12" y="12" width="6" height="6" rx="1"></rect></svg></button>
+                        <button type="button" data-molavi-view="list" aria-label="نمایش فهرستی" title="نمایش فهرستی" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4h11M7 10h11M7 16h11"></path><circle cx="3" cy="4" r="1"></circle><circle cx="3" cy="10" r="1"></circle><circle cx="3" cy="16" r="1"></circle></svg></button>
                     </div>
                     </div>
                 </div>
@@ -226,33 +242,27 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
     $baseName = (string) $product->get_meta('_molavi_variant_base_name', true);
     $displayName = $baseName !== '' ? $baseName : molavi_storefront_card_product_name($product);
     $category = molavi_storefront_product_category($product);
-    $buyerType = molavi_buyer_type();
-    $units = [];
-    $shelves = [];
-    $max = 0.0;
-    $labels = [];
-    foreach (molavi_variant_children($product) as $variation) {
-        $labels[] = (string) $variation->get_meta('_molavi_variant_label', true);
-        if (!molavi_variant_variation_sellable($variation)) {
-            continue;
-        }
-        $unit = (int) ($quote['units'][(string) $variation->get_id()]
-            ?? molavi_price_for_product($variation)['price']);
-        $units[] = $unit;
-        $curve = molavi_curve($variation);
-        $shelves[] = (int) $curve['shelf'];
-        $profileCurve = molavi_profile_curve($curve, molavi_product_profile($variation), $buyerType);
-        $max = max($max, (float) $profileCurve['max']);
-    }
-    $minUnit = $units ? min($units) : 0;
-    $maxUnit = $units ? max($units) : 0;
-    $pricesDiffer = $minUnit !== $maxUnit;
-    $sharedShelf = $shelves && count(array_unique($shelves)) === 1 ? $shelves[0] : 0;
+    // One shopper row per flavour; price from the shared quote source
+    // the product page and cart read (molavi_variant_display_price).
+    $labels = array_map(static fn($row) => $row['label'],
+        molavi_variant_display_rows($product, $quote));
+    $price = molavi_variant_display_price($product, $quote);
+    $minUnit = $price['min'];
+    $pricesDiffer = $price['differ'];
+    $sharedShelf = $price['shelf'];
+    $max = $price['max_discount'];
     $search = trim(implode(' ', array_filter([$displayName, $category, implode(' ', $labels)])));
     $image = $product->get_image('woocommerce_thumbnail', [
         'alt' => $displayName,
         'loading' => 'lazy',
     ]);
+    if ((int) $product->get_image_id() <= 0) {
+        $fallback = molavi_variant_parent_image($product);
+        if ($fallback['url'] !== '') {
+            $image = '<img src="' . esc_url($fallback['url']) . '" alt="'
+                . esc_attr($displayName) . '" loading="lazy">';
+        }
+    }
     $created = $product->get_date_created();
     $createdAt = $created ? $created->getTimestamp() : 0;
     ?>
@@ -270,17 +280,26 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
             <h3><a href="<?php echo esc_url($product->get_permalink()); ?>" title="<?php echo esc_attr($displayName); ?>"><?php echo esc_html($displayName); ?></a></h3>
             <div class="molavi-card-price molavi-variant-price" data-molavi-variant-price-line data-parent="<?php echo esc_attr((string) $id); ?>">
                 <div class="molavi-current-price">
-                    <span class="molavi-amount" data-molavi-variant-price-text><?php echo esc_html($pricesDiffer
-                        ? 'از ' . molavi_toman($minUnit) . ' تا ' . molavi_toman($maxUnit)
-                        : molavi_toman($minUnit)); ?></span>
+                    <span class="molavi-amount" data-molavi-variant-price-text><?php echo esc_html($price['text']); ?></span>
+                    <span class="molavi-price-kind" data-molavi-price-kind><?php echo esc_html($price['kind_label']); ?></span>
                 </div>
                 <div class="molavi-price-meta">
                     <?php if (!$pricesDiffer && $sharedShelf > $minUnit && $minUnit > 0): ?><span class="molavi-reference-label"><s class="molavi-was"><?php echo esc_html(molavi_toman($sharedShelf)); ?></s></span><?php endif; ?>
                 </div>
             </div>
-            <?php molavi_render_variant_chips($product); ?>
-            <button type="button" class="molavi-variant-expand" data-molavi-variant-expand aria-expanded="false">انتخاب <?php echo esc_html($kind); ?> و تعداد</button>
-            <?php molavi_render_variant_table($product, $quote, false); ?>
+            <button type="button" class="molavi-variant-expand" data-molavi-variant-expand aria-expanded="false" aria-haspopup="dialog" aria-controls="molavi-variant-panel-<?php echo esc_attr((string) $id); ?>">انتخاب <?php echo esc_html($kind); ?> و تعداد</button>
+            <div class="molavi-variant-panel" id="molavi-variant-panel-<?php echo esc_attr((string) $id); ?>" data-molavi-variant-panel hidden>
+                <div class="molavi-variant-sheet-backdrop" data-molavi-variant-close></div>
+                <div class="molavi-variant-sheet" role="dialog" aria-modal="true" aria-label="انتخاب <?php echo esc_attr($kind); ?> و تعداد <?php echo esc_attr($displayName); ?>">
+                    <div class="molavi-variant-sheet-head">
+                        <strong><?php echo esc_html($displayName); ?></strong>
+                        <span><?php echo esc_html($price['text']); ?> · <?php echo esc_html($price['kind_label']); ?></span>
+                        <button type="button" class="molavi-variant-sheet-close" data-molavi-variant-close aria-label="بستن انتخاب <?php echo esc_attr($kind); ?>">×</button>
+                    </div>
+                    <?php molavi_render_variant_chips($product, $quote); ?>
+                    <?php molavi_render_variant_table($product, $quote, true); ?>
+                </div>
+            </div>
             <?php if ($category !== ''): ?><div class="molavi-card-facts"><span class="molavi-card-category"><?php echo esc_html($category); ?></span></div><?php endif; ?>
         </div>
     </article>
@@ -341,6 +360,7 @@ function molavi_render_storefront_card(\WC_Product $product, array $quote): void
                     <span class="molavi-amount" title="<?php echo esc_attr(molavi_toman($unit)); ?>"><?php echo esc_html(molavi_toman($unit)); ?></span>
                 </div>
                 <div class="molavi-price-meta">
+                    <span class="molavi-price-kind" data-molavi-price-kind>قیمت <?php echo $buyerType === 'shop' ? 'فروشگاه' : 'خانوار'; ?> با تخفیف فعلی سبد</span>
                     <?php if ($shelf > 0): ?><span class="molavi-reference-label"><s class="molavi-was" title="<?php echo esc_attr(molavi_toman($shelf)); ?>"<?php echo $shelf > $unit ? '' : ' hidden'; ?>><?php echo esc_html(molavi_toman($shelf)); ?></s></span><?php endif; ?>
                 </div>
                 <button type="button" class="molavi-full-pack-label" data-molavi-full-pack-info aria-haspopup="dialog" aria-controls="molavi-full-pack-help"<?php echo $fullPackSize > 0 ? '' : ' hidden'; ?>>

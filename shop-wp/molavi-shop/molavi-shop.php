@@ -339,26 +339,19 @@ add_filter('woocommerce_get_price_html', static function (string $html, $product
     // prices differ. Per-variant prices live on the variations.
     if ((string) $product->get_meta('_molavi_variant_group_key', true) !== ''
         && (string) $product->get_meta('_molavi_variant_label', true) === '') {
-        $units = [];
-        $shelves = [];
-        foreach (molavi_variant_sellable($product) as $variation) {
-            $units[] = (int) molavi_price_for_product($variation)['price'];
-            $shelves[] = (int) molavi_curve($variation)['shelf'];
-        }
-        if ($units === []) {
+        // Same deduped flavours + same quote units as card/page/cart.
+        $price = molavi_variant_display_price($product);
+        if ($price['units'] === []) {
             return '<span class="molavi-public-price"><span class="molavi-public-fixed">ناموجود</span></span>';
         }
         $markup = '<span class="molavi-public-price">';
-        if (min($units) !== max($units)) {
-            $markup .= '<span class="molavi-public-current">از ' . esc_html(molavi_toman(min($units)))
-                . ' تا ' . esc_html(molavi_toman(max($units))) . '</span>';
-        } else {
-            if ($shelves && count(array_unique($shelves)) === 1 && $shelves[0] > $units[0]) {
-                $markup .= '<span class="molavi-public-reference">قیمت مصرف <del>'
-                    . esc_html(molavi_toman($shelves[0])) . '</del></span>';
-            }
-            $markup .= '<span class="molavi-public-current">' . esc_html(molavi_toman($units[0])) . '</span>';
+        if (!$price['differ'] && $price['shelf'] > $price['min']) {
+            $markup .= '<span class="molavi-public-reference">قیمت مصرف <del>'
+                . esc_html(molavi_toman($price['shelf'])) . '</del></span>';
         }
+        $markup .= '<span class="molavi-public-current">' . esc_html($price['text']) . '</span>'
+            . '<span class="molavi-price-kind" data-molavi-price-kind>'
+            . esc_html($price['kind_label']) . '</span>';
         return $markup . '</span>';
     }
     $curve = molavi_curve($product);
@@ -442,9 +435,24 @@ add_filter('gettext_woocommerce', static function (string $translation, string $
         'In stock' => 'موجود',
         'Out of stock' => 'ناموجود',
         'No products were found matching your selection.' => 'کالایی با این مشخصات پیدا نشد.',
+        '%s is a required field' => 'انتخاب %s لازم است.',
+        'Rate' => 'امتیاز',
+        'Uncategorized' => 'دسته‌بندی‌نشده',
+        'Category:' => 'دسته‌بندی:',
+        'SKU:' => 'شناسه کالا:',
+        'Tags:' => 'برچسب‌ها:',
     ];
     return $labels[$text] ?? $translation;
 }, 20, 2);
+
+// Term names are data, not gettext strings: translate the known
+// English catalogue labels shopper-side only.
+add_filter('term_name', static function (string $name): string {
+    if (is_admin()) {
+        return $name;
+    }
+    return ['Uncategorized' => 'دسته‌بندی‌نشده', 'Rate' => 'امتیاز'][$name] ?? $name;
+});
 
 add_filter('the_title', static function (string $title, int $postId): string {
     if (is_admin() || !function_exists('wc_get_page_id')) {

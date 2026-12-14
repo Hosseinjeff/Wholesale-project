@@ -109,12 +109,15 @@ function molavi_render_site_header(bool $forceStorefront = false): void
     <?php
 }
 
-function molavi_render_site_footer(bool $elementorOnly = false): void
+function molavi_render_site_footer(bool $elementorOnly = false, bool $force = false): void
 {
     if ((!$elementorOnly && !empty($GLOBALS['molavi_customer_shell'])) || is_admin() || wp_doing_ajax()) {
         return;
     }
-    if ($elementorOnly) {
+    if ($force) {
+        // Shop/customer templates: our minimal Persian footer always
+        // renders (the theme-builder footer was bare on inspection).
+    } elseif ($elementorOnly) {
         if (function_exists('elementor_theme_do_location') && elementor_theme_do_location('footer')) {
             return;
         }
@@ -127,7 +130,10 @@ function molavi_render_site_footer(bool $elementorOnly = false): void
     ?>
     <footer class="molavi-site-footer" dir="rtl">
         <div class="molavi-site-footer-inner">
-            <a class="molavi-footer-brand" href="<?php echo esc_url(home_url('/')); ?>">فروشگاه مولوی‌سل</a>
+            <div class="molavi-footer-about">
+                <a class="molavi-footer-brand" href="<?php echo esc_url(home_url('/')); ?>">فروشگاه مولوی‌سل</a>
+                <p class="molavi-footer-note">خرید عمده برای خانوار و فروشگاه؛ مبلغ سفارش کامل پیش از خرید از تأمین‌کننده پرداخت می‌شود و کالاها یکجا در تهران تحویل داده می‌شوند. هزینه ارسال ۲۵۰٬۰۰۰ تومان است و سفارش‌های بالای ۵٬۰۰۰٬۰۰۰ تومان ارسال رایگان دارند.</p>
+            </div>
             <nav aria-label="پیوندهای فروشگاه">
                 <button class="molavi-footer-help" type="button" data-molavi-open-help>روش خرید و ارسال</button>
                 <a href="<?php echo esc_url($shopUrl); ?>">فروشگاه</a>

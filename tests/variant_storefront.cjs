@@ -97,6 +97,52 @@ checkTrue(/\.molavi-variant-add \{[^}]*min-height: 44px/.test(css), 'add button 
 checkTrue(css.includes('body.molavi-has-variant-table .variations_form'),
     'native variation dropdown hidden on variant product page');
 
+// Visual fixes (2026-12-14): deduped shopper display, collapsed panel,
+// shared price, Persian notices, independent card heights.
+const customerCss = read('shop-wp/molavi-shop/customer.css');
+const customerPhp = read('shop-wp/molavi-shop/includes/customer-experience.php');
+const mainPhp = read('shop-wp/molavi-shop/molavi-shop.php');
+const { variantIdsTotal } = new Function(
+    extractFunction(shopJs, 'variantIdsTotal') + '\nreturn { variantIdsTotal };')();
+check(variantIdsTotal('11,12,13', { 11: 3, 13: 6 }), 9,
+    'in-cart badge sums duplicate ids of one flavour');
+check(variantIdsTotal('11', {}), 0, 'badge zero when flavour not in cart');
+checkTrue(variantsPhp.includes('molavi_variant_display_rows'), 'display dedupe helper');
+checkTrue(!variantsPhp.includes('molavi-variant-duplicate'),
+    'no duplicate flag in shopper variant render');
+checkTrue(rendererPhp.includes('data-molavi-variant-panel hidden'),
+    'chips+qty collapsed behind toggle on card');
+checkTrue(shopJs.includes('data-molavi-variant-panel'), 'toggle opens whole panel');
+checkTrue(variantsPhp.includes('molavi_variant_display_price'), 'shared display price helper');
+checkTrue(rendererPhp.includes('molavi_variant_display_price'), 'card uses shared price');
+checkTrue(customerPhp.includes('molavi_variant_display_price'), 'product page uses shared price');
+checkTrue(mainPhp.includes('molavi_variant_display_price'), 'price_html uses shared price');
+checkTrue(customerPhp.includes('data-molavi-variant-image'), 'product page renders image');
+checkTrue(customerPhp.includes('woocommerce_template_single_add_to_cart'),
+    'native variation form removed server-side');
+checkTrue(customerPhp.includes("'انتخاب %s لازم است.'"), 'required-field error Persian');
+checkTrue(shopJs.includes('is a required field'), 'legacy notice translated/deduped in JS');
+checkTrue(css.includes('.molavi-product-grid { align-items: stretch; }'),
+    'grid cards uniform row height');
+checkTrue(customerCss.includes('align-items: stretch'), 'customer grid cards uniform height');
+checkTrue(css.includes('margin-top: auto'), 'card control pinned, no stretched blank');
+// Bottom-sheet selector (2026-12-14): collapsed card, sheet with
+// backdrop/close/Escape, chips+steppers+total+add-all inside it.
+checkTrue(rendererPhp.includes('molavi-variant-sheet'), 'bottom-sheet markup on card');
+checkTrue(rendererPhp.includes('data-molavi-variant-close'), 'sheet backdrop/close rendered');
+checkTrue(rendererPhp.includes('aria-haspopup="dialog"'), 'expand announces dialog');
+checkTrue(shopJs.includes('openVariantSheet'), 'sheet open helper');
+checkTrue(shopJs.includes('closeVariantSheets'), 'sheet close helper');
+checkTrue(shopJs.includes('"Escape"'), 'Escape closes sheet');
+checkTrue(css.includes('.molavi-variant-panel { inset: 0; position: fixed;'),
+    'sheet panel is fixed overlay, not inline expansion');
+checkTrue(css.includes('max-height: 86dvh'), 'sheet capped, scrolls internally');
+checkTrue(css.includes('env(safe-area-inset-bottom)'), 'sheet clears phone safe area');
+checkTrue(css.includes('letter-spacing: normal'), 'price digits normal letter-spacing');
+checkTrue(css.includes('object-fit: contain'), 'card images not cropped');
+checkTrue(css.includes('.molavi-result-label { display: inline; }'),
+    'result count label never truncated away');
+
 if (failures.length) {
     console.error('FAIL\n' + failures.join('\n'));
     process.exit(1);

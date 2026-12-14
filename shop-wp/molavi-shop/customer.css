@@ -541,3 +541,26 @@ body.molavi-site-page .molavi-full-pack-label {
     font-size: .72rem;
     line-height: 1.7;
 }
+
+/* Storefront visual fixes (2026-12-14): cards size to their own
+   content (never stretched to the tallest card in the row), titles
+   wrap to two lines, prices stay legible at phone width. */
+body.molavi-site-page .molavi-product-grid { align-items: start; }
+body.molavi-site-page .molavi-product-grid .molavi-product-card { align-self: start; height: auto; }
+body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-card-body h3 {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    flex: none; line-clamp: 2; min-height: 0; overflow: hidden;
+}
+body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-card-price { min-height: 0; }
+body.molavi-site-page .molavi-product-grid .molavi-amount {
+    letter-spacing: normal; overflow: visible; text-overflow: clip; white-space: normal;
+}
+body.molavi-site-page .molavi-product-grid .molavi-card-photo img { object-fit: contain; }
+body.molavi-site-page .molavi-product-grid .molavi-reference-label .molavi-was { color: #5f6b70; }
+/* Uniform row height with pinned controls; selection is a bottom
+   sheet, so the collapsed card never stretches blank (2026-12-14). */
+body.molavi-site-page .molavi-product-grid { align-items: stretch; }
+body.molavi-site-page .molavi-product-grid .molavi-product-card { align-self: stretch; height: 100%; }
+body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-card-body h3 { min-height: 3em; }
+body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-variant-expand,
+body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-control { margin-top: auto; }

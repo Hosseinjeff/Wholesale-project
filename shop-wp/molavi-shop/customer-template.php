@@ -25,5 +25,5 @@ $GLOBALS['molavi_customer_shell'] = true;
     }
     ?>
 </main>
-<?php \Molavi\Elementor\molavi_render_site_footer(true); wp_footer(); ?>
+<?php \Molavi\Elementor\molavi_render_site_footer(true, true); wp_footer(); ?>
 </body></html>

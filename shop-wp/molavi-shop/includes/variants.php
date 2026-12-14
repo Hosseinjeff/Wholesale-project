@@ -19,7 +19,9 @@ if (!defined('ABSPATH')) {
  * Mixed assortments (جور/میکس/ترکیبی) and unnamed counts («در ۶ طعم»)
  * never group; a family with a single distinct label never groups;
  * duplicate labels group with every duplicate row kept as its own
- * variation flagged تکراری — duplicates are never merged or hidden.
+ * variation flagged تکراری in the workbench only — data is never
+ * merged or deleted, but the shopper display dedupes to one row per
+ * label (2026-12-14: 54 duplicate chips on the موکوکوکو card).
  * Ambiguous families (recorded base/kind disagreement inside one sheet
  * group) refuse to group and stay individual for owner review.
  *
@@ -362,6 +364,128 @@ function molavi_variant_children(WC_Product $parent): array
     return $children;
 }
 
+
+/**
+ * Shopper-facing variant rows: ONE row per distinct label.
+ *
+ * Duplicate supplier rows stay in the data (and flagged in the owner
+ * workbench), but a shopper sees each flavour once. The representative
+ * is a sellable variation when one exists (lowest current unit price,
+ * then lowest id — the same quote units the card, product page and
+ * cart all read); a label with no sellable variation keeps one
+ * disabled row with its reason. In-cart counts sum across the label's
+ * duplicate ids so a cart line on a non-representative duplicate is
+ * still shown honestly.
+ */
+function molavi_variant_display_rows(WC_Product $parent, ?array $quote = null): array
+{
+    $byLabel = [];
+    foreach (molavi_variant_children($parent) as $variation) {
+        $label = (string) $variation->get_meta('_molavi_variant_label', true);
+        if ($label === '') {
+            $label = $variation->get_name();
+        }
+        $byLabel[molavi_variant_normalize($label)][] = ['variation' => $variation, 'label' => $label];
+    }
+    $rows = [];
+    foreach ($byLabel as $members) {
+        $sellable = [];
+        foreach ($members as $member) {
+            if (molavi_variant_variation_sellable($member['variation'])) {
+                $id = (string) $member['variation']->get_id();
+                $unit = $quote !== null && isset($quote['units'][$id])
+                    ? (int) $quote['units'][$id]
+                    : (count($members) > 1
+                        ? (int) molavi_price_for_product($member['variation'])['price'] : 0);
+                $sellable[] = $member + ['unit' => $unit];
+            }
+        }
+        if ($sellable !== []) {
+            usort($sellable, static fn($a, $b) => [$a['unit'], $a['variation']->get_id()]
+                <=> [$b['unit'], $b['variation']->get_id()]);
+            $chosen = $sellable[0];
+            $isSellable = true;
+        } else {
+            $chosen = $members[0] + ['unit' => 0];
+            $isSellable = false;
+        }
+        $ids = array_map(static fn($m) => $m['variation']->get_id(), $members);
+        $inCart = 0;
+        foreach ($ids as $id) {
+            $inCart += molavi_cart_qty((int) $id);
+        }
+        $rows[] = [
+            'variation' => $chosen['variation'],
+            'label' => $chosen['label'],
+            'sellable' => $isSellable,
+            'unit' => (int) $chosen['unit'],
+            'ids' => $ids,
+            'in_cart' => $inCart,
+        ];
+    }
+    return $rows;
+}
+
+/**
+ * The one explained price for a variant family, from the same quote
+ * units the cart charges: shared price once, or «از X تا Y» when the
+ * displayed flavours differ. Card, product page and price_html all
+ * render this; no surface computes its own variant price.
+ */
+function molavi_variant_display_price(WC_Product $parent, ?array $quote = null): array
+{
+    $quote = $quote ?? molavi_quote();
+    $units = [];
+    $shelves = [];
+    $max = 0.0;
+    $buyerType = molavi_buyer_type();
+    foreach (molavi_variant_display_rows($parent, $quote) as $row) {
+        if (!$row['sellable']) {
+            continue;
+        }
+        $variation = $row['variation'];
+        $unit = (int) ($quote['units'][(string) $variation->get_id()]
+            ?? molavi_price_for_product($variation)['price']);
+        $units[] = $unit;
+        $curve = molavi_curve($variation);
+        $shelves[] = (int) $curve['shelf'];
+        $profileCurve = molavi_profile_curve($curve, molavi_product_profile($variation), $buyerType);
+        $max = max($max, (float) $profileCurve['max']);
+    }
+    $min = $units ? min($units) : 0;
+    $maxUnit = $units ? max($units) : 0;
+    return [
+        'units' => $units,
+        'min' => $min,
+        'max_unit' => $maxUnit,
+        'differ' => $min !== $maxUnit,
+        'shelf' => $shelves && count(array_unique($shelves)) === 1 ? $shelves[0] : 0,
+        'max_discount' => $max,
+        'text' => $units === [] ? 'ناموجود' : ($min !== $maxUnit
+            ? 'از ' . molavi_toman($min) . ' تا ' . molavi_toman($maxUnit)
+            : molavi_toman($min)),
+        'kind_label' => 'قیمت ' . ($buyerType === 'shop' ? 'فروشگاه' : 'خانوار')
+            . ' با تخفیف فعلی سبد',
+    ];
+}
+
+/** Parent image, else a sellable flavour's own image (never invented). */
+function molavi_variant_parent_image(WC_Product $parent, string $size = 'woocommerce_thumbnail'): array
+{
+    $imageId = (int) $parent->get_image_id();
+    if ($imageId <= 0) {
+        foreach (molavi_variant_display_rows($parent) as $row) {
+            if ($row['sellable'] && (int) $row['variation']->get_image_id() > 0) {
+                $imageId = (int) $row['variation']->get_image_id();
+                break;
+            }
+        }
+    }
+    $url = $imageId > 0 && function_exists('wp_get_attachment_image_url')
+        ? (string) wp_get_attachment_image_url($imageId, $size) : '';
+    return ['id' => $imageId, 'url' => $url];
+}
+
 /**
  * Render the smart variant table shared by the archive card and the
  * product page: chips are rendered by the card; this renders one row
@@ -380,16 +504,16 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
     $buyerType = molavi_buyer_type();
     $rows = [];
     $units = [];
-    foreach (molavi_variant_children($parent) as $variation) {
-        $sellable = molavi_variant_variation_sellable($variation);
-        $unit = $sellable
+    foreach (molavi_variant_display_rows($parent, $quote) as $displayRow) {
+        $variation = $displayRow['variation'];
+        $unit = $displayRow['sellable']
             ? (int) ($quote['units'][(string) $variation->get_id()]
                 ?? molavi_price_for_product($variation)['price'])
             : 0;
-        if ($sellable) {
+        if ($displayRow['sellable']) {
             $units[] = $unit;
         }
-        $rows[] = ['variation' => $variation, 'sellable' => $sellable, 'unit' => $unit];
+        $rows[] = $displayRow + ['unit' => $unit];
     }
     $pricesDiffer = count(array_unique($units)) > 1;
     ?>
@@ -397,14 +521,10 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
         <?php foreach ($rows as $row):
             $variation = $row['variation'];
             $variationId = $variation->get_id();
-            $label = (string) $variation->get_meta('_molavi_variant_label', true);
-            if ($label === '') {
-                $label = $variation->get_name();
-            }
-            $duplicate = (string) $variation->get_meta('_molavi_variant_duplicate', true) === '1';
+            $label = $row['label'];
             $profile = molavi_product_profile($variation);
             $step = max(1, (int) $profile[$buyerType . '_unit']);
-            $inCart = molavi_cart_qty($variationId);
+            $inCart = (int) $row['in_cart'];
             $reason = (string) $variation->get_meta('_molavi_variant_hold_reason', true);
             $imageId = (int) $variation->get_image_id();
             $imageUrl = $imageId > 0 && function_exists('wp_get_attachment_image_url')
@@ -418,8 +538,9 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
                  data-household-step="<?php echo esc_attr((string) $profile['household_unit']); ?>"
                  data-shop-step="<?php echo esc_attr((string) $profile['shop_unit']); ?>"
                  data-unit="<?php echo esc_attr((string) $row['unit']); ?>"
+                 data-variation-ids="<?php echo esc_attr(implode(',', $row['ids'])); ?>"
                  data-image="<?php echo esc_attr($imageUrl); ?>">
-                <span class="molavi-variant-row-label"><?php echo esc_html($kind . ' ' . $label); ?><?php if ($duplicate): ?> <small class="molavi-variant-duplicate">تکراری</small><?php endif; ?></span>
+                <span class="molavi-variant-row-label"><?php echo esc_html($kind . ' ' . $label); ?></span>
                 <?php if ($row['sellable'] && $pricesDiffer): ?>
                     <span class="molavi-variant-row-price" data-molavi-variant-price><?php echo esc_html(molavi_toman($row['unit'])); ?></span>
                 <?php endif; ?>
@@ -446,22 +567,21 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
 }
 
 /** Chips: one-click variant switcher (photo/price swap, row highlight). */
-function molavi_render_variant_chips(WC_Product $parent): void
+function molavi_render_variant_chips(WC_Product $parent, ?array $quote = null): void
 {
     $kind = (string) $parent->get_meta('_molavi_variant_kind', true);
     if ($kind === '') {
         $kind = 'نوع';
     }
     echo '<div class="molavi-variant-chips" role="group" aria-label="انتخاب ' . esc_attr($kind) . '">';
-    foreach (molavi_variant_children($parent) as $variation) {
-        $label = (string) $variation->get_meta('_molavi_variant_label', true);
-        if ($label === '') {
-            $label = $variation->get_name();
-        }
-        $sellable = molavi_variant_variation_sellable($variation);
-        $inCart = molavi_cart_qty($variation->get_id());
+    foreach (molavi_variant_display_rows($parent, $quote) as $row) {
+        $variation = $row['variation'];
+        $label = $row['label'];
+        $sellable = $row['sellable'];
+        $inCart = (int) $row['in_cart'];
         echo '<button type="button" class="molavi-variant-chip' . ($sellable ? '' : ' is-disabled') . '"'
             . ' data-molavi-variant-chip data-variation="' . esc_attr((string) $variation->get_id()) . '"'
+            . ' data-variation-ids="' . esc_attr(implode(',', $row['ids'])) . '"'
             . ' data-parent="' . esc_attr((string) $parent->get_id()) . '"'
             . ' aria-pressed="false"' . ($sellable ? '' : ' aria-disabled="true"') . '>'
             . esc_html($label)

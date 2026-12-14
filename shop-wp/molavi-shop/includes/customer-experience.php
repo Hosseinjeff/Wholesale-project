@@ -69,16 +69,53 @@ add_action('woocommerce_before_checkout_form', static function (): void {
     echo '<p>سفارش پس از تأیید پرداخت برای آماده‌سازی و تأمین پیگیری می‌شود.</p></div>';
 }, 5);
 
+// Variant family: the native one-at-a-time variation form is removed
+// server-side (not merely CSS-hidden), so its attribute validation can
+// never print «طعم is a required field» over our multi-variant table.
+// The native price is replaced by the shared card/page/cart price line.
+add_action('wp', static function (): void {
+    if (!function_exists('is_product') || !is_product()) { return; }
+    $product = wc_get_product(get_queried_object_id());
+    if ($product instanceof WC_Product
+        && (string) $product->get_meta('_molavi_variant_group_key', true) !== ''
+        && (string) $product->get_meta('_molavi_variant_label', true) === '') {
+        remove_action('woocommerce_single_product_summary', 'woocommerce_template_single_add_to_cart', 30);
+        remove_action('woocommerce_single_product_summary', 'woocommerce_template_single_price', 10);
+    }
+});
+
 add_action('woocommerce_single_product_summary', static function (): void {
     global $product;
     if (!$product instanceof WC_Product) { return; }
     molavi_render_buyer_profile_selector('product');
-    // Variant family: the smart multi-variant table replaces the native
-    // one-at-a-time variation dropdown (hidden by CSS via body class).
+    // Variant family: image + the same explained price as the card +
+    // chips/qty/add-to-cart, buyable here. One row per flavour.
     if ((string) $product->get_meta('_molavi_variant_group_key', true) !== ''
         && (string) $product->get_meta('_molavi_variant_label', true) === '') {
-        molavi_render_variant_chips($product);
-        molavi_render_variant_table($product, molavi_quote(), true);
+        $quote = molavi_quote();
+        $price = molavi_variant_display_price($product, $quote);
+        $image = molavi_variant_parent_image($product, 'woocommerce_single');
+        $baseName = (string) $product->get_meta('_molavi_variant_base_name', true);
+        if ($image['url'] !== '') {
+            echo '<figure class="molavi-product-photo"><img data-molavi-variant-image src="'
+                . esc_url($image['url']) . '" alt="'
+                . esc_attr($baseName !== '' ? $baseName : $product->get_name()) . '"></figure>';
+        }
+        echo '<div class="molavi-card-price molavi-variant-price molavi-product-price"'
+            . ' data-molavi-variant-price-line data-parent="' . esc_attr((string) $product->get_id()) . '">'
+            . '<div class="molavi-current-price"><span class="molavi-amount" data-molavi-variant-price-text>'
+            . esc_html($price['text']) . '</span>'
+            . '<span class="molavi-price-kind" data-molavi-price-kind>' . esc_html($price['kind_label']) . '</span></div>';
+        if (!$price['differ'] && $price['shelf'] > $price['min'] && $price['min'] > 0) {
+            echo '<div class="molavi-price-meta"><span class="molavi-reference-label">قیمت مصرف '
+                . '<s class="molavi-was">' . esc_html(molavi_toman($price['shelf'])) . '</s></span></div>';
+        }
+        echo '</div>';
+        molavi_render_variant_chips($product, $quote);
+        molavi_render_variant_table($product, $quote, true);
+        echo '<p class="molavi-product-price-note">قیمت هر '
+            . esc_html((string) ($product->get_meta('_molavi_variant_kind', true) ?: 'نوع'))
+            . ' همان قیمت کارت فروشگاه و سبد است و با تخفیف فعلی سبد به‌روز می‌شود.</p>';
         return;
     }
     $step = molavi_product_min($product);
@@ -87,7 +124,7 @@ add_action('woocommerce_single_product_summary', static function (): void {
     echo '<p data-molavi-detail-quantity>حداقل خرید و گام تغییر تعداد: ' . esc_html(molavi_digits((string)$step)) . ' عدد</p>';
     echo '<p><span data-molavi-detail-total-label>مبلغ ' . esc_html(molavi_digits((string)$step)) . ' عدد با قیمت فعلی: </span><strong data-molavi-detail-total>'
         . esc_html(molavi_toman((int)$quote['price'] * $step)) . '</strong></p>';
-    echo '<small>قیمت فعلی شامل تخفیف است؛ با تغییر سبد، قیمت کالاهای مشمول دوباره محاسبه می‌شود.</small></div>';
+    echo '<small><span data-molavi-price-kind>قیمت ' . (molavi_buyer_type() === 'shop' ? 'فروشگاه' : 'خانوار') . ' با تخفیف فعلی سبد</span>؛ همان قیمت کارت فروشگاه و سبد است و با تغییر سبد دوباره محاسبه می‌شود.</small></div>';
 }, 25);
 add_filter('woocommerce_product_single_add_to_cart_text', static function (string $text, $product): string {
     return $product instanceof WC_Product && (molavi_product_is_type($product, 'simple') || molavi_product_is_type($product, 'variable'))
@@ -150,11 +187,11 @@ add_filter('gettext_woocommerce', static function (string $translation, string $
         'Billing address'=>'نشانی سفارش','Shipping address'=>'نشانی تحویل',
         'View'=>'مشاهده','Pay'=>'پرداخت','Cancel'=>'لغو','Save changes'=>'ذخیرهٔ تغییرات',
         'Order received'=>'سفارش ثبت شد','Order details'=>'جزئیات سفارش','Payment method:'=>'روش پرداخت:',
-        'Email address'=>'ایمیل (اختیاری)','Phone'=>'شماره همراه','Shipping'=>'ارسال','Coupon code'=>'کد تخفیف',
+        'Email address'=>'ایمیل (اختیاری)','Rate'=>'امتیاز','Uncategorized'=>'دسته‌بندی‌نشده','%s is a required field'=>'انتخاب %s لازم است.','Category:'=>'دسته‌بندی:','SKU:'=>'شناسه کالا:','Tags:'=>'برچسب‌ها:','Your rating'=>'امتیاز شما','Phone'=>'شماره همراه','Shipping'=>'ارسال','Coupon code'=>'کد تخفیف',
         'Apply coupon'=>'اعمال کد','First name'=>'نام','Last name'=>'نام خانوادگی',
         'Street address'=>'نشانی','Town / City'=>'شهر','Postcode / ZIP'=>'کد پستی','Country / Region'=>'کشور',
         'State / County'=>'استان','Shipping details'=>'نشانی تحویل','Order notes'=>'توضیحات سفارش',
-        'Your order'=>'سفارش شما','Your rating'=>'امتیاز شما','Your review'=>'دیدگاه شما','Name'=>'نام','Submit'=>'ثبت',
+        'Your order'=>'سفارش شما','Your review'=>'دیدگاه شما','Name'=>'نام','Submit'=>'ثبت',
         'Sorry, it seems that there are no available payment methods. Please contact us if you require assistance or wish to make alternate arrangements.'=>'درگاه پرداختی برای این سفارش در دسترس نیست. پرداخت انجام نشده است؛ برای پیگیری از راه تماس فروشگاه استفاده کنید.',
     ];
     return $labels[$text] ?? $translation;

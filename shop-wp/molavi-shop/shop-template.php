@@ -19,7 +19,7 @@ if (function_exists('wp_body_open')) {
 <main id="primary" class="molavi-custom-shop-main">
     <?php \Molavi\Elementor\molavi_render_storefront(); ?>
 </main>
-<?php \Molavi\Elementor\molavi_render_site_footer(true); ?>
+<?php \Molavi\Elementor\molavi_render_site_footer(true, true); ?>
 <?php wp_footer(); ?>
 </body>
 </html>

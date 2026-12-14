@@ -664,7 +664,62 @@ check($result['variant_groups'][0]['duplicate_labels'], ['انبه'], 'duplicate
 $quote = molavi_quote();
 ob_start();
 molavi_render_variant_table($x, $quote, true);
-check_true(str_contains((string) ob_get_clean(), 'تکراری'), 'duplicate flagged in table');
+$dupTable = (string) ob_get_clean();
+check_true(!str_contains($dupTable, 'تکراری'), 'duplicate flag never shopper-facing');
+check(substr_count($dupTable, 'data-molavi-variant-row data-product='), 2,
+    'duplicate label deduped to one shopper row');
+
+/* 54 duplicate rows, 5 flavours: card shows 5 chips/rows, collapsed;
+   card price = product-page price = shared quote price; Persian error */
+$bigRows = [];
+$bigLabels = ['انبه', 'توت فرنگی', 'طالبی', 'هندوانه', 'پرتقال'];
+for ($i = 0; $i < 54; $i++) {
+    $label = $bigLabels[$i % 5];
+    $bigRows[] = row(['name' => 'آبمیوه موکوکوکو طعم ' . $label, 'variation_type' => $label,
+        'source_record_id' => 'moko-dup-' . $i]);
+}
+apply($bigRows);
+$big = parents()[6];
+check(count(variationsOf($big->get_id())), 54, 'all 54 duplicate variations kept in data');
+$quote = molavi_quote();
+ob_start();
+\Molavi\Elementor\molavi_render_storefront_card($big, $quote);
+$bigCard = (string) ob_get_clean();
+check(substr_count($bigCard, 'data-molavi-variant-chip data-variation='), 5,
+    '54 duplicates render 5 chips, not 54');
+check(substr_count($bigCard, 'data-molavi-variant-row data-product='), 5,
+    '54 duplicates render 5 rows, not 54');
+check_true(!str_contains($bigCard, 'تکراری'), 'no تکراری anywhere on shopper card');
+check_true(str_contains($bigCard, 'data-molavi-variant-panel hidden'),
+    'chips and qty collapsed behind toggle on card');
+check_true(str_contains($bigCard, 'انتخاب طعم و تعداد'), 'collapsed toggle labelled');
+check_true(str_contains($bigCard, 'molavi-variant-sheet'), 'selector is a bottom sheet');
+check_true(str_contains($bigCard, 'data-molavi-variant-close'), 'sheet has backdrop/close');
+check_true(str_contains($bigCard, 'aria-haspopup="dialog"'), 'toggle announces sheet dialog');
+check(substr_count($bigCard, 'data-molavi-variant-qty'), 5, 'sheet has 5 qty steppers');
+check_true(str_contains($bigCard, 'data-molavi-variant-total'), 'sheet shows running total');
+check_true(str_contains($bigCard, 'data-molavi-variant-add'), 'sheet add-all button');
+$displayPrice = molavi_variant_display_price($big, $quote);
+check_true(str_contains($bigCard, $displayPrice['text']), 'card price is shared display price');
+check_true(str_contains($bigCard, $displayPrice['kind_label']), 'card price labelled by buyer type');
+$GLOBALS['product'] = $big;
+ob_start();
+foreach ($GLOBALS['filters']['woocommerce_single_product_summary'] ?? [] as $summary) { $summary(); }
+$bigPage = (string) ob_get_clean();
+check_true(str_contains($bigPage, 'data-molavi-variant-image'), 'product page renders image');
+check(substr_count($bigPage, 'data-molavi-variant-chip data-variation='), 5,
+    'product page renders 5 chips');
+check(substr_count($bigPage, 'data-molavi-variant-row data-product='), 5,
+    'product page renders 5 qty rows');
+check_true(str_contains($bigPage, 'data-molavi-variant-add'), 'product page buyable (add to cart)');
+check_true(str_contains($bigPage, $displayPrice['text']),
+    'product page price equals card price');
+check_true(!str_contains($bigPage, 'تکراری'), 'no تکراری on product page');
+$requiredText = '%s is a required field';
+foreach ($GLOBALS['filters']['gettext_woocommerce'] ?? [] as $gettext) {
+    $requiredText = $gettext($requiredText, '%s is a required field');
+}
+check($requiredText, 'انتخاب %s لازم است.', 'required-field error is Persian');
 
 /* Absent variation on catalog_complete: draft, never deleted */
 apply([$dupRows[0], $dupRows[2]], true);

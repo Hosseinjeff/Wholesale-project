@@ -21,6 +21,28 @@
     var recommendationBuyerType = "";
     var recommendationProducts = [];
 
+    // Woo notices: Persian, once. The native variation form is gone, so
+    // a leftover «… is a required field» notice is never relevant here.
+    (function tidyNotices() {
+        var seen = {};
+        document.querySelectorAll(
+            ".woocommerce-error li, .woocommerce-message, .woocommerce-info, .wc-block-components-notice-banner"
+        ).forEach(function (node) {
+            var text = (node.textContent || "").trim().replace(/\s+/g, " ");
+            var required = text.match(/^(.+?) is a required field\.?$/);
+            if (required) {
+                if (document.body.classList.contains("molavi-has-variant-table")) {
+                    node.remove();
+                    return;
+                }
+                node.textContent = "انتخاب " + required[1] + " لازم است.";
+                text = node.textContent;
+            }
+            if (text && seen[text]) { node.remove(); return; }
+            seen[text] = true;
+        });
+    })();
+
     document.addEventListener("click", function (event) {
         var button = event.target.closest("[data-molavi-buyer]");
         if (!button) return;
@@ -93,6 +115,11 @@
     // One add-to-cart adds every row with qty > 0; steppers then reset
     // and in-cart badges show what is in the cart, so another variant
     // (or more of the same) can be added immediately (sequential).
+    function variantIdsTotal(ids, counts) {
+        return String(ids || "").split(",").reduce(function (sum, id) {
+            return sum + (Number(counts[id.trim()] || 0) || 0);
+        }, 0);
+    }
     function variantRowUnit(row, quote) {
         var units = (quote && quote.units) || lastQuote.units || {};
         var id = row.getAttribute("data-product");
@@ -141,7 +168,7 @@
                 var priceNode = row.querySelector("[data-molavi-variant-price]");
                 if (priceNode && unit > 0) priceNode.textContent = toman(unit);
                 var badge = row.querySelector("[data-molavi-variant-incart]");
-                var inCart = Number(counts[id] || 0);
+                var inCart = variantIdsTotal(row.getAttribute("data-variation-ids") || id, counts);
                 if (badge) {
                     badge.hidden = inCart < 1;
                     if (inCart > 0) badge.textContent = "در سبد: " + digits(inCart);
@@ -168,23 +195,73 @@
                 }
             }
         });
+        document.querySelectorAll("[data-molavi-price-kind]").forEach(function (node) {
+            node.textContent = "قیمت " + (buyerType === "shop" ? "فروشگاه" : "خانوار")
+                + " با تخفیف فعلی سبد";
+        });
         document.querySelectorAll("[data-molavi-variant-chip]").forEach(function (chip) {
             var badge = chip.querySelector("[data-molavi-variant-chip-badge]");
-            var inCart = Number(counts[chip.getAttribute("data-variation")] || 0);
+            var inCart = variantIdsTotal(
+                chip.getAttribute("data-variation-ids") || chip.getAttribute("data-variation"), counts);
             if (badge) {
                 badge.hidden = inCart < 1;
                 if (inCart > 0) badge.textContent = "در سبد: " + digits(inCart);
             }
         });
     }
+    // Bottom-sheet selector: card stays collapsed/uniform; choosing a
+    // flavour opens one sheet (backdrop + close + Escape), never an
+    // inline expansion that stretches the grid row.
+    var variantSheetReturnFocus = null;
+    function closeVariantSheets(except) {
+        document.querySelectorAll("[data-molavi-variant-panel]").forEach(function (panel) {
+            if (panel === except) return;
+            panel.hidden = true;
+            var card = panel.closest("[data-molavi-card]");
+            var toggle = card ? card.querySelector("[data-molavi-variant-expand]") : null;
+            if (toggle) toggle.setAttribute("aria-expanded", "false");
+        });
+        document.body.classList.toggle("molavi-variant-sheet-open", Boolean(except));
+    }
+    function openVariantSheet(panel, toggle) {
+        if (!panel) return;
+        closeVariantSheets(panel);
+        panel.hidden = false;
+        document.body.classList.add("molavi-variant-sheet-open");
+        if (toggle) {
+            toggle.setAttribute("aria-expanded", "true");
+            variantSheetReturnFocus = toggle;
+        }
+        var close = panel.querySelector(".molavi-variant-sheet-close");
+        if (close) close.focus({ preventScroll: true });
+    }
+    document.addEventListener("keydown", function (event) {
+        if (event.key !== "Escape") return;
+        if (!document.querySelector("[data-molavi-variant-panel]:not([hidden])")) return;
+        closeVariantSheets(null);
+        if (variantSheetReturnFocus) variantSheetReturnFocus.focus({ preventScroll: true });
+    });
     document.addEventListener("click", function (event) {
+        var sheetClose = event.target.closest("[data-molavi-variant-close]");
+        if (sheetClose) {
+            closeVariantSheets(null);
+            if (variantSheetReturnFocus) variantSheetReturnFocus.focus({ preventScroll: true });
+            return;
+        }
         var expand = event.target.closest("[data-molavi-variant-expand]");
-        if (expand) {
+        if (expand && expand.tagName === "BUTTON") {
             var card = expand.closest("[data-molavi-card]");
-            var table = card ? card.querySelector("[data-molavi-variant-table]") : null;
-            if (table) {
-                table.hidden = !table.hidden;
-                expand.setAttribute("aria-expanded", table.hidden ? "false" : "true");
+            var panel = card ? card.querySelector("[data-molavi-variant-panel]") : null;
+            if (panel && !panel.hidden) {
+                closeVariantSheets(null);
+            } else if (panel) {
+                openVariantSheet(panel, expand);
+            } else {
+                var table = card ? card.querySelector("[data-molavi-variant-table]") : null;
+                if (table) {
+                    table.hidden = !table.hidden;
+                    expand.setAttribute("aria-expanded", table.hidden ? "false" : "true");
+                }
             }
             return;
         }
@@ -201,6 +278,11 @@
             });
             var variantTable = host.querySelector(
                 '[data-molavi-variant-table][data-parent="' + cssEscape(parentId) + '"]');
+            var variantPanel = host.querySelector("[data-molavi-variant-panel]");
+            if (variantPanel && variantPanel.hidden) {
+                openVariantSheet(variantPanel,
+                    host.querySelector("[data-molavi-variant-expand]"));
+            }
             if (variantTable) {
                 variantTable.hidden = false;
                 variantTable.setAttribute("data-selected-variation", variationId);
@@ -213,7 +295,8 @@
                 var selectedRow = variantTable.querySelector(
                     '[data-molavi-variant-row][data-product="' + cssEscape(variationId) + '"]');
                 var imageUrl = selectedRow ? selectedRow.getAttribute("data-image") : "";
-                var photo = host.querySelector ? host.querySelector(".molavi-card-photo img") : null;
+                var photo = host.querySelector
+                    ? host.querySelector(".molavi-card-photo img, [data-molavi-variant-image]") : null;
                 if (photo && imageUrl) photo.src = imageUrl;
             }
             paintVariantTables(lastQuote);

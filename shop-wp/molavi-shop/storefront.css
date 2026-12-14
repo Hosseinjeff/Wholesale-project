@@ -3639,3 +3639,118 @@ body.molavi-site-page .molavi-toolbar-search input:focus-visible {
 body.molavi-has-variant-table .variations_form,
 body.molavi-has-variant-table form.variations_form { display: none !important; }
 body.molavi-has-variant-table .molavi-variant-table { max-width: 560px; }
+
+/* Storefront visual fixes (2026-12-14, phone inspection): independent
+   card heights, collapsed variant panel, legible prices, no sticky or
+   floating-cart overlap, labelled toolbar, single-border search. */
+.molavi-product-grid { align-items: start; }
+.molavi-product-grid .molavi-product-card { align-self: start; height: auto; }
+.molavi-variant-panel[hidden] { display: none !important; }
+.molavi-price-kind { color: var(--molavi-muted, #667378); display: block; font-size: .68rem; line-height: 1.6; }
+.molavi-amount, .molavi-variant-row-price, .molavi-public-current {
+    font-variant-numeric: tabular-nums; letter-spacing: normal;
+    overflow: visible; text-overflow: clip; white-space: normal;
+}
+.molavi-was, .molavi-public-reference del {
+    color: #5f6b70; text-decoration: line-through; text-decoration-thickness: 1.5px;
+}
+.molavi-card-photo img { box-sizing: border-box; object-fit: contain; }
+.molavi-card-photo .molavi-deal {
+    inset-inline-start: 8px; left: auto; line-height: 1.35; max-width: calc(100% - 52px);
+    overflow: visible; padding: 4px 8px; right: auto; text-overflow: clip;
+    top: 8px; white-space: normal;
+}
+.molavi-rate-label { line-height: 1.5; padding: 3px 8px; white-space: normal; }
+.molavi-product-grid .molavi-card-body h3 {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    line-clamp: 2; overflow: hidden; white-space: normal;
+}
+.molavi-site-header-inner { min-width: 0; }
+.molavi-site-header .molavi-search { min-width: 0; }
+.molavi-site-header .molavi-search input,
+.molavi-toolbar-search input,
+body.molavi-site-page .molavi-toolbar-search input:not([type="checkbox"]):not([type="radio"]) {
+    border: 0 !important; box-shadow: none !important; outline: 0;
+}
+.molavi-toolbar-search:focus-within, .molavi-site-header .molavi-search:focus-within {
+    box-shadow: 0 0 0 2px rgba(232, 106, 23, .35);
+}
+.molavi-store-controls { overflow: visible; }
+.molavi-product-toolbar { flex-wrap: wrap; min-width: 0; row-gap: 6px; }
+.molavi-toolbar-actions, .molavi-toolbar-meta { flex-wrap: wrap; min-width: 0; }
+.molavi-result-count { flex: 0 0 auto; overflow: visible; white-space: nowrap; }
+.molavi-store-controls.is-compact .molavi-result-label { display: inline; }
+.molavi-control-panel { max-width: calc(100vw - 16px); }
+.molavi-footer-about { max-width: 560px; }
+.molavi-footer-note { color: var(--molavi-muted); font-size: .82rem; line-height: 1.9; margin: 6px 0 0; }
+.molavi-site-footer-inner { align-items: flex-start; }
+body.molavi-has-variant-table .woocommerce-product-gallery { display: none !important; }
+.molavi-product-photo { margin: 0 0 14px; }
+.molavi-product-photo img {
+    background: #f6f7f2; border: 1px solid var(--molavi-line); border-radius: 14px;
+    display: block; height: min(62vw, 420px); object-fit: contain; padding: 14px;
+    box-sizing: border-box; width: 100%;
+}
+.molavi-product-price .molavi-amount { font-size: 1.25rem; font-weight: 800; }
+.molavi-product-price-note { color: var(--molavi-muted); font-size: .8rem; line-height: 1.9; }
+@media (max-width: 760px) {
+    .molavi-product-toolbar .molavi-toolbar-label { display: inline; }
+    .molavi-product-toolbar .molavi-toolbar-value { display: none; }
+    .molavi-product-toolbar .molavi-category-trigger,
+    .molavi-product-toolbar .molavi-sort-trigger,
+    .molavi-product-toolbar .molavi-toolbar-search-trigger {
+        min-width: 0; padding-inline: 8px; width: auto;
+    }
+    .molavi-store-controls.is-compact .molavi-toolbar-label { display: inline; }
+    .molavi-store-controls.is-compact .molavi-product-toolbar .molavi-toolbar-icon {
+        min-width: 0; padding-inline: 7px; width: auto;
+    }
+    .molavi-toolbar-meta { margin-inline-start: auto; }
+    body.molavi-site-page { scroll-padding-bottom: 104px; }
+    body.molavi-site-page .molavi-site-footer { margin-bottom: 88px; }
+    body.molavi-site-page .molavi-custom-shop-main,
+    body.molavi-site-page .molavi-customer-main { padding-bottom: 96px; }
+    .molavi-mobile-basket { max-height: 72px; }
+}
+
+/* Bottom-sheet variant selector + uniform grid cards (2026-12-14).
+   Cards in a row share one height; content is structured (fixed photo,
+   two-line title, price, control pinned to the bottom) so no card is
+   stretched blank. Flavour/qty selection lives in the sheet only. */
+.molavi-product-grid { align-items: stretch; }
+.molavi-product-grid .molavi-product-card { align-self: stretch; height: 100%; }
+.molavi-product-grid:not(.is-list-view) .molavi-card-body { display: flex; flex: 1 1 auto; flex-direction: column; }
+.molavi-product-grid:not(.is-list-view) .molavi-card-body h3 { min-height: 3em; }
+.molavi-product-grid:not(.is-list-view) .molavi-card-price { min-height: 3.4em; }
+.molavi-product-grid:not(.is-list-view) .molavi-variant-expand,
+.molavi-product-grid:not(.is-list-view) .molavi-control { margin-top: auto; }
+.molavi-product-grid:not(.is-list-view) .molavi-card-facts { margin-top: 8px; }
+body.molavi-variant-sheet-open { overflow: hidden; }
+.molavi-variant-panel { inset: 0; position: fixed; z-index: 1300; }
+.molavi-variant-panel[hidden] { display: none !important; }
+.molavi-variant-sheet-backdrop { background: rgba(21, 32, 36, .46); inset: 0; position: absolute; }
+.molavi-variant-sheet {
+    animation: molavi-variant-sheet-up .2s cubic-bezier(.2, .7, .2, 1);
+    background: var(--molavi-surface, #fff); border-radius: 20px 20px 0 0;
+    bottom: 0; box-shadow: 0 -12px 40px rgba(21, 32, 36, .22);
+    inset-inline: 0; margin-inline: auto; max-height: 86dvh; max-width: 560px;
+    overflow-y: auto; padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
+    position: absolute;
+}
+@keyframes molavi-variant-sheet-up { from { transform: translateY(24px); } to { transform: translateY(0); } }
+.molavi-variant-sheet-head {
+    align-items: start; display: grid; gap: 2px 10px;
+    grid-template-columns: 1fr auto; margin-bottom: 10px;
+}
+.molavi-variant-sheet-head strong { font-size: 1rem; line-height: 1.6; }
+.molavi-variant-sheet-head span { color: var(--molavi-muted, #667378); font-size: .8rem; grid-column: 1; }
+.molavi-variant-sheet-close {
+    background: #f3efe8; border: 0; border-radius: 999px; cursor: pointer;
+    font-size: 1.25rem; grid-row: 1 / span 2; height: 40px; line-height: 1; width: 40px;
+}
+.molavi-variant-sheet .molavi-variant-table { max-width: none; }
+.molavi-variant-sheet .molavi-variant-footer {
+    background: var(--molavi-surface, #fff); bottom: 0; padding: 12px 0 2px; position: sticky;
+}
+.molavi-variant-sheet .molavi-variant-add { flex: 1 1 auto; }
+@media (prefers-reduced-motion: reduce) { .molavi-variant-sheet { animation: none; } }
