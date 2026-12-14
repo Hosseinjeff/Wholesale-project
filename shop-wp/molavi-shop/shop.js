@@ -892,6 +892,44 @@
         }
     }
 
+    // Variant identity for basket grouping. During a pending re-add
+    // the optimistic paint runs before the server quote knows the
+    // flavour again, so lastQuote.lines alone splits the combined
+    // line; catalog rows and the selector DOM carry the same
+    // parent/label identity and must be consulted too.
+    function variantIdentity(id) {
+        var line = lastQuote && lastQuote.lines ? lastQuote.lines[id] : null;
+        if (line && Number(line.parent_id) > 0 && line.variant_label) return line;
+        var cat = catalog[id];
+        if (cat && Number(cat.parent_id) > 0 && cat.variant_label) {
+            var parent = catalog[String(cat.parent_id)] || {};
+            return { parent_id: cat.parent_id, variant_label: cat.variant_label,
+                variant_kind: cat.variant_kind || "", parent_name: parent.name || "",
+                parent_url: parent.url || "", name: cat.name || "", image: cat.image || "" };
+        }
+        var row = null;
+        document.querySelectorAll("[data-molavi-variant-row]").forEach(function (r) {
+            var ids = String(r.getAttribute("data-variation-ids") || r.getAttribute("data-product") || "").split(",");
+            if (ids.map(function (x) { return x.trim(); }).indexOf(String(id)) >= 0) row = r;
+        });
+        if (row && row.getAttribute("data-parent") && row.getAttribute("data-label")) {
+            var pid = row.getAttribute("data-parent");
+            var pcat = catalog[pid] || {};
+            var card = row.closest("[data-molavi-card]");
+            var title = card ? card.querySelector("h3, .molavi-card-title") : null;
+            return { parent_id: pid, variant_label: row.getAttribute("data-label"),
+                variant_kind: pcat.variant_kind || "", parent_name: pcat.name || (title ? title.textContent.trim() : ""),
+                parent_url: pcat.url || "", name: "", image: row.getAttribute("data-image") || "" };
+        }
+        return null;
+    }
+    function variantUnitFallback(id, units) {
+        if (units[id] != null) return Number(units[id]) || 0;
+        var row = document.querySelector('[data-molavi-variant-row][data-product="' + cssEscape(id) + '"]');
+        if (row) return Number(row.getAttribute("data-unit")) || 0;
+        return 0;
+    }
+
     function paintBasket(units, counts, quote) {
         var lines = document.querySelector("[data-molavi-basket-lines]");
         if (!lines) return;
@@ -908,8 +946,8 @@
         var html = "";
         var variantGroups = {};
         Object.keys(counts).forEach(function (id) {
-            var line = lastQuote && lastQuote.lines ? lastQuote.lines[id] : null;
-            if (line && Number(line.parent_id) > 0 && line.variant_label) {
+            var line = variantIdentity(id);
+            if (line) {
                 var pid = String(line.parent_id);
                 (variantGroups[pid] = variantGroups[pid] || []).push(id);
             }
@@ -917,16 +955,16 @@
         var renderedGroups = {};
         Object.keys(counts).forEach(function (id) {
             var qty = Number(counts[id] || 0);
-            var vline = lastQuote && lastQuote.lines ? lastQuote.lines[id] : null;
-            var vpid = vline && Number(vline.parent_id) > 0 && vline.variant_label ? String(vline.parent_id) : "";
-            if (vpid && variantGroups[vpid] && variantGroups[vpid].length > 1) {
+            var vline = variantIdentity(id);
+            var vpid = vline ? String(vline.parent_id) : "";
+            if (vpid && variantGroups[vpid] && variantGroups[vpid].length >= 1) {
                 if (renderedGroups[vpid]) return;
                 renderedGroups[vpid] = true;
                 var gQty = 0, gTotal = 0, gShelf = 0, parts = [], gInvalid = [];
                 variantGroups[vpid].forEach(function (mid) {
-                    var mq = Number(counts[mid] || 0), mu = Number(units[mid] || 0);
-                    var mrow = rowOf(mid), mline = lastQuote.lines[mid];
-                    if (!mrow || mq < 1) return;
+                    var mq = Number(counts[mid] || 0), mu = variantUnitFallback(mid, units);
+                    var mrow = rowOf(mid) || {}, mline = variantIdentity(mid) || {};
+                    if (mq < 1) return;
                     gQty += mq; gTotal += mu * mq;
                     var mshelf = Number(mrow.shelf) || 0;
                     gShelf += mshelf * mq;

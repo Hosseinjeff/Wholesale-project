@@ -272,4 +272,15 @@ checkTrue(shopJs.includes('data-variant-members') && shopJs.includes('class="mol
     'combined basket line carries site trash removing all flavours');
 checkTrue(shopJs.includes('trashBtn.hidden = qty < 1'),
     'selector trash appears only when flavour in cart, like site card');
+checkTrue(customerCss.includes('.molavi-variant-row .molavi-trash[hidden]{display:grid!important;visibility:hidden'),
+    'qty-0 trash reserves space, stepper never shifts');
+checkTrue(customerCss.includes('.molavi-variant-row .molavi-step{height:36px}')
+    && customerCss.includes('.molavi-variant-row .molavi-trash{flex:0 0 30px;height:36px;width:30px}'),
+    'selector stepper/trash match site card-control dimensions');
+checkTrue(shopJs.includes('function variantIdentity') && shopJs.includes('catalog[id]'),
+    'basket grouping identity falls back to catalog/DOM during pending re-add');
+checkTrue(shopJs.includes('variantGroups[vpid].length >= 1'),
+    'combined line holds even for a single flavour, no transient split');
+checkTrue(shopJs.includes('variantUnitFallback'),
+    'pending flavour totals use selector unit before server quote returns');
 console.log(`VARIANT_STOREFRONT_JS PASS ${count} checks`);

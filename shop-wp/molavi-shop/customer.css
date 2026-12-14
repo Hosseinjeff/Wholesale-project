@@ -620,4 +620,12 @@ body.molavi-site-page .molavi-variant-row .molavi-step{flex:0 0 auto}
 body.molavi-site-page .molavi-variant-footer{align-items:center;display:flex;gap:10px;min-height:44px;padding:10px 0 4px}
 body.molavi-site-page .molavi-variant-auto-note{color:var(--molavi-muted);font-size:.72rem;line-height:1.7}
 body.molavi-site-page .molavi-variant-card .molavi-control{width:100%}
-body.molavi-site-page .molavi-variant-row .molavi-trash[hidden]{display:inline-flex;visibility:hidden}
+/* Selector rows are product controls: same dimensions as the site
+   card control (storefront.css grid context: step 36px, buttons
+   30x34, trash 30x36), not the compact drawer context. Trash space
+   is always reserved so qty 0 never shifts the stepper. */
+body.molavi-site-page .molavi-variant-row .molavi-actions{flex:0 0 auto}
+body.molavi-site-page .molavi-variant-row .molavi-step{height:36px}
+body.molavi-site-page .molavi-variant-row .molavi-step button{flex:0 0 30px;height:34px;min-width:30px;width:30px}
+body.molavi-site-page .molavi-variant-row .molavi-trash{flex:0 0 30px;height:36px;width:30px}
+body.molavi-site-page .molavi-variant-row .molavi-trash[hidden]{display:grid!important;visibility:hidden;pointer-events:none}
