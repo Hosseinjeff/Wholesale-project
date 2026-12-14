@@ -13,7 +13,7 @@ function molavi_storefront_search_key(string $value): string {
 }
 function molavi_storefront_public_index(): array {
     $strict=\molavi_sale_offer_policy_active();
-    $cached=get_transient('molavi_public_catalog_v2');
+    $cached=get_transient('molavi_public_catalog_v3');
     if(is_array($cached)) {
         $now=time();
         return $strict?array_filter($cached,static fn($row)=>$row['expires_at']>$now):$cached;
@@ -23,12 +23,22 @@ function molavi_storefront_public_index(): array {
         if(!$product instanceof \WC_Product||!$product->is_purchasable()||!$product->is_in_stock())continue;
         $id=$product->get_id();$category=molavi_storefront_product_category($product);
         $date=$product->get_date_created();
+        // Variant family: one card per parent; flavour/size labels are
+        // searchable so a variant search finds its family.
+        $variantSearch='';
+        if((string)$product->get_meta('_molavi_variant_group_key',true)!==''
+            &&(string)$product->get_meta('_molavi_variant_label',true)===''){
+            foreach(\molavi_variant_children($product) as $variation){
+                $variantSearch.=' '.(string)$variation->get_meta('_molavi_variant_label',true)
+                    .' '.(string)$variation->get_meta('_molavi_variant_kind',true);
+            }
+        }
         $rows[(string)$id]=['id'=>$id,'name'=>molavi_storefront_card_product_name($product),
-            'search'=>molavi_storefront_search_key($product->get_name().' '.$category.' '.(string)$product->get_meta('_molavi_packaging')),
+            'search'=>molavi_storefront_search_key($product->get_name().' '.$category.' '.(string)$product->get_meta('_molavi_packaging').$variantSearch),
             'category'=>$category,'created'=>$date?$date->getTimestamp():0,
             'expires_at'=>(int)$product->get_meta('_molavi_sale_offer_expires_at',true)];
     }
-    set_transient('molavi_public_catalog_v2',$rows,60);
+    set_transient('molavi_public_catalog_v3',$rows,60);
     return $rows;
 }
 function molavi_storefront_catalog_page(array $params=[]): array {
@@ -44,9 +54,20 @@ function molavi_storefront_catalog_page(array $params=[]): array {
             && ($category===''||$row['category']===$category)
             && ($favorites===null||in_array($row['id'],$favorites,true));
     }));
-    usort($rows,static function(array $a,array $b) use($sort,$quote): int {
+    $unitOf=static function(int $id) use($quote): int {
+        if(isset($quote['units'][(string)$id]))return (int)$quote['units'][(string)$id];
+        $min=0;
+        foreach(\molavi_catalog_map() as $lineId=>$line){
+            if((int)($line['parent_id']??0)===$id&&isset($quote['units'][(string)$lineId])){
+                $unit=(int)$quote['units'][(string)$lineId];
+                if($min===0||$unit<$min)$min=$unit;
+            }
+        }
+        return $min;
+    };
+    usort($rows,static function(array $a,array $b) use($sort,$quote,$unitOf): int {
         if(in_array($sort,['cheap','dear'],true)){
-            $difference=(int)($quote['units'][(string)$a['id']]??0)<=>(int)($quote['units'][(string)$b['id']]??0);
+            $difference=$unitOf((int)$a['id'])<=>$unitOf((int)$b['id']);
             if($difference!==0)return $sort==='dear'?-$difference:$difference;
         }
         if($sort==='name')return strcmp($a['name'],$b['name']);
@@ -64,12 +85,49 @@ function molavi_storefront_catalog_page(array $params=[]): array {
 }
 function molavi_catalog_public_rows(array $ids): array {
     $map=\molavi_catalog_map();$public=[];
+    $expanded=[];
     foreach(array_unique(array_map('absint',$ids)) as $id){
+        $expanded[]=$id;
+        $product=wc_get_product($id);
+        if($product instanceof \WC_Product
+            &&(string)$product->get_meta('_molavi_variant_group_key',true)!==''
+            &&(string)$product->get_meta('_molavi_variant_label',true)===''){
+            foreach(\molavi_variant_children($product) as $variation)$expanded[]=$variation->get_id();
+        }
+        // A retired old simple resolves to its migrated variation.
+        if($product instanceof \WC_Product){
+            $migrated=(int)$product->get_meta('_molavi_migrated_variation_id',true);
+            if($migrated>0)$expanded[]=$migrated;
+        }
+    }
+    foreach(array_unique($expanded) as $id){
         $row=$map[(string)$id]??null;$product=wc_get_product($id);
-        if(!$row||!$product instanceof \WC_Product)continue;
+        if(!$product instanceof \WC_Product)continue;
+        if(!$row){
+            // Parent summary row (favorites/search): priced through its
+            // variations, never with a price of its own.
+            if((string)$product->get_meta('_molavi_variant_group_key',true)===''
+                ||(string)$product->get_meta('_molavi_variant_label',true)!=='')continue;
+            $image=wp_get_attachment_image_url($product->get_image_id(),'woocommerce_thumbnail');
+            $public[(string)$id]=['name'=>$product->get_name(),'min'=>1,'pack_size'=>0,
+                'household_unit'=>1,'shop_unit'=>1,'household_threshold_units'=>1,'shop_threshold_units'=>1,
+                'shelf'=>0,'discountable'=>0,'household_max_discount'=>0,'shop_max_discount'=>0,
+                'parent_id'=>0,'variant_label'=>'','variant_kind'=>(string)$product->get_meta('_molavi_variant_kind',true),
+                'image'=>$image?:wc_placeholder_img_src('woocommerce_thumbnail'),'url'=>$product->get_permalink()];
+            continue;
+        }
         $image=wp_get_attachment_image_url($product->get_image_id(),'woocommerce_thumbnail');
-        $public[(string)$id]=array_intersect_key($row,array_flip(['name','min','pack_size','household_unit','shop_unit','household_threshold_units','shop_threshold_units','shelf','discountable','household_max_discount','shop_max_discount']))
-            +['image'=>$image?:wc_placeholder_img_src('woocommerce_thumbnail'),'url'=>$product->get_permalink()];
+        if(!$image&&(int)($row['parent_id']??0)>0){
+            $parent=wc_get_product((int)$row['parent_id']);
+            if($parent instanceof \WC_Product)$image=wp_get_attachment_image_url($parent->get_image_id(),'woocommerce_thumbnail');
+        }
+        $url=$product->get_permalink();
+        if((int)($row['parent_id']??0)>0){
+            $parent=wc_get_product((int)$row['parent_id']);
+            if($parent instanceof \WC_Product)$url=$parent->get_permalink();
+        }
+        $public[(string)$id]=array_intersect_key($row,array_flip(['name','min','pack_size','household_unit','shop_unit','household_threshold_units','shop_threshold_units','shelf','discountable','household_max_discount','shop_max_discount','parent_id','variant_label','variant_kind']))
+            +['image'=>$image?:wc_placeholder_img_src('woocommerce_thumbnail'),'url'=>$url];
     }
     return $public;
 }
@@ -88,7 +146,7 @@ function molavi_storefront_catalog_ajax(): void {
 }
 add_action('wc_ajax_molavi_catalog',__NAMESPACE__.'\\molavi_storefront_catalog_ajax');
 add_action('wc_ajax_nopriv_molavi_catalog',__NAMESPACE__.'\\molavi_storefront_catalog_ajax');
-function molavi_invalidate_public_index(): void {delete_transient('molavi_public_catalog_v2');}
+function molavi_invalidate_public_index(): void {delete_transient('molavi_public_catalog_v2');delete_transient('molavi_public_catalog_v3');}
 add_action('woocommerce_update_product',__NAMESPACE__.'\\molavi_invalidate_public_index');
 add_action('woocommerce_new_product',__NAMESPACE__.'\\molavi_invalidate_public_index');
 add_action('woocommerce_product_set_stock_status',__NAMESPACE__.'\\molavi_invalidate_public_index');

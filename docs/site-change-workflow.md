@@ -895,9 +895,9 @@ validation details. Railway is online with one running replica and no pending wo
   `molavisale-release-2026-10-28` branch is historical; deploy new work from `main`.
 - Do not edit live plugin files in WordPress or cPanel. Change the repository copy,
   commit it, push the commit, and deploy from that pushed revision.
-- The `.githooks/post-commit` hook pushes every commit to the branch's configured
-  upstream. Install it for each clone with `tools/install_git_hooks.sh`. If a push
-  fails, the commit remains local and the hook reports that it needs a retry.
+- No checked-in git hook (removed 2026-12-14; the executable hook in the tree
+  repeatedly tripped execution-risk checks on fetch). Push explicitly; a commit
+  remains local until pushed.
 
 ## Deploying plugin code
 

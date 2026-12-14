@@ -68,9 +68,10 @@ commit when backend code changes. Verify the public URLs and Railway deployments
 Keep WordPress bridge constants in protected `wp-config.php` or the excluded private
 `includes/runtime-config.php`; never commit either file or copy secret values into docs.
 
-The checked-in `.githooks/post-commit` pushes each commit to its configured upstream
-when that hook path is installed. After cloning, run `tools/install_git_hooks.sh`.
-If a push fails, the commit is still local and must be pushed before deployment.
+There is no checked-in git hook: `.githooks/post-commit` and its installer were
+removed 2026-12-14 because the executable hook in the tree repeatedly tripped
+execution-risk checks on fetch. Pushes are explicit; a commit is local until
+pushed, and must be pushed before deployment. Do not re-add checked-in hooks.
 
 WordPress database content, products, orders, and customer data are not source
 files and must not be added to Git. Export or back up database changes through the

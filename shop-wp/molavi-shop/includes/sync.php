@@ -5,6 +5,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/variants.php';
+
 /**
  * The bot publishes the product sheet here after each batch.
  * The shop host cannot always reach the bot, so the bot uploads photo bytes.
@@ -87,6 +89,17 @@ function molavi_catalog_identity_snapshot(bool $publishedOnly = false, bool $inc
 {
     $ids = $publishedOnly || $includeRegistered ? wc_get_products(['status' => $publishedOnly ? 'publish' : ['publish','draft','pending','private'], 'limit' => -1, 'return' => 'ids'])
         : molavi_product_index()['managed'];
+    if ($publishedOnly || $includeRegistered) {
+        // Variations are listings too: a variant's registered woo id is
+        // the variation, and its parent is a grouping post, not a listing.
+        $variationIds = get_posts([
+            'post_type' => 'product_variation',
+            'post_status' => $publishedOnly ? ['publish'] : ['publish', 'draft', 'pending', 'private'],
+            'posts_per_page' => -1, 'fields' => 'ids', 'orderby' => 'ID', 'order' => 'ASC',
+        ]);
+        $ids = array_values(array_unique(array_merge(array_map('intval', (array) $ids),
+            array_map('intval', (array) $variationIds))));
+    }
     $products = [];
     foreach ($ids as $productId) {
         $product = wc_get_product((int) $productId);
@@ -102,6 +115,10 @@ function molavi_catalog_identity_snapshot(bool $publishedOnly = false, bool $inc
             'catalog_state' => (string) get_post_meta((int) $productId, '_molavi_catalog_state', true),
             'published' => $product->get_status() === 'publish',
             'purchasable' => (bool) $product->is_purchasable(),
+            'product_type' => (string) $product->get_type(),
+            'parent_id' => method_exists($product, 'get_parent_id') ? (int) $product->get_parent_id() : 0,
+            'variant_group_key' => (string) get_post_meta((int) $productId, '_molavi_variant_group_key', true),
+            'variant_label' => (string) get_post_meta((int) $productId, '_molavi_variant_label', true),
         ];
         if ($publishedOnly || $includeRegistered) {
             $identity['woo_product_id'] = (int) $productId;
@@ -186,6 +203,334 @@ function molavi_product_image_gate(int $productId, array $clean, array $dead, ar
     return ['usable' => true, 'reason' => ''];
 }
 
+/** Re-assert a parent's visibility from its variations' current state. */
+function molavi_refresh_variant_parent(int $parentId): void
+{
+    $parent = wc_get_product($parentId);
+    if (!$parent instanceof WC_Product) {
+        return;
+    }
+    $sellable = molavi_variant_sellable($parent);
+    $maxExpiry = 0;
+    foreach ($sellable as $variation) {
+        $maxExpiry = max($maxExpiry, (int) $variation->get_meta('_molavi_sale_offer_expires_at', true));
+    }
+    molavi_sync_variant_parent($parentId, count($sellable), $maxExpiry);
+}
+
+/**
+ * Create a disabled variation copying an admitted old simple's last
+ * admitted prices/meta byte-equal (migration never changes a price).
+ */
+function molavi_create_disabled_variation_from_simple(int $oldId, int $parentId, array $clean, array $identity, bool $duplicate, string $reason): int
+{
+    $old = wc_get_product($oldId);
+    if (!$old instanceof WC_Product || !class_exists('WC_Product_Variation')) {
+        return 0;
+    }
+    $kind = $identity['kind'] !== '' ? $identity['kind'] : 'نوع';
+    $variation = new WC_Product_Variation();
+    $variation->set_parent_id($parentId);
+    $variation->set_name($clean['name'] !== '' ? $clean['name'] : $old->get_name());
+    $variation->set_status('publish');
+    $variation->set_catalog_visibility('visible');
+    $variation->set_stock_status('outofstock');
+    $variation->set_regular_price((string) $old->get_regular_price('edit'));
+    $variation->set_sale_price((string) $old->get_sale_price('edit'));
+    $variation->set_short_description('');
+    if ((int) $old->get_image_id() > 0) {
+        $variation->set_image_id((int) $old->get_image_id());
+    }
+    $variation->set_attributes([$kind => $identity['label']]);
+    foreach (['_molavi_market_shelf_toman', '_molavi_supplier_cost_toman', '_molavi_pack_size',
+        '_molavi_pack_size_normalized', '_molavi_source_post_url', '_molavi_supplier_offer_id',
+        '_molavi_supplier_price_state', '_molavi_supplier_price_verified_at', '_molavi_active_offer_id',
+        '_molavi_owner_market_image_id', '_molavi_imported_image_id', '_molavi_image_id'] as $metaKey) {
+        $value = get_post_meta($oldId, $metaKey, true);
+        if ($value !== '' && $value !== null) {
+            $variation->update_meta_data($metaKey, $value);
+        }
+    }
+    $variation->update_meta_data('_molavi_supplier_availability', $clean['supplier_availability']);
+    $variation->update_meta_data('_molavi_catalog_state', 'hold');
+    $variation->update_meta_data('_molavi_variant_label', $identity['label']);
+    $variation->update_meta_data('_molavi_variant_kind', $kind);
+    $variation->update_meta_data('_molavi_variant_group_key', $identity['key']);
+    $variation->update_meta_data('_molavi_variant_duplicate', $duplicate ? '1' : '0');
+    $variation->update_meta_data('_molavi_variant_hold_reason', $reason);
+    $variation->update_meta_data('_molavi_sale_offer_expires_at', 0);
+    if ($variation->get_sku() === '') {
+        try {
+            $variation->set_sku($clean['id']);
+        } catch (Throwable $e) {
+            // SKU transfer from the old simple happens before this call.
+        }
+    }
+    $variation->save();
+    $id = (int) $variation->get_id();
+    if ($id <= 0) {
+        return 0;
+    }
+    molavi_catalog_write_post_meta($id, $clean);
+    update_post_meta($id, '_molavi_variant_label', $identity['label']);
+    update_post_meta($id, '_molavi_variant_kind', $kind);
+    update_post_meta($id, '_molavi_variant_group_key', $identity['key']);
+    update_post_meta($id, '_molavi_variant_duplicate', $duplicate ? '1' : '0');
+    update_post_meta($id, '_molavi_variant_hold_reason', $reason);
+    update_post_meta($id, '_molavi_catalog_state', 'hold');
+    update_post_meta($id, '_molavi_sale_offer_expires_at', 0);
+    return $id;
+}
+
+/** Free the catalog SKU from an old simple so its variation can carry it. */
+function molavi_transfer_variant_sku(int $oldId, string $sku): void
+{
+    $old = wc_get_product($oldId);
+    if (!$old instanceof WC_Product || (string) $old->get_sku() !== $sku) {
+        return;
+    }
+    try {
+        $old->set_sku($sku . '-legacy-' . $oldId);
+        $old->save();
+    } catch (Throwable $e) {
+        error_log('[molavi-sync] variant_sku_transfer_failed old=' . $oldId);
+    }
+}
+
+/** Hide an old simple after migration; kept for orders, never deleted. */
+function molavi_retire_migrated_simple(int $oldId, int $variationId, int $parentId, array $receipt): void
+{
+    $old = wc_get_product($oldId);
+    if (!$old instanceof WC_Product) {
+        return;
+    }
+    $old->set_status('draft');
+    $old->set_catalog_visibility('hidden');
+    $old->set_stock_status('outofstock');
+    $old->update_meta_data('_molavi_catalog_state', 'migrated_variant');
+    $old->update_meta_data('_molavi_migrated_variation_id', $variationId);
+    $old->update_meta_data('_molavi_migrated_parent_id', $parentId);
+    $old->save();
+    update_post_meta($oldId, '_molavi_catalog_state', 'migrated_variant');
+    update_post_meta($oldId, '_molavi_migrated_variation_id', $variationId);
+    update_post_meta($oldId, '_molavi_migrated_parent_id', $parentId);
+    update_post_meta($variationId, '_molavi_legacy_woo_id', $oldId);
+    update_post_meta($parentId, '_molavi_variant_migration_receipt',
+        function_exists('wp_json_encode') ? wp_json_encode($receipt) : json_encode($receipt));
+}
+
+/**
+ * Project one variant family: variable parent + one variation per
+ * admitted variant. Sellable variants publish on their own evidence;
+ * admitted-but-unsellable variants are retained disabled with a reason;
+ * never-admitted variants are absent. Old simples for grouped rows are
+ * retired draft+hidden (kept for orders) with a migration receipt;
+ * variation prices come from the row evidence, never from a sibling.
+ *
+ * $members: rowIndex => ['clean', 'identity', 'duplicate', 'matched_id',
+ * 'matched_type' (variation|simple|other|none), 'sellable', 'reason',
+ * 'gate_reason', 'shared_image_id']
+ * $ctx carries the apply_catalog counters/queues by reference.
+ */
+function molavi_apply_variant_group(string $groupKey, array $group, array $members, int $existingParentId, array &$ctx): array
+{
+    $report = [
+        'group_key' => $groupKey,
+        'base' => $group['base'],
+        'kind' => $group['kind'],
+        'price_mode' => $group['price_mode'],
+        'derived' => $group['derived'],
+        'duplicate_labels' => $group['duplicate_labels'],
+        'parent_id' => $existingParentId,
+        'sellable' => 0,
+        'variations' => 0,
+        'disabled' => [],
+        'absent' => [],
+        'migrated_simples' => [],
+    ];
+    $sellableMembers = array_filter($members, static fn($m) => !empty($m['sellable']));
+    $representative = $sellableMembers
+        ? reset($sellableMembers)['clean'] : reset($members)['clean'];
+    $labels = [];
+    foreach ($members as $member) {
+        if (!empty($member['sellable']) || $member['matched_type'] !== 'none') {
+            $labels[] = $member['identity']['label'];
+        }
+    }
+    $maxExpiry = 0;
+    foreach ($sellableMembers as $member) {
+        $maxExpiry = max($maxExpiry, (int) ($member['clean']['sale_offer_expires_at'] ?? 0));
+    }
+    $parentImageId = 0;
+    $parentImageFile = '';
+    foreach ($members as $member) {
+        $candidate = (int) ($member['clean']['market_image_id'] ?? 0)
+            ?: (int) ($member['clean']['imported_image_id'] ?? 0)
+            ?: (int) ($member['shared_image_id'] ?? 0);
+        if ($candidate > 0) {
+            $parentImageId = $candidate;
+            $parentImageFile = (string) $member['clean']['image'];
+            break;
+        }
+        if ($member['matched_id'] > 0 && molavi_product_has_featured_image($member['matched_id'])) {
+            $parentImageId = (int) get_post_thumbnail_id($member['matched_id']);
+            $parentImageFile = (string) $member['clean']['image'];
+            break;
+        }
+    }
+    if ($existingParentId > 0 && $parentImageId <= 0
+        && molavi_product_has_featured_image($existingParentId)) {
+        $parentImageId = (int) get_post_thumbnail_id($existingParentId);
+    }
+    $parentId = molavi_upsert_variant_parent($existingParentId, $groupKey, $group,
+        $representative, $labels, count($sellableMembers), $maxExpiry, $parentImageId);
+    if ($parentId <= 0) {
+        return ['ok' => false, 'error' => 'variant_parent_write_failed', 'report' => $report];
+    }
+    $report['parent_id'] = $parentId;
+    if ($parentImageId > 0 && $parentImageFile !== '') {
+        // The parent photo settles only variants carrying this same
+        // post photo file; a sibling's own/market photo never does.
+        update_post_meta($parentId, '_molavi_variant_shared_image_file', $parentImageFile);
+    }
+    $ctx['present'][$parentId] = true;
+    $ctx['index']['managed'][$parentId] = $parentId;
+    $ctx['index']['group'][$groupKey] = [$parentId];
+    if ($existingParentId <= 0) {
+        $ctx['created']++;
+    }
+    $ctx['catalogChanged'] = true;
+
+    foreach ($members as $member) {
+        $clean = $member['clean'];
+        $identity = $member['identity'];
+        $duplicate = !empty($member['duplicate']);
+        $matchedId = (int) $member['matched_id'];
+        $variationId = 0;
+        if (!empty($member['sellable'])) {
+            $existingVariationId = $member['matched_type'] === 'variation' ? $matchedId : 0;
+            if ($member['matched_type'] === 'simple' && $matchedId > 0) {
+                molavi_transfer_variant_sku($matchedId, $clean['id']);
+            }
+            $rowChanged = true;
+            $variationId = molavi_upsert_variation($existingVariationId, $parentId,
+                $clean, $identity, $duplicate, $rowChanged);
+            if ($variationId <= 0) {
+                return ['ok' => false, 'error' => 'variant_write_failed', 'report' => $report];
+            }
+            // Shared post photo settles the group: attach the shared
+            // attachment when this variation has no picture of its own.
+            $sharedImageId = (int) ($member['shared_image_id'] ?? 0);
+            if ($sharedImageId > 0 && !molavi_product_has_featured_image($variationId)
+                && empty($clean['market_image_id']) && empty($clean['imported_image_id'])) {
+                if (function_exists('set_post_thumbnail')) {
+                    set_post_thumbnail($variationId, $sharedImageId);
+                }
+                if ($clean['image'] !== '') {
+                    update_post_meta($variationId, '_molavi_image_id', $clean['image']);
+                }
+            }
+            $report['sellable']++;
+            $ctx['publishedIds'][] = $variationId;
+            if ($existingVariationId <= 0) {
+                $ctx['created']++;
+            } elseif ($rowChanged) {
+                $ctx['updated']++;
+            } else {
+                $ctx['unchanged']++;
+            }
+            if (!(int) get_post_meta($variationId, '_molavi_owner_market_image_id', true)
+                && $clean['image'] !== '' && !isset($ctx['deadImages'][$clean['image']])
+                && (string) get_post_meta($variationId, '_molavi_image_id', true) !== $clean['image']) {
+                $ctx['queue'][] = ['product' => $variationId, 'file' => $clean['image']];
+            }
+        } elseif ($member['matched_type'] === 'variation' && $matchedId > 0) {
+            // Admitted but currently unsellable: retained disabled.
+            $variationId = $matchedId;
+            molavi_disable_variation($variationId, $clean, (string) $member['reason']);
+            $report['disabled'][] = [
+                'variation_id' => $variationId,
+                'source_record_id' => $clean['source_record_id'],
+                'label' => $identity['label'],
+                'reason' => (string) $member['reason'],
+            ];
+            $ctx['updated']++;
+            if (($member['gate_reason'] ?? '') === 'suspect_image' && $clean['image'] !== ''
+                && (string) get_post_meta($variationId, '_molavi_image_id', true) !== $clean['image']) {
+                $ctx['queue'][] = ['product' => $variationId, 'file' => $clean['image']];
+            }
+        } elseif ($member['matched_type'] === 'simple' && $matchedId > 0) {
+            // Admitted as a simple, now unsellable: migrate to a disabled
+            // variation carrying the last admitted prices byte-equal.
+            molavi_transfer_variant_sku($matchedId, $clean['id']);
+            $variationId = molavi_create_disabled_variation_from_simple(
+                $matchedId, $parentId, $clean, $identity, $duplicate, (string) $member['reason']);
+            if ($variationId <= 0) {
+                return ['ok' => false, 'error' => 'variant_write_failed', 'report' => $report];
+            }
+            $report['disabled'][] = [
+                'variation_id' => $variationId,
+                'source_record_id' => $clean['source_record_id'],
+                'label' => $identity['label'],
+                'reason' => (string) $member['reason'],
+            ];
+            $ctx['created']++;
+        } else {
+            // Never admitted and not sellable: absent from the selector.
+            $report['absent'][] = [
+                'source_record_id' => $clean['source_record_id'],
+                'label' => $identity['label'],
+                'reason' => (string) $member['reason'],
+            ];
+            if (($member['gate_reason'] ?? '') !== '') {
+                $ctx['imageBlocked'][] = ['product' => 0,
+                    'source_record_id' => $clean['source_record_id'],
+                    'reason' => (string) $member['gate_reason']];
+            }
+            continue;
+        }
+        $report['variations']++;
+        $ctx['present'][$variationId] = true;
+        molavi_index_add($ctx['index'], $clean, $variationId);
+        if ($member['matched_type'] === 'simple' && $matchedId > 0 && $matchedId !== $variationId) {
+            $old = wc_get_product($matchedId);
+            $variation = wc_get_product($variationId);
+            $receipt = [
+                'group_key' => $groupKey,
+                'parent_id' => $parentId,
+                'old_simple_id' => $matchedId,
+                'variation_id' => $variationId,
+                'source_record_id' => $clean['source_record_id'],
+                'label' => $identity['label'],
+                'old_regular_price' => $old instanceof WC_Product ? (string) $old->get_regular_price('edit') : '',
+                'old_sale_price' => $old instanceof WC_Product ? (string) $old->get_sale_price('edit') : '',
+                'variation_regular_price' => $variation instanceof WC_Product ? (string) $variation->get_regular_price('edit') : '',
+                'variation_sale_price' => $variation instanceof WC_Product ? (string) $variation->get_sale_price('edit') : '',
+                'migrated_at' => time(),
+            ];
+            molavi_retire_migrated_simple($matchedId, $variationId, $parentId, $receipt);
+            $report['migrated_simples'][] = $matchedId;
+            $ctx['present'][$matchedId] = true;
+            $ctx['hidden']++;
+        }
+    }
+    // Parent image from a sellable variation when none was known upfront.
+    if ($parentImageId <= 0) {
+        foreach ($ctx['publishedIds'] as $publishedId) {
+            if (molavi_product_has_featured_image((int) $publishedId)) {
+                $parentImageId = (int) get_post_thumbnail_id((int) $publishedId);
+                break;
+            }
+        }
+        if ($parentImageId > 0) {
+            molavi_upsert_variant_parent($parentId, $groupKey, $group, $representative,
+                $labels, $report['sellable'], $maxExpiry, $parentImageId);
+        }
+    }
+    molavi_sync_variant_parent($parentId, $report['sellable'], $maxExpiry);
+    return ['ok' => true, 'report' => $report];
+}
+
 function molavi_apply_catalog(array $payload, bool $native = false): array
 {
     $rows = $payload['products'] ?? null;
@@ -241,13 +586,193 @@ function molavi_apply_catalog(array $payload, bool $native = false): array
     $imageBlocked = [];
     $publishedIds = [];
     $present = [];
+    // Variant families (2026-12-14): deterministic grouping over the
+    // whole snapshot. A family projects as one variable parent when at
+    // least one variant is sellable on its own evidence, or when a
+    // parent already exists (then unsellable admitted variants stay as
+    // disabled variations and the parent hides). Families with no
+    // sellable variant and no parent keep today's per-row handling.
+    $variantGrouping = molavi_variant_groups($cleanRows);
+    $variantGroupMembers = [];
+    $variantGroupParent = [];
+    $variantActiveRows = [];
+    $variantReports = [];
+    $variantDoneRows = [];
+    foreach ($variantGrouping['groups'] as $groupKey => $group) {
+        $parentId = 0;
+        foreach ((array) ($index['group'][$groupKey] ?? []) as $candidateId) {
+            if ((string) get_post_meta((int) $candidateId, '_molavi_variant_label', true) === '') {
+                $parentId = (int) $candidateId;
+                break;
+            }
+        }
+        $members = [];
+        $sharedByFile = [];
+        foreach ($group['members'] as $memberIndex) {
+            $memberClean = $cleanRows[$memberIndex];
+            $matchedId = ($memberClean['registered_woo_id'] ?? 0)
+                ?: molavi_match_product($memberClean, $index);
+            $matchedType = 'none';
+            if ($matchedId > 0) {
+                $matched = wc_get_product($matchedId);
+                if ($matched instanceof WC_Product) {
+                    if ((method_exists($matched, 'is_type') && $matched->is_type('variation'))
+                        || (string) $matched->get_meta('_molavi_variant_label', true) !== '') {
+                        $matchedType = 'variation';
+                    } elseif ((string) $matched->get_meta('_molavi_variant_group_key', true) !== '') {
+                        $matchedType = 'other';
+                        $matchedId = 0;
+                    } else {
+                        $matchedType = 'simple';
+                    }
+                } else {
+                    $matchedId = 0;
+                }
+            }
+            $members[$memberIndex] = [
+                'clean' => $memberClean,
+                'identity' => $variantGrouping['by_row'][$memberIndex]['identity'],
+                'duplicate' => !empty($variantGrouping['by_row'][$memberIndex]['duplicate']),
+                'matched_id' => $matchedId,
+                'matched_type' => $matchedType,
+                'sellable' => false,
+                'reason' => '',
+                'gate_reason' => '',
+                'shared_image_id' => 0,
+            ];
+            // Shared post photo: one attachment for the same image file
+            // settles every variant carrying that file.
+            $file = (string) $memberClean['image'];
+            if ($file !== '' && !isset($sharedByFile[$file])) {
+                $attachment = (int) ($memberClean['market_image_id'] ?? 0)
+                    ?: (int) ($memberClean['imported_image_id'] ?? 0);
+                if ($attachment <= 0 && $matchedId > 0
+                    && molavi_product_has_featured_image($matchedId)) {
+                    $attachment = (int) get_post_thumbnail_id($matchedId);
+                }
+                if ($attachment > 0) {
+                    $sharedByFile[$file] = $attachment;
+                }
+            }
+        }
+        $parentImageId = $parentId > 0 && molavi_product_has_featured_image($parentId)
+            ? (int) get_post_thumbnail_id($parentId) : 0;
+        $parentSharedFile = $parentId > 0
+            ? (string) get_post_meta($parentId, '_molavi_variant_shared_image_file', true) : '';
+        $sellableCount = 0;
+        foreach ($members as $memberIndex => $member) {
+            $memberClean = $member['clean'];
+            $sharedImageId = 0;
+            if ($memberClean['image'] !== '' && isset($sharedByFile[$memberClean['image']])) {
+                $sharedImageId = $sharedByFile[$memberClean['image']];
+            } elseif ($memberClean['image'] !== '' && $parentSharedFile !== ''
+                && $memberClean['image'] === $parentSharedFile) {
+                $sharedImageId = $parentImageId;
+            }
+            $members[$memberIndex]['shared_image_id'] = $sharedImageId;
+            $gate = molavi_product_image_gate($member['matched_id'], $memberClean,
+                $deadImages, $suspects, $waivers);
+            $gateUsable = $gate['usable'] || $sharedImageId > 0;
+            if (!$gateUsable) {
+                $members[$memberIndex]['gate_reason'] = $gate['reason'];
+            }
+            $sellable = $memberClean['status'] === 'sell'
+                && $memberClean['supplier_availability'] !== 'outofstock'
+                && $gateUsable
+                && molavi_catalog_write_refusal($memberClean) === '';
+            $members[$memberIndex]['sellable'] = $sellable;
+            if ($sellable) {
+                $sellableCount++;
+            } elseif ($memberClean['supplier_availability'] === 'outofstock') {
+                $members[$memberIndex]['reason'] = 'outofstock';
+            } elseif (!$gateUsable) {
+                $members[$memberIndex]['reason'] = $gate['reason'];
+            } else {
+                $members[$memberIndex]['reason'] = 'stale';
+            }
+        }
+        if ($sellableCount > 0 || $parentId > 0) {
+            $variantGroupMembers[$groupKey] = $members;
+            $variantGroupParent[$groupKey] = $parentId;
+            foreach ($group['members'] as $memberIndex) {
+                $variantActiveRows[$memberIndex] = $groupKey;
+            }
+        }
+    }
     foreach ($cleanRows as $rowIndex => $clean) {
         if (!empty($clean['keep_registered'])) {
             foreach ($clean['keep_registered'] as $registeredId) $present[$registeredId] = true;
             $unchanged++;
             continue;
         }
+        if (isset($variantActiveRows[$rowIndex])) {
+            if (isset($variantDoneRows[$rowIndex])) {
+                continue;
+            }
+            $groupKey = $variantActiveRows[$rowIndex];
+            foreach ($variantGrouping['groups'][$groupKey]['members'] as $memberIndex) {
+                $variantDoneRows[$memberIndex] = true;
+            }
+            $ctx = [
+                'present' => &$present, 'index' => &$index, 'queue' => &$queue,
+                'imageBlocked' => &$imageBlocked, 'publishedIds' => &$publishedIds,
+                'created' => &$created, 'updated' => &$updated, 'unchanged' => &$unchanged,
+                'hidden' => &$hidden, 'catalogChanged' => &$catalogChanged,
+                'deadImages' => $deadImages,
+            ];
+            $groupResult = molavi_apply_variant_group($groupKey,
+                $variantGrouping['groups'][$groupKey], $variantGroupMembers[$groupKey],
+                $variantGroupParent[$groupKey], $ctx);
+            $variantReports[] = $groupResult['report'];
+            if (empty($groupResult['ok'])) {
+                molavi_forget_catalog();
+                molavi_purge_shop_cache();
+                return ['ok' => false, 'error' => $groupResult['error'] ?? 'variant_write_failed',
+                    'variant_groups' => $variantReports];
+            }
+            continue;
+        }
         $productId = ($clean['registered_woo_id']??0) ?: molavi_match_product($clean, $index);
+        if ($productId > 0) {
+            $matchedProduct = wc_get_product($productId);
+            if ($matchedProduct instanceof WC_Product
+                && ((method_exists($matchedProduct, 'is_type') && $matchedProduct->is_type('variation'))
+                    || (string) $matchedProduct->get_meta('_molavi_variant_label', true) !== '')) {
+                // No longer grouped (family shrank/changed): the variation
+                // is retained disabled, never deleted or sold standalone.
+                $present[$productId] = true;
+                $reason = $clean['supplier_availability'] === 'outofstock' ? 'outofstock'
+                    : ($clean['status'] === 'hold' ? 'stale' : 'absent');
+                if ($clean['status'] === 'sell' && $reason === 'absent') {
+                    $gate = molavi_product_image_gate($productId, $clean, $deadImages, $suspects, $waivers);
+                    if (!$gate['usable']) {
+                        $reason = $gate['reason'];
+                        $imageBlocked[] = ['product' => $productId,
+                            'source_record_id' => $clean['source_record_id'], 'reason' => $gate['reason']];
+                    }
+                }
+                molavi_disable_variation($productId, $clean, $reason);
+                $parentId = method_exists($matchedProduct, 'get_parent_id')
+                    ? (int) $matchedProduct->get_parent_id() : 0;
+                if ($parentId > 0) {
+                    $present[$parentId] = true;
+                    molavi_refresh_variant_parent($parentId);
+                }
+                $catalogChanged = true;
+                if ($clean['status'] === 'sell' && $reason === 'absent') {
+                    // Sellable but ungrouped now: fall through and publish
+                    // as a simple below (variation stays disabled).
+                    $productId = 0;
+                } else {
+                    continue;
+                }
+            } elseif ($matchedProduct instanceof WC_Product
+                && (string) $matchedProduct->get_meta('_molavi_variant_group_key', true) !== '') {
+                // Matched the parent post itself: never write a listing
+                // onto the grouping parent.
+                $productId = 0;
+            }
+        }
         if ($clean['status'] === 'hold') {
             if ($productId > 0) {
                 $present[$productId] = true;
@@ -370,6 +895,7 @@ function molavi_apply_catalog(array $payload, bool $native = false): array
         'pending' => molavi_image_pending(1),
         'image_blocked' => $imageBlocked,
         'published_ids' => $publishedIds,
+        'variant_groups' => $variantReports,
     ];
 }
 
@@ -538,6 +1064,23 @@ function molavi_clean_product(array $row): ?array
         'supplier_price_state' => in_array(($row['supplier_price_state'] ?? ''), ['current','warning','blocked','needs_review'], true) ? $row['supplier_price_state'] : '',
         'supplier_price_verified_at' => is_string($row['supplier_price_verified_at'] ?? null) && strtotime($row['supplier_price_verified_at']) !== false ? gmdate('c', strtotime($row['supplier_price_verified_at'])) : '',
         'sale_offer_expires_at' => isset($row['sale_offer_expires_at']) ? max(0, (int) $row['sale_offer_expires_at']) : null,
+        // Variant identity (2026-12-14): grouping inputs only. The sheet
+        // group columns win when present; otherwise grouping derives
+        // deterministically from name/variation_type/volume/weight.
+        // Nothing here is written back to the sheet.
+        'channel' => mb_substr(trim(wp_strip_all_tags((string) ($row['channel'] ?? ''))), 0, 80),
+        'variant_group_id' => preg_match('/^[A-Za-z0-9._:-]{1,200}$/', (string) ($row['variant_group_id'] ?? ''))
+            ? (string) $row['variant_group_id'] : '',
+        'base_name' => mb_substr(trim(wp_strip_all_tags((string) ($row['base_name'] ?? ''))), 0, 180),
+        'variant_kind' => mb_substr(trim(wp_strip_all_tags((string) ($row['variant_kind'] ?? ''))), 0, 40),
+        'variant_label' => mb_substr(trim(wp_strip_all_tags((string) ($row['variant_label'] ?? ''))), 0, 80),
+        'price_mode' => in_array(($row['price_mode'] ?? ''), ['shared', 'per_variant', 'mixed', 'unknown'], true)
+            ? (string) $row['price_mode'] : '',
+        'group_source' => in_array(($row['group_source'] ?? ''), ['extraction', 'owner', 'migration'], true)
+            ? (string) $row['group_source'] : '',
+        'variation_type' => mb_substr(trim(wp_strip_all_tags((string) ($row['variation_type'] ?? ''))), 0, 120),
+        'volume' => mb_substr(trim(wp_strip_all_tags((string) ($row['volume'] ?? ''))), 0, 60),
+        'weight' => mb_substr(trim(wp_strip_all_tags((string) ($row['weight'] ?? ''))), 0, 60),
     ];
 }
 
@@ -579,23 +1122,27 @@ function molavi_unique_index_match(array $index, string $bucket, string $key): i
 function molavi_product_index(): array
 {
     $ids = get_posts([
-        'post_type' => 'product',
+        'post_type' => ['product', 'product_variation'],
         'post_status' => ['publish', 'draft', 'private', 'pending'],
         'posts_per_page' => -1,
         'fields' => 'ids',
         'orderby' => 'ID',
         'order' => 'ASC',
     ]);
-    $index = ['source' => [], 'record' => [], 'name' => [], 'supplier_name' => [], 'managed' => []];
+    $index = ['source' => [], 'record' => [], 'name' => [], 'supplier_name' => [], 'managed' => [], 'group' => []];
     foreach ($ids as $id) {
         $id = (int) $id;
         $source = (string) get_post_meta($id, '_molavi_source_id', true);
         $record = (string) get_post_meta($id, '_molavi_supplier_offer_id', true);
+        $groupKey = (string) get_post_meta($id, '_molavi_variant_group_key', true);
         $title = get_the_title($id);
         $key = molavi_name_key($title);
         $supplier = (string) get_post_meta($id, '_molavi_supplier', true);
-        if ($source !== '' || $record !== '') {
+        if ($source !== '' || $record !== '' || $groupKey !== '') {
             $index['managed'][$id] = $id;
+        }
+        if ($groupKey !== '') {
+            $index['group'][$groupKey][] = $id;
         }
         foreach ([['source', $source], ['record', $record], ['name', $key],
                   ['supplier_name', molavi_supplier_name_key($supplier, $key)]] as [$bucket, $value]) {
@@ -676,52 +1223,34 @@ function molavi_catalog_product_matches(WC_Product $product, array $clean, int $
     return true;
 }
 
-function molavi_upsert_product(int $productId, array $clean, ?bool &$changed = null): int
+function molavi_catalog_write_refusal(array $clean): string
 {
-    $changed = true;
     // Fail-closed write validation (slice 3b): the upsert itself is the
     // last write before WooCommerce, so it re-checks what the projection
     // already guarantees — no direct caller (now or later) may publish a
     // held row, a row with no positive spread, or a row whose verification
-    // is explicitly bad. Refusal returns 0, which molavi_apply_catalog
-    // turns into 'product_write_failed' with no partial write. A row
-    // with NO verification fields is still accepted (legacy bot payloads
-    // carry none); explicitly-bad evidence never is.
-    $refusal = '';
-    if (($clean['status'] ?? '') !== 'sell') $refusal = 'status_not_sell';
-    elseif ((int) ($clean['sale'] ?? 0) <= 0) $refusal = 'non_positive_supplier_price';
-    elseif ((int) ($clean['shelf'] ?? 0) <= 0) $refusal = 'non_positive_regular_price';
-    elseif ((int) ($clean['shelf'] ?? 0) <= (int) ($clean['sale'] ?? 0)) $refusal = 'no_price_spread';
-    elseif (($clean['supplier_price_state'] ?? '') !== ''
-        && !in_array($clean['supplier_price_state'], ['current', 'warning'], true)) $refusal = 'supplier_price_not_verified';
-    elseif (($clean['supplier_price_verified_at'] ?? '') !== '') {
+    // is explicitly bad. A row with NO verification fields is still
+    // accepted (legacy bot payloads carry none); explicitly-bad evidence
+    // never is. Applies identically per simple and per variation: a
+    // variant's price is never inherited from a sibling.
+    if (($clean['status'] ?? '') !== 'sell') return 'status_not_sell';
+    if ((int) ($clean['sale'] ?? 0) <= 0) return 'non_positive_supplier_price';
+    if ((int) ($clean['shelf'] ?? 0) <= 0) return 'non_positive_regular_price';
+    if ((int) ($clean['shelf'] ?? 0) <= (int) ($clean['sale'] ?? 0)) return 'no_price_spread';
+    if (($clean['supplier_price_state'] ?? '') !== ''
+        && !in_array($clean['supplier_price_state'], ['current', 'warning'], true)) return 'supplier_price_not_verified';
+    if (($clean['supplier_price_verified_at'] ?? '') !== '') {
         $verifiedAt = strtotime((string) $clean['supplier_price_verified_at']);
         if ($verifiedAt === false || $verifiedAt > time() + 300 || time() - $verifiedAt > 14 * 86400)
-            $refusal = 'supplier_verification_stale';
+            return 'supplier_verification_stale';
     }
-    if ($refusal !== '') {
-        $changed = false;
-        error_log('[molavi-sync] upsert_refused reason=' . $refusal
-            . ' source_record_id=' . (string) ($clean['source_record_id'] ?? ''));
-        return 0;
-    }
-    $shelf = max(0, (int) $clean['shelf']);
-    $supplierCost = max(0, (int) $clean['sale']);
-    $curve = molavi_public_opening_curve(molavi_curve_from_prices($shelf, $supplierCost));
-    if ($productId > 0) {
-        $product = wc_get_product($productId);
-        if (!$product instanceof WC_Product) {
-            return 0;
-        }
-        if (molavi_catalog_product_matches($product, $clean, $shelf, $supplierCost, $curve)) {
-            $changed = false;
-            return $productId;
-        }
-    } else {
-        $product = new WC_Product_Simple();
-    }
+    return '';
+}
+
+function molavi_catalog_write_fields(WC_Product $product, array $clean, int $shelf, int $supplierCost, array $curve): void
+{
     $product->set_name($clean['name']);
-    if (!empty($clean['active_offer_id'])) $product->update_meta_data('_molavi_active_offer_id',$clean['active_offer_id']);
+    if (!empty($clean['active_offer_id'])) $product->update_meta_data('_molavi_active_offer_id', $clean['active_offer_id']);
     $product->set_status('publish');
     $product->set_catalog_visibility('visible');
     // Woo's public prices are customer prices. Keep the supplier purchase price
@@ -770,7 +1299,6 @@ function molavi_upsert_product(int $productId, array $clean, ?bool &$changed = n
     } elseif ($clean['status'] === 'sell') {
         $product->set_stock_status('instock');
     }
-
     if ($product->get_sku() === '') {
         try {
             $product->set_sku($clean['id']);
@@ -778,11 +1306,10 @@ function molavi_upsert_product(int $productId, array $clean, ?bool &$changed = n
             // Another product already carries this SKU.
         }
     }
-    $product->save();
-    $id = (int) $product->get_id();
-    if ($id <= 0) {
-        return 0;
-    }
+}
+
+function molavi_catalog_write_post_meta(int $id, array $clean): void
+{
     update_post_meta($id, '_molavi_source_id', $clean['id']);
     update_post_meta($id, '_molavi_min', $clean['min']);
     update_post_meta($id, '_molavi_source_post_url', $clean['source_post_url']);
@@ -794,7 +1321,237 @@ function molavi_upsert_product(int $productId, array $clean, ?bool &$changed = n
     if ($saved instanceof WC_Product) {
         molavi_store_curve($saved);
     }
+}
+
+function molavi_upsert_product(int $productId, array $clean, ?bool &$changed = null): int
+{
+    $changed = true;
+    $refusal = molavi_catalog_write_refusal($clean);
+    if ($refusal !== '') {
+        $changed = false;
+        error_log('[molavi-sync] upsert_refused reason=' . $refusal
+            . ' source_record_id=' . (string) ($clean['source_record_id'] ?? ''));
+        return 0;
+    }
+    $shelf = max(0, (int) $clean['shelf']);
+    $supplierCost = max(0, (int) $clean['sale']);
+    $curve = molavi_public_opening_curve(molavi_curve_from_prices($shelf, $supplierCost));
+    if ($productId > 0) {
+        $product = wc_get_product($productId);
+        if (!$product instanceof WC_Product) {
+            return 0;
+        }
+        if (molavi_catalog_product_matches($product, $clean, $shelf, $supplierCost, $curve)) {
+            $changed = false;
+            return $productId;
+        }
+    } else {
+        $product = new WC_Product_Simple();
+    }
+    molavi_catalog_write_fields($product, $clean, $shelf, $supplierCost, $curve);
+    $product->save();
+    $id = (int) $product->get_id();
+    if ($id <= 0) {
+        return 0;
+    }
+    molavi_catalog_write_post_meta($id, $clean);
     return $id;
+}
+
+/**
+ * Upsert one admitted variant as a WC_Product_Variation of its parent.
+ * All per-product meta (offer id, regular/shelf, supplier cost, sale
+ * price + curve, expiry, pack/min, availability, image) lives on the
+ * variation, judged on this variant's evidence only.
+ */
+function molavi_upsert_variation(int $variationId, int $parentId, array $clean, array $identity, bool $duplicate, ?bool &$changed = null): int
+{
+    $changed = true;
+    $refusal = molavi_catalog_write_refusal($clean);
+    if ($refusal !== '') {
+        $changed = false;
+        error_log('[molavi-sync] variation_upsert_refused reason=' . $refusal
+            . ' source_record_id=' . (string) ($clean['source_record_id'] ?? ''));
+        return 0;
+    }
+    if (!class_exists('WC_Product_Variation') || $parentId <= 0) {
+        $changed = false;
+        return 0;
+    }
+    $shelf = max(0, (int) $clean['shelf']);
+    $supplierCost = max(0, (int) $clean['sale']);
+    $curve = molavi_public_opening_curve(molavi_curve_from_prices($shelf, $supplierCost));
+    $kind = $identity['kind'] !== '' ? $identity['kind'] : 'نوع';
+    if ($variationId > 0) {
+        $variation = wc_get_product($variationId);
+        if (!$variation instanceof WC_Product) {
+            return 0;
+        }
+        if (molavi_catalog_product_matches($variation, $clean, $shelf, $supplierCost, $curve)
+            && (int) $variation->get_parent_id() === $parentId
+            && (string) $variation->get_meta('_molavi_variant_label', true) === $identity['label']
+            && (string) $variation->get_meta('_molavi_variant_kind', true) === $kind
+            && (string) $variation->get_meta('_molavi_variant_duplicate', true) === ($duplicate ? '1' : '0')
+            && (string) $variation->get_meta('_molavi_variant_hold_reason', true) === '') {
+            $changed = false;
+            return $variationId;
+        }
+    } else {
+        $variation = new WC_Product_Variation();
+    }
+    $variation->set_parent_id($parentId);
+    molavi_catalog_write_fields($variation, $clean, $shelf, $supplierCost, $curve);
+    $variation->set_attributes([$kind => $identity['label']]);
+    $variation->update_meta_data('_molavi_variant_label', $identity['label']);
+    $variation->update_meta_data('_molavi_variant_kind', $kind);
+    $variation->update_meta_data('_molavi_variant_group_key', $identity['key']);
+    $variation->update_meta_data('_molavi_variant_duplicate', $duplicate ? '1' : '0');
+    $variation->delete_meta_data('_molavi_variant_hold_reason');
+    $variation->save();
+    $id = (int) $variation->get_id();
+    if ($id <= 0) {
+        return 0;
+    }
+    molavi_catalog_write_post_meta($id, $clean);
+    update_post_meta($id, '_molavi_variant_label', $identity['label']);
+    update_post_meta($id, '_molavi_variant_kind', $kind);
+    update_post_meta($id, '_molavi_variant_group_key', $identity['key']);
+    update_post_meta($id, '_molavi_variant_duplicate', $duplicate ? '1' : '0');
+    delete_post_meta($id, '_molavi_variant_hold_reason');
+    return $id;
+}
+
+/**
+ * Retain an admitted-but-unsellable variation: published post, out of
+ * stock, not purchasable, shown disabled with its reason. Prices stay
+ * byte-equal to the last admitted values; nothing is invented and the
+ * variation is never deleted (cart lines, order history).
+ */
+function molavi_disable_variation(int $variationId, ?array $clean, string $reason): bool
+{
+    $variation = wc_get_product($variationId);
+    if (!$variation instanceof WC_Product) {
+        return false;
+    }
+    if ($clean !== null) {
+        molavi_mark_product_held($variationId, $clean);
+    }
+    $variation = wc_get_product($variationId);
+    if (!$variation instanceof WC_Product) {
+        return false;
+    }
+    $variation->set_status('publish');
+    $variation->set_catalog_visibility('visible');
+    $variation->set_stock_status('outofstock');
+    $variation->update_meta_data('_molavi_catalog_state', 'hold');
+    $variation->update_meta_data('_molavi_variant_hold_reason', $reason);
+    $variation->update_meta_data('_molavi_sale_offer_expires_at', 0);
+    $variation->save();
+    update_post_meta($variationId, '_molavi_catalog_state', 'hold');
+    update_post_meta($variationId, '_molavi_variant_hold_reason', $reason);
+    update_post_meta($variationId, '_molavi_sale_offer_expires_at', 0);
+    return true;
+}
+
+/**
+ * Upsert the variable parent for one family. The parent owns only
+ * grouping/presentation: base name, kind, membership, price mode,
+ * rollup state. It carries no supplier offer or cost of its own.
+ * Visible iff at least one variation is sellable.
+ */
+function molavi_upsert_variant_parent(int $parentId, string $groupKey, array $group, array $representative, array $labels, int $sellableCount, int $maxExpiry, int $imageId): int
+{
+    if (!class_exists('WC_Product_Variable')) {
+        return 0;
+    }
+    $parent = $parentId > 0 ? wc_get_product($parentId) : new WC_Product_Variable();
+    if (!$parent instanceof WC_Product) {
+        return 0;
+    }
+    $kind = $group['kind'] !== '' ? $group['kind'] : 'نوع';
+    $parent->set_name($group['base']);
+    $parent->set_status($sellableCount > 0 ? 'publish' : 'draft');
+    $parent->set_catalog_visibility($sellableCount > 0 ? 'visible' : 'hidden');
+    $parent->set_stock_status($sellableCount > 0 ? 'instock' : 'outofstock');
+    $parent->set_short_description('');
+    if (class_exists('WC_Product_Attribute')) {
+        $attribute = new WC_Product_Attribute();
+        $attribute->set_name($kind);
+        $attribute->set_options(array_values(array_unique($labels)));
+        $attribute->set_position(0);
+        $attribute->set_visible(true);
+        $attribute->set_variation(true);
+        $parent->set_attributes([$attribute]);
+    }
+    if ($imageId > 0 && (int) $parent->get_image_id() !== $imageId) {
+        $parent->set_image_id($imageId);
+    }
+    if ($parent->get_sku() === '') {
+        try {
+            $parent->set_sku(molavi_variant_group_hash($groupKey));
+        } catch (Throwable $e) {
+            // Another product already carries this SKU.
+        }
+    }
+    $parent->update_meta_data('_molavi_variant_group_key', $groupKey);
+    $parent->update_meta_data('_molavi_variant_group_id', (string) ($representative['variant_group_id'] ?? ''));
+    $parent->update_meta_data('_molavi_variant_base_name', $group['base']);
+    $parent->update_meta_data('_molavi_variant_kind', $kind);
+    $parent->update_meta_data('_molavi_variant_price_mode', $group['price_mode']);
+    $parent->update_meta_data('_molavi_supplier', (string) ($representative['supplier'] ?? ''));
+    $parent->update_meta_data('_molavi_category', (string) ($representative['category'] ?? ''));
+    $parent->update_meta_data('_molavi_catalog_state', $sellableCount > 0 ? 'sell' : 'hold');
+    $parent->update_meta_data('_molavi_sale_offer_expires_at', $maxExpiry);
+    $parent->save();
+    $id = (int) $parent->get_id();
+    if ($id <= 0) {
+        return 0;
+    }
+    update_post_meta($id, '_molavi_variant_group_key', $groupKey);
+    update_post_meta($id, '_molavi_catalog_state', $sellableCount > 0 ? 'sell' : 'hold');
+    update_post_meta($id, '_molavi_sale_offer_expires_at', $maxExpiry);
+    return $id;
+}
+
+/** Sync parent price/stock rollups from its variations, then re-assert visibility. */
+function molavi_sync_variant_parent(int $parentId, int $sellableCount, int $maxExpiry): void
+{
+    $parent = wc_get_product($parentId);
+    if (!$parent instanceof WC_Product) {
+        return;
+    }
+    if (class_exists('WC_Product_Variable') && method_exists('WC_Product_Variable', 'sync')) {
+        try {
+            WC_Product_Variable::sync($parent, true);
+        } catch (Throwable $e) {
+            error_log('[molavi-sync] variant_parent_sync_failed parent=' . $parentId);
+        }
+        $parent = wc_get_product($parentId);
+        if (!$parent instanceof WC_Product) {
+            return;
+        }
+    }
+    if (method_exists($parent, 'sync_stock_status')) {
+        try {
+            $parent->sync_stock_status();
+        } catch (Throwable $e) {
+            // Stock rollup is presentation; visibility below is the gate.
+        }
+        $parent = wc_get_product($parentId);
+        if (!$parent instanceof WC_Product) {
+            return;
+        }
+    }
+    $parent->set_status($sellableCount > 0 ? 'publish' : 'draft');
+    $parent->set_catalog_visibility($sellableCount > 0 ? 'visible' : 'hidden');
+    if ($sellableCount === 0) {
+        $parent->set_stock_status('outofstock');
+    }
+    $parent->update_meta_data('_molavi_catalog_state', $sellableCount > 0 ? 'sell' : 'hold');
+    $parent->update_meta_data('_molavi_sale_offer_expires_at', $maxExpiry);
+    $parent->save();
+    update_post_meta($parentId, '_molavi_catalog_state', $sellableCount > 0 ? 'sell' : 'hold');
+    update_post_meta($parentId, '_molavi_sale_offer_expires_at', $maxExpiry);
 }
 
 function molavi_sale_offer_policy_active(): bool
@@ -805,6 +1562,19 @@ function molavi_sale_offer_policy_active(): bool
 function molavi_sale_offer_woo_allowed(WC_Product $product): bool
 {
     if (!molavi_sale_offer_policy_active()) return true;
+    // Variant parent: allowed iff at least one variation is allowed on
+    // its own evidence. The parent has no price or offer of its own.
+    if ((string) $product->get_meta('_molavi_variant_group_key', true) !== ''
+        && (string) $product->get_meta('_molavi_variant_label', true) === '') {
+        foreach (molavi_variant_children($product) as $variation) {
+            if (molavi_sale_offer_woo_allowed($variation)
+                && (string) $variation->get_meta('_molavi_catalog_state', true) === 'sell'
+                && $variation->is_in_stock()) {
+                return true;
+            }
+        }
+        return false;
+    }
     // FIX no-picture gate (read-time backstop): a managed product with no
     // usable picture attached is never sellable, even if some publish path
     // left it published — e.g. inside the window between apply_catalog
@@ -819,7 +1589,16 @@ function molavi_sale_offer_woo_allowed(WC_Product $product): bool
     $managed = $sourceId !== '' || (string) $product->get_meta('_molavi_source_id', true) !== '';
     if ($managed) {
         $waivers = is_array($w = get_option('molavi_autopilot_image_waivers', [])) ? $w : [];
-        if (($sourceId === '' || !in_array($sourceId, $waivers, true)) && !molavi_product_has_featured_image((int) $product->get_id())) return false;
+        // No picture = no publish per variation; the shared post photo
+        // on the parent settles every variant in the group.
+        $parentId = method_exists($product, 'get_parent_id') ? (int) $product->get_parent_id() : 0;
+        $sharedFile = $parentId > 0
+            ? (string) get_post_meta($parentId, '_molavi_variant_shared_image_file', true) : '';
+        $hasPicture = molavi_product_has_featured_image((int) $product->get_id())
+            || ($parentId > 0 && $sharedFile !== ''
+                && (string) $product->get_meta('_molavi_image_id', true) === $sharedFile
+                && molavi_product_has_featured_image($parentId));
+        if (($sourceId === '' || !in_array($sourceId, $waivers, true)) && !$hasPicture) return false;
     }
     $cost = (int) $product->get_meta('_molavi_supplier_cost_toman', true);
     return $product->get_meta('_molavi_catalog_state', true) === 'sell'
@@ -892,6 +1671,12 @@ add_filter('rest_request_after_callbacks', static function ($response, $handler,
 function molavi_supplier_offer_is_purchasable(bool $purchasable, $product): bool
 {
     if (!$purchasable || !$product instanceof WC_Product) { return $purchasable; }
+    // A variant parent is purchasable only through a sellable variation;
+    // each variation is then judged on its own evidence below.
+    if ((string) $product->get_meta('_molavi_variant_group_key', true) !== ''
+        && (string) $product->get_meta('_molavi_variant_label', true) === '') {
+        return molavi_variant_sellable($product) !== [];
+    }
     if (!molavi_sale_offer_woo_allowed($product)) return false;
     $catalogState=(string)$product->get_meta('_molavi_catalog_state', true);
     if ($catalogState !== '' && $catalogState !== 'sell') { return false; }

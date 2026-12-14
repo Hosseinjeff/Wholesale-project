@@ -73,6 +73,14 @@ add_action('woocommerce_single_product_summary', static function (): void {
     global $product;
     if (!$product instanceof WC_Product) { return; }
     molavi_render_buyer_profile_selector('product');
+    // Variant family: the smart multi-variant table replaces the native
+    // one-at-a-time variation dropdown (hidden by CSS via body class).
+    if ((string) $product->get_meta('_molavi_variant_group_key', true) !== ''
+        && (string) $product->get_meta('_molavi_variant_label', true) === '') {
+        molavi_render_variant_chips($product);
+        molavi_render_variant_table($product, molavi_quote(), true);
+        return;
+    }
     $step = molavi_product_min($product);
     $quote = molavi_price_for_product($product);
     echo '<div class="molavi-purchase-explanation" data-molavi-product-detail data-product="' . esc_attr((string)$product->get_id()) . '">';
@@ -82,9 +90,20 @@ add_action('woocommerce_single_product_summary', static function (): void {
     echo '<small>قیمت فعلی شامل تخفیف است؛ با تغییر سبد، قیمت کالاهای مشمول دوباره محاسبه می‌شود.</small></div>';
 }, 25);
 add_filter('woocommerce_product_single_add_to_cart_text', static function (string $text, $product): string {
-    return $product instanceof WC_Product && $product->is_type('simple')
+    return $product instanceof WC_Product && ($product->is_type('simple') || $product->is_type('variable'))
         ? 'افزودن به سبد' : $text;
 }, 20, 2);
+add_filter('body_class', static function (array $classes): array {
+    if (function_exists('is_product') && is_product()) {
+        $product = wc_get_product(get_queried_object_id());
+        if ($product instanceof WC_Product
+            && (string) $product->get_meta('_molavi_variant_group_key', true) !== ''
+            && (string) $product->get_meta('_molavi_variant_label', true) === '') {
+            $classes[] = 'molavi-has-variant-table';
+        }
+    }
+    return $classes;
+});
 
 add_action('woocommerce_before_cart', static function (): void {
     echo '<h1 class="molavi-customer-title">سبد خرید</h1>';
@@ -170,14 +189,26 @@ function molavi_restore_shopping_list(): void {
     }
     foreach ($items as $id=>$requested) {
         $product = wc_get_product((int)$id);
-        if (!$product instanceof WC_Product || !$product->is_type('simple')
+        // A retired old simple resolves to its migrated variation; a
+        // variation line restores as that variant. A bare parent cannot
+        // be restored (no variant chosen) and is skipped honestly.
+        if ($product instanceof WC_Product) {
+            $migrated=(int)$product->get_meta('_molavi_migrated_variation_id',true);
+            if ($migrated>0) {
+                $variation=wc_get_product($migrated);
+                if ($variation instanceof WC_Product) $product=$variation;
+            }
+        }
+        if (!$product instanceof WC_Product
+            || !($product->is_type('simple') || $product->is_type('variation'))
             || !$product->is_purchasable() || !$product->is_in_stock()) {
             $skipped[]=(int)$id; continue;
         }
-        $existing=$mode==='replace'?0:molavi_cart_qty((int)$id);
+        $lineId=$product->get_id();
+        $existing=$mode==='replace'?0:molavi_cart_qty($lineId);
         $target=molavi_normalize_order_quantity($existing+$requested,molavi_product_min($product));
         if ($target<=$existing) { $skipped[]=(int)$id; continue; }
-        $planned[(int)$id]=$target;
+        $planned[$lineId]=$target;
         if ($target!==$existing+$requested) { $adjusted[]=(int)$id; }
     }
     if($mode==='replace'&&!$planned){wp_send_json_error(['message'=>'هیچ‌کدام از علاقه‌مندی‌ها اکنون قابل خرید نیست؛ سبد قبلی حفظ شد.'],400);}
@@ -191,7 +222,7 @@ function molavi_restore_shopping_list(): void {
         }
         if($mode==='replace'&&!$failed){
             foreach($cart->get_cart() as $key=>$line){
-                if(!isset($planned[(int)$line['product_id']])||!empty($line['variation_id'])){$cart->remove_cart_item($key);}
+                if(!isset($planned[(int)molavi_cart_line_id($line)])){$cart->remove_cart_item($key);}
             }
         }
     } catch (\Throwable $error) { $failed=true; }

@@ -286,6 +286,22 @@ function molavi_domain_site_products(array $tables,?array $freshness=null,?array
             // exists, so healthy rows keep their exact pre-gate shape (the
             // domain-parity golden fixture has no such key on sell rows).
             + ($imageReason!==''?['image_hold_reason'=>$imageReason]:[])            + (isset($market[$id]['photo'])?['market_image_id'=>(int)$market[$id]['photo']['attachment_id']]:[])
+            // Variant storefront (2026-12-14): grouping inputs for
+            // molavi_apply_catalog. Sheet group columns win there;
+            // otherwise grouping derives deterministically. No sheet
+            // write happens here or there (backfill unapproved).
+            + ((trim((string)($record['Variant Group ID']??''))!==''||trim((string)($record['Variant Label']??''))!==''
+                ||trim((string)($record['Variant Kind']??''))!==''||trim((string)($record['Variation Type']??''))!==''
+                ||trim((string)($record['Volume']??''))!==''||trim((string)($record['Weight']??''))!=='')
+                ?['variant_group_id'=>trim((string)($record['Variant Group ID']??'')),
+                  'base_name'=>trim((string)($record['Base Name']??'')),
+                  'variant_kind'=>trim((string)($record['Variant Kind']??'')),
+                  'variant_label'=>trim((string)($record['Variant Label']??'')),
+                  'price_mode'=>trim((string)($record['Price Mode']??'')),
+                  'group_source'=>trim((string)($record['Group Source']??'')),
+                  'variation_type'=>trim((string)($record['Variation Type']??'')),
+                  'volume'=>trim((string)($record['Volume']??'')),
+                  'weight'=>trim((string)($record['Weight']??''))]:[])
             // Slice 4: only a settling imported photo rides the row, so
             // healthy rows keep their exact pre-slice shape (parity).
             + ($importedImageId>0?['imported_image_id'=>$importedImageId]:[])
@@ -509,6 +525,21 @@ function molavi_domain_publish_shop(array $tables,bool $imagesOnly=false,int $ma
                 $sweepSource=(string)$sweepProduct->get_meta('_molavi_supplier_offer_id',true);
                 if($sweepSource!==''&&in_array($sweepSource,$sweepWaivers,true))continue;
                 if(molavi_product_has_featured_image($sweepId))continue;
+                $sweepParentId=method_exists($sweepProduct,'get_parent_id')?(int)$sweepProduct->get_parent_id():0;
+                $sweepSharedFile=$sweepParentId>0?(string)get_post_meta($sweepParentId,'_molavi_variant_shared_image_file',true):'';
+                if($sweepParentId>0&&$sweepSharedFile!==''
+                    &&(string)$sweepProduct->get_meta('_molavi_image_id',true)===$sweepSharedFile
+                    &&molavi_product_has_featured_image($sweepParentId))continue;
+                if((string)$sweepProduct->get_meta('_molavi_variant_label',true)!==''
+                    &&function_exists('molavi_disable_variation')){
+                    // Admitted variation with no usable picture: retained
+                    // disabled with its reason, siblings unaffected.
+                    if(molavi_disable_variation($sweepId,null,'no_image')){
+                        if(function_exists('molavi_refresh_variant_parent'))molavi_refresh_variant_parent($sweepParentId);
+                        $swept[]=['product'=>$sweepId,'source_record_id'=>$sweepSource,'reason'=>'no_image'];
+                    }else $result['image_hide_failed'][]=$sweepId;
+                    continue;
+                }
                 if(molavi_hide_product($sweepId))$swept[]=['product'=>$sweepId,'source_record_id'=>$sweepSource,'reason'=>'no_image'];
                 else $result['image_hide_failed'][]=$sweepId;
             }

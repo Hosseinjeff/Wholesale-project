@@ -411,14 +411,42 @@ function molavi_catalog_map(): array
         return $strict ? array_filter($map, static fn($row) => ($row['sale_offer_expires_at'] ?? 0) > $now) : $map;
     }
     $map = [];
+    $catalogProducts = [];
     foreach (wc_get_products(['status' => 'publish', 'limit' => -1, 'return' => 'objects']) as $product) {
+        // Variant parent is presentation only: its variations are the
+        // priced lines, each on its own evidence (no inheritance).
+        if ((string) $product->get_meta('_molavi_variant_group_key', true) !== ''
+            && (string) $product->get_meta('_molavi_variant_label', true) === '') {
+            foreach (molavi_variant_children($product) as $variation) {
+                if ((string) $variation->get_meta('_molavi_catalog_state', true) === 'sell'
+                    && $variation->get_status() === 'publish' && $variation->is_in_stock()) {
+                    $catalogProducts[] = $variation;
+                }
+            }
+            continue;
+        }
+        $catalogProducts[] = $product;
+    }
+    foreach ($catalogProducts as $product) {
         if ($strict && !molavi_sale_offer_woo_allowed($product)) continue;
         $curve = molavi_curve($product);
         $profile = molavi_product_profile($product);
         $householdCurve = molavi_profile_curve($curve, $profile, 'household');
         $shopCurve = molavi_profile_curve($curve, $profile, 'shop');
+        $parentId = method_exists($product, 'get_parent_id') ? (int) $product->get_parent_id() : 0;
+        $variantLabel = (string) $product->get_meta('_molavi_variant_label', true);
+        $variantKind = (string) $product->get_meta('_molavi_variant_kind', true);
+        $baseName = $parentId > 0 ? (string) get_post_meta($parentId, '_molavi_variant_base_name', true) : '';
+        $lineName = $variantLabel !== ''
+            ? trim(($baseName !== '' ? $baseName : $product->get_name())
+                . ' ' . ($variantKind !== '' ? $variantKind . ' ' : '') . $variantLabel)
+            : $product->get_name();
         $map[(string) $product->get_id()] = [
-            'name' => $product->get_name(),
+            'name' => $lineName,
+            'parent_id' => $parentId,
+            'variant_label' => $variantLabel,
+            'variant_kind' => $variantKind,
+            'base_name' => $baseName,
             // Keep the cached legacy minimum independent of the visitor session.
             // Profile-specific quantities use household_unit/shop_unit below.
             'min' => $profile['shop_unit'],
@@ -446,7 +474,7 @@ function molavi_catalog_map(): array
 
 function molavi_discount_catalog_key(): string
 {
-    return 'molavi_catalog_v8_' . md5(serialize(molavi_discount_rules()));
+    return 'molavi_catalog_v9_' . md5(serialize(molavi_discount_rules()));
 }
 
 function molavi_forget_catalog(): void
@@ -457,6 +485,7 @@ function molavi_forget_catalog(): void
     delete_transient('molavi_catalog_v4');
     delete_transient('molavi_catalog_v5');
     delete_transient('molavi_catalog_v6');
+    delete_transient('molavi_catalog_v8_' . md5(serialize(molavi_discount_rules())));
     delete_transient(molavi_discount_catalog_key());
 }
 
@@ -477,11 +506,18 @@ function molavi_price_for_product(WC_Product $product, ?int $quantity = null, ?s
         $type, molavi_cart_progress($type));
 }
 
+/** Cart line identity: variation_id when present, else product_id. */
+function molavi_cart_line_id(array $item): string
+{
+    $variationId = (int) ($item['variation_id'] ?? 0);
+    return (string) ($variationId > 0 ? $variationId : (int) $item['product_id']);
+}
+
 function molavi_cart_quantities(WC_Cart $cart): array
 {
     $qtys = [];
     foreach ($cart->get_cart() as $item) {
-        $id = (string) $item['product_id'];
+        $id = molavi_cart_line_id($item);
         $qtys[$id] = ($qtys[$id] ?? 0) + (int) $item['quantity'];
     }
     return $qtys;
@@ -507,7 +543,10 @@ function molavi_cart_qty(int $productId): int
     }
     $qty = 0;
     foreach (WC()->cart->get_cart() as $item) {
-        if ((int) $item['product_id'] === $productId) {
+        // A variation id counts its own line; a parent id sums its
+        // variant lines; a simple id counts its line.
+        if ((int) molavi_cart_line_id($item) === $productId
+            || (int) $item['product_id'] === $productId) {
             $qty += (int) $item['quantity'];
         }
     }
@@ -578,7 +617,7 @@ function molavi_quote(): array
     $fullPackSavings = 0;
     if (function_exists('WC') && WC()->cart) {
         foreach (WC()->cart->get_cart() as $item) {
-            $id = (string) $item['product_id'];
+            $id = molavi_cart_line_id($item);
             $qty = (int) $item['quantity'];
             if ($qty > 0) {
                 $row = $map[$id] ?? null;
@@ -775,14 +814,24 @@ add_action('woocommerce_before_calculate_totals', static function ($cart): void 
 function molavi_set_cart_qty(int $productId, int $qty): bool
 {
     $product = wc_get_product($productId);
-    if (!$product instanceof WC_Product || !$product->is_purchasable()) {
+    if (!$product instanceof WC_Product) {
         return false;
+    }
+    // A retired old simple resolves to its migrated variation, so saved
+    // lists and old links keep ordering the same variant.
+    $migratedVariationId = (int) $product->get_meta('_molavi_migrated_variation_id', true);
+    if ($migratedVariationId > 0) {
+        $variation = wc_get_product($migratedVariationId);
+        if ($variation instanceof WC_Product) {
+            $product = $variation;
+            $productId = $migratedVariationId;
+        }
     }
     $qty = min(999, max(0, $qty));
     $cart = WC()->cart;
     $found = '';
     foreach ($cart->get_cart() as $key => $item) {
-        if ((int) $item['product_id'] === $product->get_id() && (int) ($item['variation_id'] ?? 0) === 0) {
+        if ((int) molavi_cart_line_id($item) === $product->get_id()) {
             $found = (string) $key;
             break;
         }
@@ -793,9 +842,22 @@ function molavi_set_cart_qty(int $productId, int $qty): bool
         }
         return true;
     }
+    if (!$product->is_purchasable() || !$product->is_in_stock()) {
+        return false;
+    }
     if ($found !== '') {
         $cart->set_quantity($found, $qty, false);
         return true;
+    }
+    $parentId = method_exists($product, 'get_parent_id') ? (int) $product->get_parent_id() : 0;
+    if ($parentId > 0) {
+        $attributes = method_exists($product, 'get_variation_attributes')
+            ? (array) $product->get_variation_attributes() : [];
+        return (bool) $cart->add_to_cart($parentId, $qty, $product->get_id(), $attributes);
+    }
+    if ((string) $product->get_meta('_molavi_variant_group_key', true) !== ''
+        && (string) $product->get_meta('_molavi_variant_label', true) === '') {
+        return false; // a parent is ordered through its variations
     }
     return (bool) $cart->add_to_cart($product->get_id(), $qty);
 }

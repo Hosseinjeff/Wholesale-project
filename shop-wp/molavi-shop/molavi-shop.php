@@ -17,6 +17,7 @@ if (is_readable($molavi_runtime_config)) {
 }
 
 require_once __DIR__ . '/includes/pricing.php';
+require_once __DIR__ . '/includes/variants.php';
 require_once __DIR__ . '/includes/sync.php';
 require_once __DIR__ . '/includes/discount-policy.php';
 require_once __DIR__ . '/includes/reference-decisions.php';
@@ -333,6 +334,32 @@ add_filter('woocommerce_add_to_cart_quantity', static function (int $quantity, i
 add_filter('woocommerce_get_price_html', static function (string $html, $product): string {
     if (!$product instanceof WC_Product) {
         return $html;
+    }
+    // Variant parent: shared price once, or «از X تا Y» when variant
+    // prices differ. Per-variant prices live on the variations.
+    if ((string) $product->get_meta('_molavi_variant_group_key', true) !== ''
+        && (string) $product->get_meta('_molavi_variant_label', true) === '') {
+        $units = [];
+        $shelves = [];
+        foreach (molavi_variant_sellable($product) as $variation) {
+            $units[] = (int) molavi_price_for_product($variation)['price'];
+            $shelves[] = (int) molavi_curve($variation)['shelf'];
+        }
+        if ($units === []) {
+            return '<span class="molavi-public-price"><span class="molavi-public-fixed">ناموجود</span></span>';
+        }
+        $markup = '<span class="molavi-public-price">';
+        if (min($units) !== max($units)) {
+            $markup .= '<span class="molavi-public-current">از ' . esc_html(molavi_toman(min($units)))
+                . ' تا ' . esc_html(molavi_toman(max($units))) . '</span>';
+        } else {
+            if ($shelves && count(array_unique($shelves)) === 1 && $shelves[0] > $units[0]) {
+                $markup .= '<span class="molavi-public-reference">قیمت مصرف <del>'
+                    . esc_html(molavi_toman($shelves[0])) . '</del></span>';
+            }
+            $markup .= '<span class="molavi-public-current">' . esc_html(molavi_toman($units[0])) . '</span>';
+        }
+        return $markup . '</span>';
     }
     $curve = molavi_curve($product);
     $map = molavi_catalog_map();

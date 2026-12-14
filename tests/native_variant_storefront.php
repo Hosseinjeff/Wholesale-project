@@ -1,0 +1,581 @@
+<?php
+/** Variant storefront harness (2026-12-14) — system-wide variant
+ * projection, cart/order line identity, storefront card/table.
+ * Synthetic runtime: no WordPress database, network or order writes.
+ * Run: php tests/native_variant_storefront.php (staging host; no PHP on VM)
+ *
+ * Covers: same-price family, different-price family (آلوورا sizes),
+ * stale variant disabled with siblings sellable, no-photo variation
+ * held (absent when unadmitted, disabled when admitted, shared post
+ * photo settles the group), multi-variant one add + sequential second
+ * add, pack split per variant line, duplicate labels flagged never
+ * hidden, restore-list with variations, absent variation retained. */
+declare(strict_types=1);
+define('ABSPATH', '/synthetic/');
+define('DAY_IN_SECONDS', 86400);
+$GLOBALS['filters'] = [];
+$GLOBALS['transients'] = [];
+$GLOBALS['options'] = [];
+$GLOBALS['products'] = [];
+$GLOBALS['next_id'] = 100;
+$GLOBALS['thumbs'] = [];
+$GLOBALS['postmeta'] = [];
+$count = 0;
+function check($actual, $expected, $label) {
+    global $count;
+    $count++;
+    if ($actual !== $expected) {
+        throw new RuntimeException('FAIL ' . $label . ' — actual: '
+            . json_encode($actual, JSON_UNESCAPED_UNICODE)
+            . ' expected: ' . json_encode($expected, JSON_UNESCAPED_UNICODE));
+    }
+    echo "PASS $label\n";
+}
+function check_true($actual, $label) { check((bool) $actual, true, $label); }
+
+function add_action($key, $callback, $priority = 10, $accepted = 1) { $GLOBALS['filters'][$key][] = $callback; }
+function add_filter($key, $callback, $priority = 10, $accepted = 1) { add_action($key, $callback, $priority, $accepted); }
+function is_admin() { return false; }
+function wp_doing_ajax() { return false; }
+function is_user_logged_in() { return false; }
+function get_current_user_id() { return 0; }
+function get_option($key, $default = false) { return $GLOBALS['options'][$key] ?? $default; }
+function update_option($key, $value, $autoload = false) { $GLOBALS['options'][$key] = $value; return true; }
+function add_option($key, $value, $a = '', $b = false) {
+    if (isset($GLOBALS['options'][$key])) return false;
+    $GLOBALS['options'][$key] = $value;
+    return true;
+}
+function delete_option($key) { unset($GLOBALS['options'][$key]); return true; }
+function get_transient($key) { return $GLOBALS['transients'][$key] ?? false; }
+function set_transient($key, $value, $ttl = 0) { $GLOBALS['transients'][$key] = $value; return true; }
+function delete_transient($key) { unset($GLOBALS['transients'][$key]); return true; }
+function get_post_meta($id, $key, $single = true) {
+    $product = $GLOBALS['products'][(int) $id] ?? null;
+    if ($product && array_key_exists($key, $product->meta)) return $product->meta[$key];
+    return $GLOBALS['postmeta'][(int) $id][$key] ?? '';
+}
+function update_post_meta($id, $key, $value) {
+    $GLOBALS['postmeta'][(int) $id][$key] = $value;
+    $product = $GLOBALS['products'][(int) $id] ?? null;
+    if ($product) $product->meta[$key] = $value;
+    return true;
+}
+function delete_post_meta($id, $key) {
+    unset($GLOBALS['postmeta'][(int) $id][$key]);
+    $product = $GLOBALS['products'][(int) $id] ?? null;
+    if ($product) unset($product->meta[$key]);
+    return true;
+}
+function get_post_thumbnail_id($id) { return (int) ($GLOBALS['thumbs'][(int) $id] ?? 0); }
+function set_post_thumbnail($id, $attach) { $GLOBALS['thumbs'][(int) $id] = (int) $attach; return true; }
+function wp_attachment_is_image($id) { return in_array((int) $id, [88, 89, 90], true); }
+function wp_get_attachment_image_url($id, $size = '') { return (int) $id > 0 ? 'http://molavi.test/img-' . (int) $id . '.jpg' : false; }
+function wc_placeholder_img_src($size = '') { return 'http://molavi.test/placeholder.svg'; }
+function get_the_title($id) { return $GLOBALS['products'][(int) $id]->name ?? ''; }
+function get_posts($args = []) {
+    $types = (array) ($args['post_type'] ?? 'product');
+    $statuses = (array) ($args['post_status'] ?? ['publish']);
+    $ids = [];
+    foreach ($GLOBALS['products'] as $id => $product) {
+        $postType = $product->type === 'variation' ? 'product_variation' : 'product';
+        if (in_array($postType, $types, true) && in_array($product->status, $statuses, true)) {
+            $ids[] = $id;
+        }
+    }
+    sort($ids);
+    return $ids;
+}
+function wc_get_products($args = []) {
+    $statuses = (array) ($args['status'] ?? 'publish');
+    $out = [];
+    foreach ($GLOBALS['products'] as $id => $product) {
+        if ($product->type === 'variation') continue;
+        if (!in_array($product->status, $statuses, true)) continue;
+        $out[] = ($args['return'] ?? '') === 'ids' ? $id : $product;
+    }
+    return $out;
+}
+function wc_get_product($id) { return $GLOBALS['products'][(int) $id] ?? null; }
+function wp_strip_all_tags($text) { return strip_tags((string) $text); }
+function sanitize_text_field($text) { return strip_tags((string) $text); }
+function wp_unslash($value) { return $value; }
+function absint($n) { return abs((int) $n); }
+function esc_html($s) { return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8'); }
+function esc_attr($s) { return esc_html($s); }
+function esc_url($s) { return esc_html($s); }
+function esc_url_raw($url, $schemes = []) { return (string) $url; }
+function wp_kses_post($s) { return $s; }
+function wp_parse_url($url) { return parse_url((string) $url) ?: []; }
+function wp_json_encode($v) { return json_encode($v, JSON_UNESCAPED_UNICODE); }
+function status_header($code) {}
+function nocache_headers() {}
+function home_url($path = '/') { return 'http://molavi.test' . $path; }
+function wc_get_page_permalink($name) { return home_url('/' . $name . '/'); }
+function wc_get_checkout_url() { return home_url('/checkout/'); }
+function get_woocommerce_currency() { return 'IRT'; }
+function check_ajax_referer($action, $field) {
+    if (($_POST[$field] ?? '') !== 'test-nonce') throw new RuntimeException('invalid nonce');
+}
+class Reply extends Exception {
+    public $data; public $success;
+    function __construct($data, $success) { $this->data = $data; $this->success = $success; }
+}
+function wp_send_json_success($data) { throw new Reply($data, true); }
+function wp_send_json_error($data, $status = 400) { throw new Reply($data, false); }
+function molavi_legacy_config(): array { return ['notify_secret' => str_repeat('s', 40)]; }
+function molavi_product_min($p) { return molavi_profile_order_unit($p, molavi_buyer_type()); }
+function molavi_digits($s) {
+    return strtr((string) $s, ['0'=>'۰','1'=>'۱','2'=>'۲','3'=>'۳','4'=>'۴','5'=>'۵','6'=>'۶','7'=>'۷','8'=>'۸','9'=>'۹',','=>'٬']);
+}
+function molavi_is_storefront_request(): bool { return false; }
+function is_product() { return false; }
+function get_queried_object_id() { return 0; }
+
+class WC_Product_Attribute {
+    public $name = ''; public $options = []; public $position = 0;
+    public $visible = true; public $variation = false;
+    function set_name($v) { $this->name = $v; }
+    function get_name() { return $this->name; }
+    function set_options($v) { $this->options = $v; }
+    function get_options() { return $this->options; }
+    function set_position($v) { $this->position = $v; }
+    function set_visible($v) { $this->visible = $v; }
+    function set_variation($v) { $this->variation = $v; }
+}
+class WC_Product {
+    public $id = 0; public $name = ''; public $type = 'simple';
+    public $status = 'draft'; public $visibility = 'hidden';
+    public $regular = ''; public $sale = ''; public $price = '';
+    public $image_id = 0; public $stock = 'outofstock';
+    public $short = ''; public $sku = ''; public $meta = [];
+    public $parent_id = 0; public $attributes = [];
+    function get_id() { return (int) $this->id; }
+    function get_name($ctx = 'view') { return $this->name; }
+    function set_name($v) { $this->name = (string) $v; }
+    function get_type() { return $this->type; }
+    function is_type($type) { return $this->type === $type; }
+    function get_status() { return $this->status; }
+    function set_status($v) { $this->status = (string) $v; }
+    function get_catalog_visibility() { return $this->visibility; }
+    function set_catalog_visibility($v) { $this->visibility = (string) $v; }
+    function get_regular_price($ctx = 'view') { return $this->regular; }
+    function set_regular_price($v) { $this->regular = (string) $v; }
+    function get_sale_price($ctx = 'view') { return $this->sale; }
+    function set_sale_price($v) { $this->sale = (string) $v; }
+    function get_price() { return $this->price !== '' ? $this->price : ($this->sale !== '' ? $this->sale : $this->regular); }
+    function set_price($v) { $this->price = (string) $v; }
+    function get_image_id($ctx = 'view') {
+        if ($this->image_id > 0) return $this->image_id;
+        return (int) get_post_thumbnail_id($this->id);
+    }
+    function set_image_id($v) { $this->image_id = (int) $v; if ((int) $v > 0) set_post_thumbnail($this->id, (int) $v); }
+    function get_stock_status($ctx = 'view') { return $this->stock; }
+    function set_stock_status($v) { $this->stock = (string) $v; }
+    function is_in_stock() { return $this->stock === 'instock'; }
+    function get_short_description($ctx = 'view') { return $this->short; }
+    function set_short_description($v) { $this->short = (string) $v; }
+    function get_sku($ctx = 'view') { return $this->sku; }
+    function set_sku($v) {
+        foreach ($GLOBALS['products'] as $other) {
+            if ($other !== $this && $v !== '' && $other->sku === (string) $v) {
+                throw new RuntimeException('duplicate sku');
+            }
+        }
+        $this->sku = (string) $v;
+    }
+    function get_meta($key, $single = true) { return $this->meta[$key] ?? ''; }
+    function update_meta_data($key, $value) { $this->meta[$key] = $value; }
+    function delete_meta_data($key) { unset($this->meta[$key]); }
+    function get_parent_id() { return (int) $this->parent_id; }
+    function set_parent_id($v) { $this->parent_id = (int) $v; }
+    function set_attributes($attrs) {
+        if ($this->type === 'variation') {
+            $this->attributes = [];
+            foreach ((array) $attrs as $name => $value) {
+                $this->attributes['attribute_' . $name] = $value;
+            }
+        } else {
+            $this->attributes = (array) $attrs;
+        }
+    }
+    function get_attributes() { return $this->attributes; }
+    function get_variation_attributes() { return $this->type === 'variation' ? $this->attributes : []; }
+    function get_children() {
+        $ids = [];
+        foreach ($GLOBALS['products'] as $id => $product) {
+            if ($product->type === 'variation' && $product->parent_id === $this->id) $ids[] = $id;
+        }
+        sort($ids);
+        return $ids;
+    }
+    function is_purchasable() {
+        $purchasable = $this->status === 'publish'
+            && ($this->type === 'variable' ? $this->get_children() !== [] : $this->get_price() !== '');
+        foreach ($GLOBALS['filters']['woocommerce_is_purchasable'] ?? [] as $filter) {
+            $purchasable = $filter($purchasable, $this);
+        }
+        return (bool) $purchasable;
+    }
+    function get_date_created() { return new DateTime('2026-12-01'); }
+    function get_image($size, $attrs = []) {
+        $src = $this->get_image_id() > 0 ? 'http://molavi.test/img-' . $this->get_image_id() . '.jpg'
+            : 'http://molavi.test/placeholder.svg';
+        return '<img src="' . $src . '" alt="' . esc_attr($attrs['alt'] ?? $this->name) . '">';
+    }
+    function get_permalink() { return home_url('/product/' . $this->id . '/'); }
+    function get_slug() { return 'product-' . $this->id; }
+    function save() {
+        if ($this->id <= 0) {
+            $this->id = $GLOBALS['next_id']++;
+        }
+        $GLOBALS['products'][$this->id] = $this;
+        if ($this->image_id > 0) set_post_thumbnail($this->id, $this->image_id);
+        foreach ($this->meta as $key => $value) {
+            $GLOBALS['postmeta'][$this->id][$key] = $value;
+        }
+        return $this->id;
+    }
+}
+class WC_Product_Simple extends WC_Product { public $type = 'simple'; }
+class WC_Product_Variation extends WC_Product { public $type = 'variation'; }
+class WC_Product_Variable extends WC_Product {
+    public $type = 'variable';
+    function sync_stock_status() {
+        foreach ($this->get_children() as $childId) {
+            if ($GLOBALS['products'][$childId]->is_in_stock()) {
+                $this->stock = 'instock';
+                return;
+            }
+        }
+        $this->stock = 'outofstock';
+    }
+    public static function sync($product, $save = true) {
+        $prices = [];
+        foreach ($product->get_children() as $childId) {
+            $child = $GLOBALS['products'][$childId];
+            if ($child->status === 'publish' && $child->get_regular_price('edit') !== '') {
+                $prices[] = (int) $child->get_regular_price('edit');
+            }
+        }
+        if ($prices) {
+            $product->regular = (string) min($prices);
+            $product->price = (string) min($prices);
+        }
+        if ($save) $product->save();
+        return $product;
+    }
+}
+class WC_Cart {
+    public $lines = [];
+    function get_cart() { return $this->lines; }
+    function calculate_totals() {
+        foreach ($GLOBALS['filters']['woocommerce_before_calculate_totals'] ?? [] as $filter) {
+            $filter($this);
+        }
+    }
+    function set_quantity($key, $qty, $refresh = false) {
+        if (!isset($this->lines[$key])) return false;
+        if ($qty < 1) { unset($this->lines[$key]); return true; }
+        $this->lines[$key]['quantity'] = $qty;
+        return true;
+    }
+    function set_cart_contents($lines) { $this->lines = $lines; }
+    function remove_cart_item($key) { unset($this->lines[$key]); return true; }
+    function add_to_cart($id, $qty, $variationId = 0, $attributes = []) {
+        $lineId = $variationId > 0 ? $variationId : $id;
+        $product = wc_get_product($lineId);
+        if (!$product) return false;
+        $key = $id . ':' . $variationId;
+        if (isset($this->lines[$key])) {
+            $this->lines[$key]['quantity'] += $qty;
+        } else {
+            $this->lines[$key] = ['product_id' => $id, 'variation_id' => $variationId,
+                'quantity' => $qty, 'data' => $product, 'variation' => $attributes];
+        }
+        return $key;
+    }
+    function get_cart_hash() { return md5(json_encode(array_keys($this->lines))); }
+}
+class FakeSession {
+    public $buyer = 'household'; public $values = [];
+    function get($key, $default = null) {
+        return $key === 'molavi_buyer_type' ? $this->buyer : ($this->values[$key] ?? $default);
+    }
+    function set($key, $value) { $this->values[$key] = $value; }
+}
+$wc = (object) ['cart' => new WC_Cart(), 'session' => new FakeSession()];
+function WC() { global $wc; return $wc; }
+
+require __DIR__ . '/../shop-wp/molavi-shop/includes/pricing.php';
+require __DIR__ . '/../shop-wp/molavi-shop/includes/sync.php';
+require __DIR__ . '/../shop-wp/molavi-shop/includes/storefront-renderer.php';
+require __DIR__ . '/../shop-wp/molavi-shop/includes/storefront-catalog.php';
+require __DIR__ . '/../shop-wp/molavi-shop/includes/customer-experience.php';
+
+$rowSeq = 0;
+function row(array $overrides = []): array {
+    global $rowSeq;
+    $rowSeq++;
+    return array_merge([
+        'id' => sprintf('%012x', $rowSeq),
+        'name' => 'کالای نمونه',
+        'supplier' => 'بنکدار جوان',
+        'channel' => '@bonakdarjavan',
+        'packaging' => 'کارتن ۱۲ عددی',
+        'category' => 'نوشیدنی',
+        'sale' => 55000,
+        'shelf' => 100000,
+        'min' => 3,
+        'pack_size' => 12,
+        'image_file_id' => 'goodfile' . sprintf('%02d', $rowSeq),
+        'market_image_id' => 88,
+        'status' => 'sell',
+        'supplier_availability' => 'instock',
+        'source_record_id' => 'prod-' . $rowSeq,
+        'supplier_price_state' => 'current',
+        'supplier_price_verified_at' => gmdate('c'),
+        'sale_offer_expires_at' => time() + 7 * 86400,
+    ], $overrides);
+}
+function apply(array $rows, bool $complete = false): array {
+    $result = molavi_apply_catalog(['products' => $rows, 'catalog_complete' => $complete], true);
+    if (empty($result['ok'])) {
+        throw new RuntimeException('apply failed: ' . json_encode($result, JSON_UNESCAPED_UNICODE));
+    }
+    molavi_forget_catalog();
+    \Molavi\Elementor\molavi_invalidate_public_index();
+    return $result;
+}
+function parents(): array {
+    return array_values(array_filter($GLOBALS['products'],
+        static fn($p) => $p->type === 'variable'));
+}
+function variationsOf(int $parentId): array {
+    return array_map(static fn($id) => $GLOBALS['products'][$id],
+        $GLOBALS['products'][$parentId]->get_children());
+}
+function variationByLabel(int $parentId, string $label) {
+    foreach (variationsOf($parentId) as $variation) {
+        if ((string) $variation->get_meta('_molavi_variant_label', true) === $label) return $variation;
+    }
+    return null;
+}
+
+/* Grouping derivation (pure) */
+$groups = molavi_variant_groups([
+    molavi_clean_product(row(['name' => 'آبمیوه موکوکوکو طعم انبه', 'variation_type' => 'انبه'])),
+    molavi_clean_product(row(['name' => 'آبمیوه موکوکوکو هلو', 'variation_type' => 'هلو'])),
+    molavi_clean_product(row(['name' => 'آدامس کیکس در ۴ طعم جور'])),
+    molavi_clean_product(row(['name' => 'شیرنارگیل در ۶ طعم'])),
+]);
+check(count($groups['groups']), 1, 'marker + bare-label rows group; جور/unnamed never group');
+$sheetGroups = molavi_variant_groups([
+    molavi_clean_product(row(['name' => 'چای شهرزاد عطری', 'variant_group_id' => 'g1',
+        'base_name' => 'چای شهرزاد', 'variant_kind' => 'نوع', 'variant_label' => 'عطری', 'price_mode' => 'per_variant'])),
+    molavi_clean_product(row(['name' => 'چای شهرزاد ساده', 'variant_group_id' => 'g1',
+        'base_name' => 'چای دیگر', 'variant_kind' => 'نوع', 'variant_label' => 'ساده', 'price_mode' => 'per_variant'])),
+]);
+check(count($sheetGroups['groups']), 0, 'sheet group with disagreeing base refuses (owner review)');
+
+/* Same-price family with migration of existing simples */
+$mangoRow = row(['name' => 'آبمیوه شیشه‌ای موکوکوکو طعم انبه', 'variation_type' => 'انبه',
+    'source_record_id' => 'moko-mango']);
+$peachRow = row(['name' => 'آبمیوه شیشه‌ای موکوکوکو طعم هلو', 'variation_type' => 'هلو',
+    'source_record_id' => 'moko-peach']);
+$berryRow = row(['name' => 'آبمیوه شیشه‌ای موکوکوکو طعم توت فرنگی', 'variation_type' => 'توت فرنگی',
+    'source_record_id' => 'moko-berry']);
+apply([$mangoRow]);
+apply([$peachRow]);
+$oldSimples = array_values(array_filter($GLOBALS['products'], static fn($p) => $p->type === 'simple'));
+check(count($oldSimples), 2, 'two simples before family projection');
+$oldMango = $oldSimples[0];
+$oldRegular = (string) $oldMango->get_regular_price('edit');
+$oldSale = (string) $oldMango->get_sale_price('edit');
+$result = apply([$mangoRow, $peachRow, $berryRow], true);
+check(count(parents()), 1, 'same-price family: one variable parent');
+$parent = parents()[0];
+check($parent->get_name(), 'آبمیوه شیشه‌ای موکوکوکو', 'parent base name');
+check((string) $parent->get_meta('_molavi_variant_kind', true), 'طعم', 'parent kind');
+check($parent->get_status(), 'publish', 'parent visible with sellable variations');
+check(count(variationsOf($parent->get_id())), 3, 'three variations');
+$mango = variationByLabel($parent->get_id(), 'انبه');
+check((string) $mango->get_regular_price('edit'), $oldRegular, 'variation regular byte-equal at migration');
+check((string) $mango->get_sale_price('edit'), $oldSale, 'variation sale byte-equal at migration');
+check($oldMango->get_status(), 'draft', 'old simple draft after migration');
+check($oldMango->get_catalog_visibility(), 'hidden', 'old simple hidden after migration');
+check((int) $oldMango->get_meta('_molavi_migrated_variation_id', true), $mango->get_id(),
+    'old simple points at migrated variation');
+check(count($result['variant_groups'][0]['migrated_simples']), 2, 'migration receipt lists old simples');
+$attribute = $parent->get_attributes()[0];
+check($attribute->get_name(), 'طعم', 'local attribute name is kind');
+check($attribute->get_options(), ['انبه', 'هلو', 'توت فرنگی'], 'attribute options are labels');
+
+/* Storefront: one card, chips, shared price once, no per-row price */
+$quote = molavi_quote();
+ob_start();
+\Molavi\Elementor\molavi_render_storefront_card($parent, $quote);
+$card = (string) ob_get_clean();
+check(substr_count($card, 'data-molavi-variant-card'), 1, 'one card per family');
+check(substr_count($card, 'data-molavi-variant-chip'), 3, 'three chips');
+check_true(str_contains($card, 'انتخاب طعم و تعداد'), 'expand button names kind');
+check_true(!str_contains($card, 'data-molavi-variant-price>'), 'shared price: no per-row price');
+check_true(str_contains($card, 'data-molavi-variant-add'), 'one add-to-cart for all rows');
+$page = \Molavi\Elementor\molavi_storefront_catalog_page();
+check($page['total'], 1, 'catalog index lists family once');
+
+/* Cart: multi-variant add, sequential add, pack split per variant */
+$peach = variationByLabel($parent->get_id(), 'هلو');
+check_true(molavi_set_cart_qty($mango->get_id(), 3), 'add mango variation');
+check_true(molavi_set_cart_qty($peach->get_id(), 3), 'add peach variation in same cart');
+check(molavi_cart_qty($parent->get_id()), 6, 'parent cart qty sums variant lines');
+check(molavi_cart_qty($mango->get_id()), 3, 'variation cart qty is its own line');
+$quote = molavi_quote();
+check($quote['qtys'][(string) $mango->get_id()], 3, 'quote qtys keyed by variation');
+check_true(isset($quote['units'][(string) $peach->get_id()]), 'quote units keyed by variation');
+check($quote['kinds'], 2, 'two cart kinds for two variants');
+// Sequential: add more of the same variant after the first add.
+check_true(molavi_set_cart_qty($mango->get_id(), 6), 'sequential second add same variant');
+check(molavi_cart_qty($mango->get_id()), 6, 'sequential add accumulates');
+// Pack split per variant: full pack of one flavour does not make the
+// other flavour a full pack (2 انبه + 1 هلو is not a split of 3).
+molavi_set_cart_qty($mango->get_id(), 12);
+molavi_set_cart_qty($peach->get_id(), 3);
+$quote = molavi_quote();
+$fullPacks = (array) $quote['full_pack_sizes'];
+check_true(isset($fullPacks[(string) $mango->get_id()]), 'full pack on mango line');
+check_true(!isset($fullPacks[(string) $peach->get_id()]), 'pack split is per variant line');
+WC()->cart->calculate_totals();
+foreach (WC()->cart->get_cart() as $line) {
+    check_true((int) $line['variation_id'] > 0, 'cart line carries variation_id');
+    check((int) $line['product_id'], $parent->get_id(), 'cart line product is parent');
+}
+// Restore-list accepts variations and retired old simples.
+$_POST = ['nonce' => 'test-nonce', 'request_id' => str_repeat('b', 32), 'mode' => 'replace',
+    'items' => json_encode([(string) $oldMango->get_id() => 3,
+        (string) variationByLabel($parent->get_id(), 'توت فرنگی')->get_id() => 3])];
+try {
+    molavi_restore_shopping_list();
+    check_true(false, 'restore replies');
+} catch (Reply $reply) {
+    check_true($reply->success, 'restore-list accepts variation + migrated simple');
+}
+check(molavi_cart_qty($mango->get_id()), 3, 'restore resolved old simple to variation');
+check(molavi_cart_qty($peach->get_id()), 0, 'restore replace removed unplanned variant line');
+WC()->cart->set_cart_contents([]);
+
+/* Different-price family: آلوورا sizes */
+$aloeRows = [
+    row(['name' => 'نوشیدنی آلوورا', 'volume' => '1.5 لیتر', 'sale' => 105000, 'shelf' => 160000,
+        'source_record_id' => 'aloe-big']),
+    row(['name' => 'نوشیدنی آلوورا', 'volume' => '500 میل', 'sale' => 60000, 'shelf' => 90000,
+        'source_record_id' => 'aloe-mid']),
+    row(['name' => 'نوشیدنی آلوورا', 'volume' => '250 میل', 'sale' => 50000, 'shelf' => 75000,
+        'source_record_id' => 'aloe-small']),
+];
+apply($aloeRows);
+check(count(parents()), 2, 'size family becomes second parent');
+$aloe = parents()[1];
+check((string) $aloe->get_meta('_molavi_variant_kind', true), 'سایز', 'size kind');
+check(count(variationsOf($aloe->get_id())), 3, 'three size variations');
+$quote = molavi_quote();
+ob_start();
+\Molavi\Elementor\molavi_render_storefront_card($aloe, $quote);
+$aloeCard = (string) ob_get_clean();
+check_true(str_contains($aloeCard, 'از '), 'different prices show range از X تا Y');
+check(substr_count($aloeCard, 'data-molavi-variant-price>'), 3, 'per-row prices when they differ');
+
+/* Stale variant disabled, siblings sellable; then all stale hides parent */
+$staleMango = $mangoRow;
+$staleMango['status'] = 'hold';
+$staleMango['supplier_price_state'] = 'blocked';
+apply([$staleMango, $peachRow, $berryRow]);
+$mango = variationByLabel($parent->get_id(), 'انبه');
+check((string) $mango->get_meta('_molavi_catalog_state', true), 'hold', 'stale variation held');
+check((string) $mango->get_meta('_molavi_variant_hold_reason', true), 'stale', 'stale reason recorded');
+check($mango->get_stock_status(), 'outofstock', 'stale variation out of stock');
+check_true(!$mango->is_purchasable(), 'stale variation not purchasable');
+check_true(variationByLabel($parent->get_id(), 'هلو')->is_purchasable(), 'sibling still sellable');
+check($parent->get_status(), 'publish', 'parent visible while a sibling sells');
+$quote = molavi_quote();
+ob_start();
+molavi_render_variant_table($parent, $quote, true);
+$table = (string) ob_get_clean();
+check_true(str_contains($table, 'قیمت این طعم در حال بررسی است'), 'disabled row shows reason');
+$holdAll = array_map(static function ($r) { $r['status'] = 'hold'; return $r; },
+    [$mangoRow, $peachRow, $berryRow]);
+apply($holdAll);
+check($parent->get_status(), 'draft', 'parent hidden when no sellable variation');
+check(count(variationsOf($parent->get_id())), 3, 'variations retained, never deleted');
+apply([$mangoRow, $peachRow, $berryRow]);
+check($parent->get_status(), 'publish', 'parent returns when variants sell again');
+
+/* No-photo variation: unadmitted absent, admitted disabled, shared settles */
+$teaRows = [
+    row(['name' => 'چای شهرزاد طعم عطری', 'variation_type' => 'عطری', 'source_record_id' => 'tea-aromatic']),
+    row(['name' => 'چای شهرزاد طعم ساده', 'variation_type' => 'ساده', 'source_record_id' => 'tea-plain',
+        'image_file_id' => '', 'market_image_id' => 0]),
+];
+$result = apply($teaRows);
+$tea = parents()[2];
+check(count(variationsOf($tea->get_id())), 1, 'no-photo unadmitted variant absent');
+check($result['variant_groups'][0]['absent'][0]['reason'], 'no_image', 'absent reason is no_image');
+$teaPlainSell = $teaRows[1];
+$teaPlainSell['market_image_id'] = 89;
+apply([$teaRows[0], $teaPlainSell]);
+check(count(variationsOf($tea->get_id())), 2, 'variant admitted once it has a picture');
+$teaPlainDead = $teaPlainSell;
+$teaPlainDead['market_image_id'] = 0;
+$teaPlainDead['image_file_id'] = 'deadfile99';
+$GLOBALS['options']['molavi_dead_image_files'] = ['deadfile99'];
+// Remove its attached picture so the dead source file is the only claim.
+$plain = variationByLabel($tea->get_id(), 'ساده');
+$plain->image_id = 0;
+unset($GLOBALS['thumbs'][$plain->get_id()]);
+apply([$teaRows[0], $teaPlainDead]);
+$plain = variationByLabel($tea->get_id(), 'ساده');
+check((string) $plain->get_meta('_molavi_variant_hold_reason', true), 'dead_image',
+    'admitted no-photo variation disabled with reason');
+check_true(variationByLabel($tea->get_id(), 'عطری')->is_purchasable(), 'tea sibling sellable');
+$GLOBALS['options']['molavi_dead_image_files'] = [];
+// Shared post photo settles the group.
+$sharedRows = [
+    row(['name' => 'آبمیوه سون طعم انبه', 'variation_type' => 'انبه', 'source_record_id' => 'soon-mango',
+        'image_file_id' => 'sharedfile1', 'market_image_id' => 90]),
+    row(['name' => 'آبمیوه سون طعم هلو', 'variation_type' => 'هلو', 'source_record_id' => 'soon-peach',
+        'image_file_id' => 'sharedfile1', 'market_image_id' => 0]),
+];
+apply($sharedRows);
+$soon = parents()[3];
+check(count(variationsOf($soon->get_id())), 2, 'shared post photo settles both variants');
+check_true(molavi_product_has_featured_image(variationByLabel($soon->get_id(), 'هلو')->get_id()),
+    'shared attachment copied to sibling variation');
+
+/* Duplicate labels flagged, never hidden */
+$dupRows = [
+    row(['name' => 'نوشیدنی ایکس طعم انبه', 'variation_type' => 'انبه', 'source_record_id' => 'x-mango-1']),
+    row(['name' => 'نوشیدنی ایکس طعم انبه', 'variation_type' => 'انبه', 'source_record_id' => 'x-mango-2']),
+    row(['name' => 'نوشیدنی ایکس طعم هلو', 'variation_type' => 'هلو', 'source_record_id' => 'x-peach']),
+];
+$result = apply($dupRows);
+$x = parents()[4];
+check(count(variationsOf($x->get_id())), 3, 'duplicate label rows both kept as variations');
+check($result['variant_groups'][0]['duplicate_labels'], ['انبه'], 'duplicate label flagged in report');
+$quote = molavi_quote();
+ob_start();
+molavi_render_variant_table($x, $quote, true);
+check_true(str_contains((string) ob_get_clean(), 'تکراری'), 'duplicate flagged in table');
+
+/* Absent variation on catalog_complete: draft, never deleted */
+apply([$dupRows[0], $dupRows[2]], true);
+$absent = null;
+foreach (variationsOf($x->get_id()) as $variation) {
+    if ((string) $variation->get_meta('_molavi_supplier_offer_id', true) === 'x-mango-2') {
+        $absent = $variation;
+    }
+}
+check_true($absent !== null, 'absent variation still exists');
+check($absent->get_status(), 'draft', 'absent variation draft');
+check($absent->get_stock_status(), 'outofstock', 'absent variation out of stock');
+
+echo "VARIANT_STOREFRONT PASS $count checks\n";

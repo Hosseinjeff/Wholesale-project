@@ -89,6 +89,188 @@
         showStatus("برای ادامه، تعداد کالاهای مشخص‌شده را با گام سفارش هماهنگ کنید.");
     });
 
+// ---- Variant families: chips + expandable multi-variant table ----
+    // One add-to-cart adds every row with qty > 0; steppers then reset
+    // and in-cart badges show what is in the cart, so another variant
+    // (or more of the same) can be added immediately (sequential).
+    function variantRowUnit(row, quote) {
+        var units = (quote && quote.units) || lastQuote.units || {};
+        var id = row.getAttribute("data-product");
+        if (units[id] != null) return Number(units[id]) || 0;
+        return Number(row.getAttribute("data-unit")) || 0;
+    }
+    function variantTableTotals(table, quote) {
+        var totalQty = 0;
+        var totalPrice = 0;
+        table.querySelectorAll("[data-molavi-variant-row]").forEach(function (row) {
+            var input = row.querySelector("[data-molavi-variant-qty]");
+            var qty = input ? Math.max(0, Number(input.value) || 0) : 0;
+            var lineTotal = row.querySelector("[data-molavi-variant-line-total]");
+            if (lineTotal) {
+                lineTotal.hidden = qty < 1;
+                if (qty > 0) lineTotal.textContent = toman(variantRowUnit(row, quote) * qty);
+            }
+            totalQty += qty;
+            totalPrice += variantRowUnit(row, quote) * qty;
+        });
+        var totalNode = table.querySelector("[data-molavi-variant-total]");
+        if (totalNode) {
+            totalNode.hidden = totalQty < 1;
+            if (totalQty > 0) {
+                totalNode.textContent = digits(totalQty) + " عدد · " + toman(totalPrice);
+            }
+        }
+        var add = table.querySelector("[data-molavi-variant-add]");
+        if (add) add.disabled = totalQty < 1;
+        return totalQty;
+    }
+    function paintVariantTables(quote) {
+        var counts = (quote && quote.qtys) || qtys;
+        document.querySelectorAll("[data-molavi-variant-table]").forEach(function (table) {
+            var units = [];
+            table.querySelectorAll("[data-molavi-variant-row]").forEach(function (row) {
+                var id = row.getAttribute("data-product");
+                var step = buyerType === "shop"
+                    ? Number(row.getAttribute("data-shop-step")) || 1
+                    : Number(row.getAttribute("data-household-step")) || 1;
+                row.setAttribute("data-step", String(step));
+                var input = row.querySelector("[data-molavi-variant-qty]");
+                if (input) input.step = String(step);
+                var unit = variantRowUnit(row, quote);
+                if (!row.classList.contains("is-disabled") && unit > 0) units.push(unit);
+                var priceNode = row.querySelector("[data-molavi-variant-price]");
+                if (priceNode && unit > 0) priceNode.textContent = toman(unit);
+                var badge = row.querySelector("[data-molavi-variant-incart]");
+                var inCart = Number(counts[id] || 0);
+                if (badge) {
+                    badge.hidden = inCart < 1;
+                    if (inCart > 0) badge.textContent = "در سبد: " + digits(inCart);
+                }
+            });
+            variantTableTotals(table, quote);
+            // Price line: selected variant price, else shared once or range.
+            var parentId = table.getAttribute("data-parent");
+            var scope = table.closest("[data-molavi-card]") || document;
+            var priceText = scope.querySelector(
+                '[data-molavi-variant-price-line][data-parent="' + cssEscape(parentId) + '"] [data-molavi-variant-price-text]');
+            if (priceText && units.length) {
+                var selectedId = table.getAttribute("data-selected-variation");
+                var selectedRow = selectedId
+                    ? table.querySelector('[data-molavi-variant-row][data-product="' + cssEscape(selectedId) + '"]')
+                    : null;
+                if (selectedRow && !selectedRow.classList.contains("is-disabled")) {
+                    priceText.textContent = toman(variantRowUnit(selectedRow, quote));
+                } else if (Math.min.apply(null, units) !== Math.max.apply(null, units)) {
+                    priceText.textContent = "از " + toman(Math.min.apply(null, units))
+                        + " تا " + toman(Math.max.apply(null, units));
+                } else {
+                    priceText.textContent = toman(units[0]);
+                }
+            }
+        });
+        document.querySelectorAll("[data-molavi-variant-chip]").forEach(function (chip) {
+            var badge = chip.querySelector("[data-molavi-variant-chip-badge]");
+            var inCart = Number(counts[chip.getAttribute("data-variation")] || 0);
+            if (badge) {
+                badge.hidden = inCart < 1;
+                if (inCart > 0) badge.textContent = "در سبد: " + digits(inCart);
+            }
+        });
+    }
+    document.addEventListener("click", function (event) {
+        var expand = event.target.closest("[data-molavi-variant-expand]");
+        if (expand) {
+            var card = expand.closest("[data-molavi-card]");
+            var table = card ? card.querySelector("[data-molavi-variant-table]") : null;
+            if (table) {
+                table.hidden = !table.hidden;
+                expand.setAttribute("aria-expanded", table.hidden ? "false" : "true");
+            }
+            return;
+        }
+        var chip = event.target.closest("[data-molavi-variant-chip]");
+        if (chip) {
+            var parentId = chip.getAttribute("data-parent");
+            var variationId = chip.getAttribute("data-variation");
+            var host = chip.closest("[data-molavi-card]") || document;
+            host.querySelectorAll("[data-molavi-variant-chip]").forEach(function (other) {
+                other.setAttribute("aria-pressed",
+                    other.getAttribute("data-variation") === variationId ? "true" : "false");
+                other.classList.toggle("is-selected",
+                    other.getAttribute("data-variation") === variationId);
+            });
+            var variantTable = host.querySelector(
+                '[data-molavi-variant-table][data-parent="' + cssEscape(parentId) + '"]');
+            if (variantTable) {
+                variantTable.hidden = false;
+                variantTable.setAttribute("data-selected-variation", variationId);
+                var expandButton = host.querySelector("[data-molavi-variant-expand]");
+                if (expandButton) expandButton.setAttribute("aria-expanded", "true");
+                variantTable.querySelectorAll("[data-molavi-variant-row]").forEach(function (row) {
+                    row.classList.toggle("is-selected",
+                        row.getAttribute("data-product") === variationId);
+                });
+                var selectedRow = variantTable.querySelector(
+                    '[data-molavi-variant-row][data-product="' + cssEscape(variationId) + '"]');
+                var imageUrl = selectedRow ? selectedRow.getAttribute("data-image") : "";
+                var photo = host.querySelector ? host.querySelector(".molavi-card-photo img") : null;
+                if (photo && imageUrl) photo.src = imageUrl;
+            }
+            paintVariantTables(lastQuote);
+            return;
+        }
+        var stepper = event.target.closest("[data-molavi-variant-step]");
+        if (stepper) {
+            var row = stepper.closest("[data-molavi-variant-row]");
+            var input = row ? row.querySelector("[data-molavi-variant-qty]") : null;
+            if (!row || !input) return;
+            var step = Math.max(1, Number(row.getAttribute("data-step")) || 1);
+            var direction = Number(stepper.getAttribute("data-molavi-variant-step")) || 0;
+            var current = Math.max(0, Number(input.value) || 0);
+            var next = direction > 0
+                ? (current < step ? step : current + step)
+                : current - step;
+            if (next < step) next = 0;
+            if (next > 999) next = Math.floor(999 / step) * step;
+            input.value = String(next);
+            var ownerTable = row.closest("[data-molavi-variant-table]");
+            if (ownerTable) variantTableTotals(ownerTable, lastQuote);
+            return;
+        }
+        var add = event.target.closest("[data-molavi-variant-add]");
+        if (add) {
+            if (buyerChanging || listRestoring || nativeCartUpdating) return;
+            var addTable = add.closest("[data-molavi-variant-table]");
+            if (!addTable) return;
+            var added = 0;
+            addTable.querySelectorAll("[data-molavi-variant-row]").forEach(function (variantRow) {
+                var qtyInput = variantRow.querySelector("[data-molavi-variant-qty]");
+                var qty = qtyInput ? Math.max(0, Number(qtyInput.value) || 0) : 0;
+                if (qty < 1) return;
+                var id = variantRow.getAttribute("data-product");
+                qtys[id] = (Number(qtys[id]) || 0) + qty;
+                added += qty;
+                if (qtyInput) qtyInput.value = "0";
+            });
+            if (!added) return;
+            showStatus("");
+            paint(localQuote());
+            sync();
+        }
+    });
+    document.addEventListener("change", function (event) {
+        var input = event.target.closest ? event.target.closest("[data-molavi-variant-qty]") : null;
+        if (!input) return;
+        var row = input.closest("[data-molavi-variant-row]");
+        var step = row ? Math.max(1, Number(row.getAttribute("data-step")) || 1) : 1;
+        var qty = Math.max(0, Number(input.value) || 0);
+        if (qty > 0 && qty % step !== 0) qty = Math.ceil(qty / step) * step;
+        if (qty > 999) qty = Math.floor(999 / step) * step;
+        input.value = String(qty);
+        var table = input.closest("[data-molavi-variant-table]");
+        if (table) variantTableTotals(table, lastQuote);
+    });
+
     function localQuote() {
         return Object.assign({}, lastQuote, {
             units: lastQuote.units || {},
@@ -444,6 +626,7 @@
             updateCardFacts(node.closest("[data-molavi-card]"), qty, row);
             updateCardControl(node, qty, row);
         });
+        paintVariantTables(quote);
         paintBasket(units, counts, quote);
         showBuyerFeedback(quote);
         updateRecommendations(quote);
@@ -974,8 +1157,8 @@
             var focused=products.contains(document.activeElement)?document.activeElement:null,focusedRow=focused&&focused.closest('[data-product]');
             var focusedId=focusedRow&&focusedRow.getAttribute('data-product'),focusAction=focused&&focused.hasAttribute('data-molavi-favorite')?'favorite':focused&&focused.hasAttribute('data-molavi-clear')?'clear':focused&&Number(focused.getAttribute('data-molavi-step'))<0?'minus':'plus';
             var ids=readFavoriteIds();
-            products.innerHTML=ids.length?ids.map(function(id){var row=catalog[id],active=row&&available&&available.has(id),profile=rowOf(id),name=active?row.name:'این کالا فعلاً قابل خرید نیست';
-                return '<article class="molavi-library-product e-loop-item" data-product="'+escapeHtml(id)+'">'+(active?'<a class="molavi-library-photo" href="'+escapeHtml(row.url||'#')+'"><img src="'+escapeHtml(row.image||'')+'" alt="" loading="lazy"></a>':'<span class="molavi-library-photo is-unavailable" aria-hidden="true">♡</span>')+'<div class="molavi-library-product-copy"><h3>'+(active?'<a href="'+escapeHtml(row.url||'#')+'">'+escapeHtml(name)+'</a>':escapeHtml(name))+'</h3>'+(active?'<strong class="molavi-library-price" data-molavi-favorite-price="'+escapeHtml(id)+'">'+toman(lastQuote.units&&lastQuote.units[id])+'</strong><div class="molavi-control" data-molavi-cart data-product="'+escapeHtml(id)+'" data-min="'+profile.min+'"></div>':'<small>می‌توانید آن را از علاقه‌مندی‌ها حذف کنید.</small>')+'</div><button class="molavi-library-remove" type="button" data-molavi-favorite="'+escapeHtml(id)+'" aria-pressed="true" aria-label="حذف '+escapeHtml(name)+' از علاقه‌مندی‌ها"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.8c0 4.4-8.8 10-8.8 10s-8.8-5.6-8.8-10a4.6 4.6 0 0 1 8.8-1.9 4.6 4.6 0 0 1 8.8 1.9Z"></path></svg></button></article>';
+            products.innerHTML=ids.length?ids.map(function(id){var row=catalog[id],active=row&&available&&available.has(id),profile=rowOf(id),name=active?row.name:'این کالا فعلاً قابل خرید نیست',isVariantParent=!!(row&&row.variant_kind&&!row.variant_label);
+                return '<article class="molavi-library-product e-loop-item" data-product="'+escapeHtml(id)+'">'+(active?'<a class="molavi-library-photo" href="'+escapeHtml(row.url||'#')+'"><img src="'+escapeHtml(row.image||'')+'" alt="" loading="lazy"></a>':'<span class="molavi-library-photo is-unavailable" aria-hidden="true">♡</span>')+'<div class="molavi-library-product-copy"><h3>'+(active?'<a href="'+escapeHtml(row.url||'#')+'">'+escapeHtml(name)+'</a>':escapeHtml(name))+'</h3>'+(active?(isVariantParent?'<a class="molavi-variant-expand" href="'+escapeHtml(row.url||'#')+'">انتخاب '+escapeHtml(row.variant_kind)+'</a>':'<strong class="molavi-library-price" data-molavi-favorite-price="'+escapeHtml(id)+'">'+toman(lastQuote.units&&lastQuote.units[id])+'</strong><div class="molavi-control" data-molavi-cart data-product="'+escapeHtml(id)+'" data-min="'+profile.min+'"></div>'):'<small>می‌توانید آن را از علاقه‌مندی‌ها حذف کنید.</small>')+'</div><button class="molavi-library-remove" type="button" data-molavi-favorite="'+escapeHtml(id)+'" aria-pressed="true" aria-label="حذف '+escapeHtml(name)+' از علاقه‌مندی‌ها"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.8c0 4.4-8.8 10-8.8 10s-8.8-5.6-8.8-10a4.6 4.6 0 0 1 8.8-1.9 4.6 4.6 0 0 1 8.8 1.9Z"></path></svg></button></article>';
             }).join(''):'<div class="molavi-library-empty"><span aria-hidden="true">♡</span><strong>انتخاب‌های بعدی شما</strong><p>قلب کنار هر کالا را بزنید تا اینجا پیدایش کنید.</p></div>';
             paint(lastQuote);
             if(focused&&host.open){
