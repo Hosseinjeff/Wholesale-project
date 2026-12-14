@@ -179,13 +179,50 @@ function molavi_variant_identity(array $clean): ?array
     if (preg_match('/(?:در\s*)?[0-9۰-۹]+\s*(?:طعم|مزه|رنگ|طرح|تم)(?=$|[^\w])/u', $name)) {
         return null;
     }
+    // Size families (Mohammad, 2026-12-15): sizes group into one card
+    // ONLY when they came in one supplier post — the source post URL is
+    // part of the key, so the same sizes from separate posts never
+    // merge (سس روژین گوجه/هزار جزیره: posts 1530/1552, stay separate;
+    // آلوورا ۱/۵ لیتر/۵۰۰/۲۵۰ میل: all post 1440, one card). No source
+    // post recorded = no one-post evidence = no size grouping.
+    $sourcePost = trim((string) ($clean['source_post_url'] ?? ''));
+    if ($sourcePost === '') {
+        return null;
+    }
+    $variationType = trim((string) preg_replace('/\s+/u', ' ', (string) ($clean['variation_type'] ?? '')));
+    $sizePattern = '/^[0-9۰-۹]+(?:[./٫][0-9۰-۹]+)?\s*(?:لیتر|میل|میلی‌?لیتر|گرم|کیلوگرم|کیلو|cc|ml|l|g|kg)$/iu';
+    if ($variationType !== '' && preg_match($sizePattern, $variationType)
+        && str_contains(molavi_variant_normalize($name), molavi_variant_normalize($variationType))) {
+        // Size inside the name, pack count after it («… ۵۰۰ میل تعداد
+        // ۲۰ عددی»): base is the name minus the size label and the
+        // trailing pack phrase.
+        $base = trim((string) preg_replace('/\s+/u', ' ',
+            str_ireplace($variationType, ' ', $name)));
+        $base = trim((string) preg_replace(
+            '/\s*(?:تعداد\s*)?[0-9۰-۹]+\s*عددی\s*$/u', '', $base));
+        $base = molavi_variant_trim_separators($base, false);
+        if ($base !== '') {
+            return [
+                'key' => 'derived-size:' . $supplier . '|' . $sourcePost . '|'
+                    . molavi_variant_normalize($base) . '|سایز',
+                'base' => $base,
+                'kind' => 'سایز',
+                'label' => $variationType,
+                'price_mode' => '',
+                'derived' => true,
+                'size' => true,
+            ];
+        }
+        return null;
+    }
     $sizeLabel = trim((string) ($clean['volume'] ?? ''));
     if ($sizeLabel === '') {
         $sizeLabel = trim((string) ($clean['weight'] ?? ''));
     }
-    if ($sizeLabel !== '' && trim((string) ($clean['variation_type'] ?? '')) === '') {
+    if ($sizeLabel !== '' && $variationType === '') {
         return [
-            'key' => 'derived-size:' . $supplier . '|' . molavi_variant_normalize($name) . '|سایز',
+            'key' => 'derived-size:' . $supplier . '|' . $sourcePost . '|'
+                . molavi_variant_normalize($name) . '|سایز',
             'base' => $name,
             'kind' => 'سایز',
             'label' => $sizeLabel,

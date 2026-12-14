@@ -1584,9 +1584,26 @@
             }
             if (/(?:^|[^\w])(?:جور|میکس|ترکیبی)(?=$|[^\w])/.test(name)) return null;
             if (/(?:در\s*)?[0-9۰-۹]+\s*(?:طعم|مزه|رنگ|طرح|تم)(?=$|[^\w])/.test(name)) return null;
+            // Size families (Mohammad, 2026-12-15): sizes group ONLY
+            // when they came in one supplier post — source post URL is
+            // part of the key, separate posts never merge, and no
+            // recorded source post means no size grouping.
+            const sourcePost = String(st.source_post_url || '').trim();
+            if (!sourcePost) return null;
+            const variationType = String(st.variation_type || '').replace(/\s+/g,' ').trim();
+            if (variationType
+                && /^[0-9۰-۹]+(?:[./٫][0-9۰-۹]+)?\s*(?:لیتر|میل|میلی‌?لیتر|گرم|کیلوگرم|کیلو|cc|ml|l|g|kg)$/i.test(variationType)
+                && normalize(name).includes(normalize(variationType))) {
+                let base = name.split(variationType).join(' ').replace(/\s+/g,' ').trim();
+                base = base.replace(/\s*(?:تعداد\s*)?[0-9۰-۹]+\s*عددی\s*$/,'')
+                    .replace(/[\s:：،,;]+$/,'').trim();
+                if (base) return {key:`derived-size:${normalize(product.channel)}|${sourcePost}|${normalize(base)}|سایز`,
+                    base, kind:'سایز', label:variationType, priceMode:'', derived:true, size:true};
+                return null;
+            }
             const sizeLabel = String(st.volume || st.weight || '').trim();
-            if (sizeLabel && !st.variation_type) {
-                return {key:`derived-size:${normalize(product.channel)}|${normalize(name)}|سایز`,
+            if (sizeLabel && !variationType) {
+                return {key:`derived-size:${normalize(product.channel)}|${sourcePost}|${normalize(name)}|سایز`,
                     base:name, kind:'سایز', label:sizeLabel, priceMode:'', derived:true, size:true};
             }
             return null;

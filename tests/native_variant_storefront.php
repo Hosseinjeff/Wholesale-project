@@ -471,6 +471,34 @@ $sheetGroups = molavi_variant_groups([
         'base_name' => 'چای دیگر', 'variant_kind' => 'نوع', 'variant_label' => 'ساده', 'price_mode' => 'per_variant'])),
 ]);
 check(count($sheetGroups['groups']), 0, 'sheet group with disagreeing base refuses (owner review)');
+// One-post rule (Mohammad, 2026-12-15): آلوورا sizes all came in post
+// bonakdarjavan/1440 -> one card; same sizes from separate posts, or
+// with no source post recorded, never group.
+$aloePost = 'https://t.me/bonakdarjavan/1440';
+$sizeGroups = molavi_variant_groups([
+    molavi_clean_product(row(['name' => 'نوشيدنى آلوورا بر پايه عسل ۱/۵ لیتر تعداد ۶ عددی',
+        'variation_type' => '۱/۵ لیتر', 'volume' => '1.5 لیتر', 'source_post_url' => $aloePost])),
+    molavi_clean_product(row(['name' => 'نوشيدنى آلوورا بر پايه عسل ۵۰۰ میل تعداد ۲۰ عددی',
+        'variation_type' => '۵۰۰ میل', 'volume' => '500 میل', 'source_post_url' => $aloePost])),
+    molavi_clean_product(row(['name' => 'نوشيدنى آلوورا بر پايه عسل ۲۵۰ میل تعداد ۲۴ عددی',
+        'variation_type' => '۲۵۰ میل', 'volume' => '250 میل', 'source_post_url' => $aloePost])),
+]);
+check(count($sizeGroups['groups']), 1, 'same-post size-in-name rows group into one family');
+$sizeGroup = reset($sizeGroups['groups']);
+check($sizeGroup['kind'] ?? null, 'سایز', 'size-in-name kind is سایز');
+check(count($sizeGroup['members'] ?? []), 3, 'all three sizes in the family');
+$separatePostGroups = molavi_variant_groups([
+    molavi_clean_product(row(['name' => 'سس گوجه فرنگی روژین،۱۲ عددی', 'variation_type' => 'ی روژین',
+        'source_post_url' => 'https://t.me/bonakdarjavan/1530'])),
+    molavi_clean_product(row(['name' => 'سس هزار جزیره روژین،۴۷۰ گرم', 'variation_type' => 'هزار جزیره',
+        'weight' => '470 گرم', 'source_post_url' => 'https://t.me/bonakdarjavan/1552'])),
+]);
+check(count($separatePostGroups['groups']), 0, 'separate-post sauce rows never group');
+$noPostGroups = molavi_variant_groups([
+    molavi_clean_product(row(['name' => 'نوشیدنی آلوورا ۵۰۰ میل تعداد ۲۰ عددی', 'variation_type' => '۵۰۰ میل'])),
+    molavi_clean_product(row(['name' => 'نوشیدنی آلوورا ۲۵۰ میل تعداد ۲۴ عددی', 'variation_type' => '۲۵۰ میل'])),
+]);
+check(count($noPostGroups['groups']), 0, 'size rows without source post never group');
 
 /* Same-price family with migration of existing simples */
 $mangoRow = row(['name' => 'آبمیوه شیشه‌ای موکوکوکو طعم انبه', 'variation_type' => 'انبه',
@@ -685,11 +713,11 @@ WC()->cart->set_cart_contents([]);
 /* Different-price family: آلوورا sizes */
 $aloeRows = [
     row(['name' => 'نوشیدنی آلوورا', 'volume' => '1.5 لیتر', 'sale' => 105000, 'shelf' => 160000,
-        'source_record_id' => 'aloe-big']),
+        'source_record_id' => 'aloe-big', 'source_post_url' => 'https://t.me/bonakdarjavan/1440']),
     row(['name' => 'نوشیدنی آلوورا', 'volume' => '500 میل', 'sale' => 60000, 'shelf' => 90000,
-        'source_record_id' => 'aloe-mid']),
+        'source_record_id' => 'aloe-mid', 'source_post_url' => 'https://t.me/bonakdarjavan/1440']),
     row(['name' => 'نوشیدنی آلوورا', 'volume' => '250 میل', 'sale' => 50000, 'shelf' => 75000,
-        'source_record_id' => 'aloe-small']),
+        'source_record_id' => 'aloe-small', 'source_post_url' => 'https://t.me/bonakdarjavan/1440']),
 ];
 apply($aloeRows);
 check(count(parents()), 2, 'size family becomes second parent');
