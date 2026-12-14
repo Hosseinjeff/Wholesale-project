@@ -630,9 +630,16 @@ body.molavi-site-page .molavi-variant-row .molavi-step button{flex:0 0 30px;heig
 body.molavi-site-page .molavi-variant-row .molavi-trash{flex:0 0 30px;height:36px;width:30px}
 body.molavi-site-page .molavi-variant-row .molavi-trash[hidden]{display:grid!important;visibility:hidden;pointer-events:none}
 
-/* In-cart badge on variant expand button: site chip-badge pattern,
-   inverted on the dark-green molavi-add. */
-body.molavi-site-page .molavi-add .molavi-variant-chip-badge{background:#fff;color:#294b40;border-radius:999px;font-size:.66rem;font-weight:800;padding:2px 8px}
+/* In-cart badge on variant expand button: site chip pattern
+   (.molavi-rate-label/.molavi-deal nowrap pill), inverted on the
+   dark-green molavi-add. Badge never wraps or shrinks, label stays
+   one line, button height equals neighbour add buttons (38px grid)
+   in both states. */
+body.molavi-site-page .molavi-add[data-molavi-variant-expand]{flex-wrap:nowrap;gap:5px;padding-inline:6px}
+body.molavi-site-page .molavi-product-grid .molavi-control .molavi-add[data-molavi-variant-expand]{height:38px;min-height:38px}
+body.molavi-site-page .molavi-add[data-molavi-variant-expand] svg{flex:0 0 17px}
+body.molavi-site-page .molavi-add[data-molavi-variant-expand]>span{white-space:nowrap}
+body.molavi-site-page .molavi-add .molavi-variant-chip-badge{display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap;line-height:1.4;background:#fff;color:#294b40;border-radius:999px;font-size:.62rem;font-weight:800;padding:2px 7px}
 body.molavi-site-page .molavi-add .molavi-variant-chip-badge[hidden]{display:none}
 /* Phone basket: lines must not stretch into empty area below the
    combined variant card. */

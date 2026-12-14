@@ -289,4 +289,11 @@ checkTrue(shopJs.includes('data-molavi-variant-incart') && shopJs.includes('fami
     'card button shows in-cart family count');
 checkTrue(customerCss.includes('.molavi-basket-lines{flex:0 1 auto;min-height:0}'),
     'phone basket lines do not stretch into empty area');
+checkTrue(customerCss.includes('.molavi-add[data-molavi-variant-expand]{flex-wrap:nowrap')
+    && customerCss.includes('.molavi-add[data-molavi-variant-expand]>span{white-space:nowrap}'),
+    'variant expand button label one line, never wraps');
+checkTrue(customerCss.includes('.molavi-variant-chip-badge{display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap'),
+    'in-cart badge small nowrap pill, never tall oval');
+checkTrue(customerCss.includes('.molavi-add[data-molavi-variant-expand]{height:38px;min-height:38px}'),
+    'variant button height equals neighbour add buttons both states');
 console.log(`VARIANT_STOREFRONT_JS PASS ${count} checks`);
