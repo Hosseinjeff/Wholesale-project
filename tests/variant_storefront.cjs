@@ -152,7 +152,7 @@ checkTrue(css.includes('.molavi-card-photo .molavi-deal') && css.includes('visib
 checkTrue(css.includes('.molavi-reference-label') && css.includes('overflow: hidden'),
     'strikethrough contained inside card');
 checkTrue(variantsPhp.includes('molavi_digits((string) $inCart)') && variantsPhp.includes('<b data-molavi-variant-qty>'),
-    'qty input displays real cart qty in Persian digits');
+    'site molavi-step qty element displays real cart qty in Persian digits');
 checkTrue(shopJs.includes('variantQtyValue') && shopJs.includes('input.textContent = digits(next)'),
     'qty stepper writes Persian digits');
 checkTrue(shopJs.includes('minus.disabled = qty < 1'), 'minus disabled at zero');

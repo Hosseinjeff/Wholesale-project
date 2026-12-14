@@ -564,8 +564,11 @@ check_true(!str_contains($card, 'data-molavi-variant-add'), 'no add-all button, 
 check_true(!str_contains($card, 'افزودن همه (۰ عدد)'), 'no zero-count add-all wording');
 check_true(str_contains($card, 'data-molavi-variant-deal'), 'max-discount chip rendered on variant card');
 check_true(str_contains($card, 'های قابل خرید:'), 'alt lists sellable flavours');
-check_true(str_contains($card, 'value="۰"'), 'qty input Persian zero');
-check_true(str_contains($card, 'class="molavi-step"') && !str_contains($card, 'molavi-variant-stepper'), 'minus disabled at zero');
+check(substr_count($card, '<b data-molavi-variant-qty>۰</b>'), 3,
+    'site molavi-step qty element Persian zero, no input');
+check_true(!str_contains($card, '<input'), 'no qty input in variant sheet');
+check_true(str_contains($card, 'class="molavi-step"') && !str_contains($card, 'molavi-variant-stepper')
+    && str_contains($card, 'data-molavi-step="-3" disabled'), 'minus disabled at zero');
 check_true(str_contains($card, 'انتخاب طعم و تعداد'), 'expand button names kind');
 check(substr_count($card, 'data-molavi-variant-price>'), 3,
     'per-row price under every flavour name');
