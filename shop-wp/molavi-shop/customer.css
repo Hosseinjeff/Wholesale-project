@@ -629,3 +629,13 @@ body.molavi-site-page .molavi-variant-row .molavi-step{height:36px}
 body.molavi-site-page .molavi-variant-row .molavi-step button{flex:0 0 30px;height:34px;min-width:30px;width:30px}
 body.molavi-site-page .molavi-variant-row .molavi-trash{flex:0 0 30px;height:36px;width:30px}
 body.molavi-site-page .molavi-variant-row .molavi-trash[hidden]{display:grid!important;visibility:hidden;pointer-events:none}
+
+/* In-cart badge on variant expand button: site chip-badge pattern,
+   inverted on the dark-green molavi-add. */
+body.molavi-site-page .molavi-add .molavi-variant-chip-badge{background:#fff;color:#294b40;border-radius:999px;font-size:.66rem;font-weight:800;padding:2px 8px}
+body.molavi-site-page .molavi-add .molavi-variant-chip-badge[hidden]{display:none}
+/* Phone basket: lines must not stretch into empty area below the
+   combined variant card. */
+body.molavi-site-page .molavi-store-basket[data-molavi-basket] .molavi-basket-lines{flex:0 1 auto;min-height:0}
+body.molavi-site-page .molavi-bline-variant{align-items:start}
+body.molavi-site-page .molavi-bline-variant .molavi-control{align-self:start}

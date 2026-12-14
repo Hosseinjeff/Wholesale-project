@@ -283,4 +283,10 @@ checkTrue(shopJs.includes('variantGroups[vpid].length >= 1'),
     'combined line holds even for a single flavour, no transient split');
 checkTrue(shopJs.includes('variantUnitFallback'),
     'pending flavour totals use selector unit before server quote returns');
+checkTrue(shopJs.includes('molavi-variant-sheet-price') && shopJs.includes('sheetPrice.textContent'),
+    'selector header price repaints with quote like rows');
+checkTrue(shopJs.includes('data-molavi-variant-incart') && shopJs.includes('familyTotal'),
+    'card button shows in-cart family count');
+checkTrue(customerCss.includes('.molavi-basket-lines{flex:0 1 auto;min-height:0}'),
+    'phone basket lines do not stretch into empty area');
 console.log(`VARIANT_STOREFRONT_JS PASS ${count} checks`);

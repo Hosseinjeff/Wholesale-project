@@ -245,6 +245,22 @@
                         + percent(rate) + "</b>";
                 }
             }
+            var sheetPrice = scope.querySelector(".molavi-variant-sheet-price");
+            if (sheetPrice && priceText && units.length) {
+                // Header price repaints with the quote, same source as
+                // card/rows; never the stale server-rendered text.
+                sheetPrice.textContent = (Math.min.apply(null, units) !== Math.max.apply(null, units) ? "از " + toman(Math.min.apply(null, units)) + " تا " + toman(Math.max.apply(null, units)) : toman(units[0])) + " · قیمت "
+                    + (buyerType === "shop" ? "فروشگاه" : "خانوار") + " با تخفیف فعلی سبد";
+            }
+            var familyTotal = 0;
+            table.querySelectorAll("[data-molavi-variant-row]").forEach(function (row) {
+                familyTotal += variantIdsTotal(row.getAttribute("data-variation-ids")
+                    || row.getAttribute("data-product"), counts);
+            });
+            scope.querySelectorAll("[data-molavi-variant-incart]").forEach(function (badge) {
+                badge.hidden = familyTotal < 1;
+                if (familyTotal > 0) badge.textContent = "در سبد: " + digits(familyTotal);
+            });
             if (priceText && units.length) {
                 var selectedId = table.getAttribute("data-selected-variation");
                 var selectedRow = selectedId
