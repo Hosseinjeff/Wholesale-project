@@ -68,6 +68,15 @@
         showStatus("");
         var row = catalog[id] || {};
         var min = Number(host.getAttribute("data-min")) || Number(row.min) || 1;
+        if (button.hasAttribute("data-molavi-clear") && host.hasAttribute("data-variant-parent")) {
+            // Combined variant cart line: same site trash, removes every
+            // flavour line of the family; sync() rolls back on rejection.
+            String(host.getAttribute("data-variant-members") || "").split(",")
+                .forEach(function (member) { delete qtys[member.trim()]; });
+            paint(localQuote());
+            sync();
+            return;
+        }
         var isVariantRow = host.hasAttribute("data-molavi-variant-row");
         var qty = isVariantRow
             ? variantIdsTotal(host.getAttribute("data-variation-ids") || id, qtys)
@@ -152,6 +161,8 @@
             var qty = variantQtyValue(input);
             var minus = row.querySelector(".molavi-step button");
             if (minus) minus.disabled = qty < 1;
+            var trashBtn = row.querySelector(".molavi-trash[data-molavi-clear]");
+            if (trashBtn) trashBtn.hidden = qty < 1;
             totalQty += qty;
             totalPrice += variantRowUnit(row, quote) * qty;
         });
@@ -930,7 +941,7 @@
                 var grow = rowOf(variantGroups[vpid][0]) || {};
                 var kindLabel = vline.variant_kind || "طعم";
                 var gName = vline.parent_name || grow.name || "";
-                html += '<article class="molavi-bline molavi-bline-variant' + (gInvalid.length ? ' is-invalid' : '') + '" data-product="variant-' + escapeHtml(vpid) + '" data-variant-parent="' + escapeHtml(vpid) + '" data-qty="' + gQty + '">'
+                html += '<article class="molavi-bline molavi-bline-variant' + (gInvalid.length ? ' is-invalid' : '') + '" data-product="variant-' + escapeHtml(vpid) + '" data-variant-parent="' + escapeHtml(vpid) + '" data-variant-members="' + escapeHtml(variantGroups[vpid].join(",")) + '" data-qty="' + gQty + '">'
                     + '<div class="molavi-bline-image"><img src="' + escapeHtml(grow.image || "") + '" alt="' + escapeHtml(gName) + '" loading="lazy"></div>'
                     + '<div class="molavi-bline-copy"><h3>' + escapeHtml(gName) + "</h3>"
                     + '<p class="molavi-bline-breakdown">' + parts.join("، ") + "</p>"
@@ -942,7 +953,8 @@
                             + '<button type="button" class="molavi-line-update" data-product="' + escapeHtml(inv.id) + '" data-molavi-set-qty="' + Number(inv.needed) + '">تغییر ' + escapeHtml(inv.label) + ' به ' + digits(inv.needed) + ' عدد</button>';
                     }).join("")
                     + "</div>"
-                    + '<div class="molavi-control"><button type="button" class="molavi-add" data-molavi-basket-variant-edit="' + escapeHtml(vpid) + '" data-parent-url="' + escapeHtml(vline.parent_url || "") + '"><span>انتخاب ' + escapeHtml(kindLabel) + ' و تعداد</span></button></div>'
+                    + '<div class="molavi-control molavi-actions"><button type="button" class="molavi-add" data-molavi-basket-variant-edit="' + escapeHtml(vpid) + '" data-parent-url="' + escapeHtml(vline.parent_url || "") + '"><span>انتخاب ' + escapeHtml(kindLabel) + ' و تعداد</span></button>'
+                    + '<button type="button" class="molavi-trash" data-molavi-clear aria-label="حذف از سبد">' + trash() + '</button></div>'
                     + "</article>";
                 return;
             }

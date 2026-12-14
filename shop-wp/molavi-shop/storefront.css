@@ -3991,3 +3991,4 @@ body.molavi-variant-sheet-open { overflow: hidden; }
 .molavi-bline-variant .molavi-control { align-self: end; }
 .molavi-bline-variant .molavi-add { white-space: nowrap; }
 .molavi-bline-breakdown { color: var(--molavi-ink); font-weight: 650; }
+.molavi-variant-row .molavi-trash[hidden] { display: inline-flex; visibility: hidden; }

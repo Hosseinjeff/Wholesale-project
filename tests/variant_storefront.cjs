@@ -268,4 +268,8 @@ if (failures.length) {
 checkTrue(shopJs.includes('data-molavi-basket-variant-edit'), 'combined basket line edit button');
 checkTrue(shopJs.includes('تاش '), 'combined basket breakdown wording');
 checkTrue(shopJs.includes('molavi-bline-variant'), 'combined basket line class');
+checkTrue(shopJs.includes('data-variant-members') && shopJs.includes('class="molavi-trash" data-molavi-clear'),
+    'combined basket line carries site trash removing all flavours');
+checkTrue(shopJs.includes('trashBtn.hidden = qty < 1'),
+    'selector trash appears only when flavour in cart, like site card');
 console.log(`VARIANT_STOREFRONT_JS PASS ${count} checks`);

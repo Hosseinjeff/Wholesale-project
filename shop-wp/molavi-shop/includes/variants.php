@@ -625,7 +625,7 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
                     <?php endif; ?>
                 </span>
                 <?php if ($row['sellable']): ?>
-                    <div class="molavi-step"><button type="button" data-molavi-step="-<?php echo esc_attr((string) $step); ?>"<?php echo $inCart > 0 ? '' : ' disabled'; ?> aria-label="کم کردن <?php echo esc_attr(molavi_digits((string) $step) . ' عدد ' . $kind . ' ' . $label); ?>">−</button><b data-molavi-variant-qty><?php echo esc_html(molavi_digits((string) $inCart)); ?></b><button type="button" data-molavi-step="<?php echo esc_attr((string) $step); ?>" aria-label="افزودن <?php echo esc_attr(molavi_digits((string) $step) . ' عدد ' . $kind . ' ' . $label); ?>">+</button></div>
+                    <div class="molavi-actions"><div class="molavi-step"><button type="button" data-molavi-step="-<?php echo esc_attr((string) $step); ?>"<?php echo $inCart > 0 ? '' : ' disabled'; ?> aria-label="کم کردن <?php echo esc_attr(molavi_digits((string) $step) . ' عدد ' . $kind . ' ' . $label); ?>">−</button><b data-molavi-variant-qty><?php echo esc_html(molavi_digits((string) $inCart)); ?></b><button type="button" data-molavi-step="<?php echo esc_attr((string) $step); ?>" aria-label="افزودن <?php echo esc_attr(molavi_digits((string) $step) . ' عدد ' . $kind . ' ' . $label); ?>">+</button></div><button type="button" class="molavi-trash" data-molavi-clear<?php echo $inCart > 0 ? '' : ' hidden'; ?> aria-label="حذف <?php echo esc_attr($kind . ' ' . $label); ?> از سبد"><?php echo \Molavi\Elementor\molavi_basket_trash_svg(); ?></button></div>
                 <?php endif; ?>
             </div>
         <?php endforeach; ?>

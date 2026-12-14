@@ -867,6 +867,7 @@ check_true(str_contains($bigCard, 'molavi-variant-sheet'), 'selector is a bottom
 check_true(str_contains($bigCard, 'data-molavi-variant-close'), 'sheet has backdrop/close');
 check_true(str_contains($bigCard, 'aria-haspopup="dialog"'), 'toggle announces sheet dialog');
 check(substr_count($bigCard, 'data-molavi-variant-qty'), 5, 'sheet has 5 qty steppers');
+check(substr_count($bigCard, 'class="molavi-trash" data-molavi-clear'), 5, 'sheet rows carry exact site trash button');
 check_true(str_contains($bigCard, 'data-molavi-variant-total'), 'sheet shows running total');
 check_true(!str_contains($bigCard, 'data-molavi-variant-add'), 'sheet has no add-all button');
 $displayPrice = molavi_variant_display_price($big, $quote);

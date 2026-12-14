@@ -620,3 +620,4 @@ body.molavi-site-page .molavi-variant-row .molavi-step{flex:0 0 auto}
 body.molavi-site-page .molavi-variant-footer{align-items:center;display:flex;gap:10px;min-height:44px;padding:10px 0 4px}
 body.molavi-site-page .molavi-variant-auto-note{color:var(--molavi-muted);font-size:.72rem;line-height:1.7}
 body.molavi-site-page .molavi-variant-card .molavi-control{width:100%}
+body.molavi-site-page .molavi-variant-row .molavi-trash[hidden]{display:inline-flex;visibility:hidden}
