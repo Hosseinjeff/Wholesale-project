@@ -307,11 +307,6 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
                             <div class="molavi-card-step-popover">گام سفارش تعداد هر بار افزودن یا کم‌کردن هر <?php echo esc_html($kind); ?> را مشخص می‌کند. با تغییر نوع خرید، تعداد فعلی حفظ می‌شود؛ برای هماهنگ‌کردنش «اصلاح تعداد» را انتخاب کنید.</div>
                         </details>
                     </div>
-                    <?php if ($uniformStep > 0): ?>
-                    <span class="molavi-min-note">حداقل خرید هر <?php echo esc_html($kind); ?>: <strong><?php echo esc_html(molavi_digits((string) $uniformStep)); ?> عدد</strong></span>
-                    <?php else: ?>
-                    <span class="molavi-min-note">حداقل خرید هر <?php echo esc_html($kind); ?> در جدول انتخاب</span>
-                    <?php endif; ?>
                     <?php endif; ?>
                     <?php if ($category !== ''): ?><span class="molavi-card-category"><?php echo esc_html($category); ?></span><?php endif; ?>
                 </div>

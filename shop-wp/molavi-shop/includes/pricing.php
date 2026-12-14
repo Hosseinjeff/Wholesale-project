@@ -672,6 +672,8 @@ function molavi_quote(): array
             'parent_id' => (int) ($row['parent_id'] ?? 0),
             'variant_label' => (string) ($row['variant_label'] ?? ''),
             'variant_kind' => (string) ($row['variant_kind'] ?? ''),
+            'parent_name' => (int) ($row['parent_id'] ?? 0) > 0 && ($pp = wc_get_product((int) $row['parent_id'])) instanceof WC_Product ? (string) $pp->get_name() : '',
+            'parent_url' => (int) ($row['parent_id'] ?? 0) > 0 && ($pp = wc_get_product((int) $row['parent_id'])) instanceof WC_Product ? (string) $pp->get_permalink() : '',
         ];
     }
     $invalid = molavi_invalid_cart_lines($buyer, $map, $qtys);

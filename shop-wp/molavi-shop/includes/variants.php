@@ -591,11 +591,6 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
     $uniformStep = $steps !== [] && count(array_unique($steps)) === 1 ? $steps[0] : 0;
     ?>
     <div class="molavi-variant-table" data-molavi-variant-table data-parent="<?php echo esc_attr((string) $parent->get_id()); ?>"<?php echo $expanded ? '' : ' hidden'; ?>>
-        <?php if ($uniformStep > 0): ?>
-            <p class="molavi-variant-step-note" data-molavi-variant-step-note>گام سفارش هر <?php echo esc_html($kind); ?> <?php echo esc_html(molavi_digits((string) $uniformStep)); ?> عدد است؛ تعداد هر <?php echo esc_html($kind); ?> فقط با همین گام کم و زیاد می‌شود و حداقل خرید هر <?php echo esc_html($kind); ?> هم <?php echo esc_html(molavi_digits((string) $uniformStep)); ?> عدد است.</p>
-        <?php elseif ($steps !== []): ?>
-            <p class="molavi-variant-step-note" data-molavi-variant-step-note>گام سفارش و حداقل خرید هر <?php echo esc_html($kind); ?> کنار همان ردیف اعمال می‌شود؛ تعداد فقط با گام همان <?php echo esc_html($kind); ?> کم و زیاد می‌شود.</p>
-        <?php endif; ?>
         <?php $footerQty = 0; $footerTotal = 0; foreach ($rows as $row):
             $variation = $row['variation'];
             $variationId = $variation->get_id();

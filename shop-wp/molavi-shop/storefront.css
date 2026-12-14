@@ -4046,3 +4046,6 @@ body.molavi-variant-sheet-open { overflow: hidden; }
 }
 .molavi-variant-auto-note { color: var(--molavi-muted, #627166); font-size: .72rem; line-height: 1.7; }
 .molavi-variant-card .molavi-control { width: 100%; }
+.molavi-bline-variant .molavi-control { align-self: end; }
+.molavi-bline-variant .molavi-add { white-space: nowrap; }
+.molavi-bline-breakdown { color: var(--molavi-ink); font-weight: 650; }

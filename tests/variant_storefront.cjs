@@ -197,8 +197,8 @@ checkTrue(css.includes('.molavi-variant-flavours'), 'flavour dots + pill styled'
 checkTrue(rendererPhp.includes('molavi_render_variant_flavour_pill'), 'card renders flavour pill');
 checkTrue(variantsPhp.includes('molavi_variant_flavour_color'), 'flavour dot colours');
 checkTrue(rendererPhp.includes('data-molavi-variant-rate'), 'discount chip on variant card');
-checkTrue(rendererPhp.includes('حداقل خرید هر'), 'minimum line on variant card');
-checkTrue(variantsPhp.includes('data-molavi-variant-step-note'), 'dialog step explanation');
+checkTrue(!rendererPhp.includes('حداقل خرید هر'), 'no minimum line on variant card');
+checkTrue(!variantsPhp.includes('data-molavi-variant-step-note'), 'no dialog step explanation');
 checkTrue(variantsPhp.includes('molavi-variant-auto-note'), 'auto-cart note, no add button');
 checkTrue(!variantsPhp.includes('افزودن همه (۰ عدد)'), 'no zero-count add-all wording');
 checkTrue(!shopJs.includes('افزودن همه'), 'no add-all wording in JS');
@@ -264,4 +264,8 @@ if (failures.length) {
     console.error('FAIL\n' + failures.join('\n'));
     process.exit(1);
 }
+
+checkTrue(shopJs.includes('data-molavi-basket-variant-edit'), 'combined basket line edit button');
+checkTrue(shopJs.includes('تاش '), 'combined basket breakdown wording');
+checkTrue(shopJs.includes('molavi-bline-variant'), 'combined basket line class');
 console.log(`VARIANT_STOREFRONT_JS PASS ${count} checks`);
