@@ -678,3 +678,20 @@ body.molavi-site-page .molavi-was .molavi-was-digits{text-decoration:line-throug
 body.molavi-site-page .molavi-was .molavi-was-unit{color:#5f6b70;text-decoration:none}
 body.molavi-site-page .molavi-product-grid .molavi-price-meta{justify-content:flex-start}
 body.molavi-site-page .molavi-product-grid .molavi-reference-label{margin-inline-start:0}
+
+/* Card price row order (2026-12-15): current price + was-price are an
+   adjacent pair, discount pill after the pair; the kind caption sits
+   alone on its own line (list view too — was-price never shares the
+   caption line). Pair never splits; pill wraps below it on narrow
+   grid cards. Reserved heights keep card rows aligned whether or
+   not a discount/was-price is present. */
+body.molavi-site-page .molavi-product-grid .molavi-current-price{flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px 8px}
+body.molavi-site-page .molavi-product-grid .molavi-price-pair{display:inline-flex;align-items:baseline;gap:6px;flex:0 1 auto;min-width:0;max-width:100%}
+body.molavi-site-page .molavi-product-grid .molavi-price-pair .molavi-amount{order:0}
+body.molavi-site-page .molavi-product-grid .molavi-price-pair .molavi-reference-label{flex:0 0 auto;margin-inline-start:0;white-space:nowrap}
+body.molavi-site-page .molavi-product-grid .molavi-price-pair .molavi-reference-label:has(.molavi-was[hidden]){display:none}
+body.molavi-site-page .molavi-product-grid .molavi-current-price .molavi-rate-label{flex:0 0 auto;white-space:nowrap}
+body.molavi-site-page .molavi-product-grid .molavi-price-meta{min-height:17px}
+body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-current-price{min-height:52px;align-content:flex-start}
+body.molavi-site-page .molavi-product-grid.is-list-view .molavi-current-price{min-height:24px}
+body.molavi-site-page .molavi-product-grid.is-list-view .molavi-price-meta{justify-content:flex-start}

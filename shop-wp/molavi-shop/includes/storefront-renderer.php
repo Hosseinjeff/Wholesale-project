@@ -286,11 +286,13 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
             <h3><a href="<?php echo esc_url($product->get_permalink()); ?>" title="<?php echo esc_attr($displayName); ?>"><?php echo esc_html($displayName); ?></a></h3>
             <div class="molavi-card-price molavi-variant-price" data-molavi-variant-price-line data-parent="<?php echo esc_attr((string) $id); ?>" data-shelf="<?php echo esc_attr((string) $sharedShelf); ?>">
                 <div class="molavi-current-price">
+                    <span class="molavi-price-pair">
+                        <span class="molavi-amount" data-molavi-variant-price-text><?php echo esc_html($price['text']); ?></span>
+                        <?php if ($rate > 0): ?><span class="molavi-reference-label"><?php echo molavi_was_price_html($sharedShelf); ?></span><?php endif; ?>
+                    </span>
                     <span class="molavi-rate-label" data-molavi-variant-rate<?php echo $rate > 0 ? '' : ' hidden'; ?>>تخفیف فعلی <b class="molavi-rate"><?php echo esc_html(molavi_percent($rate)); ?></b></span>
-                    <span class="molavi-amount" data-molavi-variant-price-text><?php echo esc_html($price['text']); ?></span>
                 </div>
                 <div class="molavi-price-meta">
-                    <?php if ($rate > 0): ?><span class="molavi-reference-label"><?php echo molavi_was_price_html($sharedShelf); ?></span><?php endif; ?>
                     <span class="molavi-price-kind" data-molavi-price-kind><?php echo esc_html($price['kind_label']); ?></span>
                 </div>
             </div>
@@ -379,11 +381,13 @@ function molavi_render_storefront_card(\WC_Product $product, array $quote): void
             <h3><a href="<?php echo esc_url($product->get_permalink()); ?>" title="<?php echo esc_attr($displayName); ?>"><?php echo esc_html($displayName); ?></a></h3>
             <div class="molavi-card-price" data-molavi-price data-product="<?php echo esc_attr((string) $id); ?>" data-name="<?php echo esc_attr($displayName); ?>" data-min="<?php echo esc_attr((string) $min); ?>" data-household-min="<?php echo esc_attr((string) $profile['household_unit']); ?>" data-shop-min="<?php echo esc_attr((string) $profile['shop_unit']); ?>" data-household-max="<?php echo esc_attr((string) $householdCurve['max']); ?>" data-shop-max="<?php echo esc_attr((string) $shopCurve['max']); ?>" data-discountable="<?php echo $curve['discountable'] ? '1' : '0'; ?>" data-shelf="<?php echo esc_attr((string) $shelf); ?>" data-fixed-price="<?php echo esc_attr((string) ($shelf > 0 ? 0 : $unit)); ?>" data-unit="<?php echo esc_attr((string) $unit); ?>">
                 <div class="molavi-current-price">
+                    <span class="molavi-price-pair">
+                        <span class="molavi-amount" title="<?php echo esc_attr(molavi_toman($unit)); ?>"><?php echo esc_html(molavi_toman($unit)); ?></span>
+                        <?php if ($shelf > 0): ?><span class="molavi-reference-label"><?php echo molavi_was_price_html($shelf, $shelf <= $unit); ?></span><?php endif; ?>
+                    </span>
                     <span class="molavi-rate-label"<?php echo $rate > 0 ? '' : ' hidden'; ?>>تخفیف فعلی <b class="molavi-rate"><?php echo esc_html(molavi_percent($rate)); ?></b></span>
-                    <span class="molavi-amount" title="<?php echo esc_attr(molavi_toman($unit)); ?>"><?php echo esc_html(molavi_toman($unit)); ?></span>
                 </div>
                 <div class="molavi-price-meta">
-                    <?php if ($shelf > 0): ?><span class="molavi-reference-label"><?php echo molavi_was_price_html($shelf, $shelf <= $unit); ?></span><?php endif; ?>
                     <span class="molavi-price-kind" data-molavi-price-kind>قیمت <?php echo $buyerType === 'shop' ? 'فروشگاه' : 'خانوار'; ?> با تخفیف فعلی سبد</span>
                 </div>
                 <button type="button" class="molavi-full-pack-label" data-molavi-full-pack-info aria-haspopup="dialog" aria-controls="molavi-full-pack-help"<?php echo $fullPackSize > 0 ? '' : ' hidden'; ?>>
