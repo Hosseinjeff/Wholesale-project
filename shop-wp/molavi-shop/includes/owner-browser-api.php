@@ -43,6 +43,7 @@ function molavi_owner_workflow_proxy_paths(): array {
         '/pipeline/reconcile-publication-backlog',
         '/pipeline/migration-shadow',
         '/pipeline/telegram-operator-chats',
+        '/pipeline/supplier-channels',
         '/pipeline/autopilot',
         '/pipeline/verdict',
         '/reference/snapshots',
@@ -534,7 +535,7 @@ add_action('wp_ajax_molavi_owner_workbench_dismissals', 'molavi_owner_workbench_
 function molavi_owner_workflow_token(string $scope): string {
     if (!molavi_reference_owner()) { return ''; }
     $allowed = array_merge(array_column(molavi_owner_workflow_pages(), 1),
-        ['owner:/pipeline/telegram-operator-chats','owner:/pipeline/migration-shadow','owner:/pipeline/autopilot',
+        ['owner:/pipeline/telegram-operator-chats','owner:/pipeline/supplier-channels','owner:/pipeline/migration-shadow','owner:/pipeline/autopilot',
             'owner:/pipeline/supplier-link-checks','owner:/pipeline/market-agreement']);
     if (!in_array($scope, $allowed, true)) { return ''; }
     $secret = defined('MOLAVI_REFERENCE_BRIDGE_TOKEN') ? MOLAVI_REFERENCE_BRIDGE_TOKEN : '';
@@ -619,6 +620,7 @@ add_action('admin_enqueue_scripts', static function (): void {
             'reconciliation' => ['/pipeline/reconciliation?limit=200', 'owner:/pipeline/operations-dashboard'],
             'migration_shadow' => ['/pipeline/migration-shadow', 'owner:/pipeline/migration-shadow'],
             'telegram_operators' => ['/pipeline/telegram-operator-chats', 'owner:/pipeline/telegram-operator-chats'],
+            'supplier_channels' => ['/pipeline/supplier-channels', 'owner:/pipeline/supplier-channels'],
             'autopilot' => ['/pipeline/autopilot', 'owner:/pipeline/autopilot'],
         ];
         $browserConfig['workflowApis'] = [];

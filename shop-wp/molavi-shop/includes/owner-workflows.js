@@ -380,6 +380,8 @@
             review_store_failed: 'ثبت اطلاعات بررسی در پایگاه داده وردپرس ناموفق بود؛ تصمیم ارسال نشد.',
             telegram_account_changed: 'درخواست دسترسی تغییر کرده است؛ فهرست تلگرام را تازه کنید.',
             telegram_operator_unavailable: 'ثبت دسترسی تلگرام ناموفق بود؛ وضعیت درخواست را تازه کنید.',
+            supplier_channel_changed: 'وضعیت کانال تغییر کرده است؛ فهرست کانال‌ها را تازه کنید.',
+            supplier_channel_unavailable: 'ثبت تصمیم کانال ناموفق بود؛ وضعیت کانال را تازه کنید.',
             invalid_records: 'ثبت اطلاعات بررسی معتبر نبود؛ صفحه را تازه کنید.',
             reconciliation_unavailable: 'گزارش تطبیق موقتاً در دسترس نیست؛ وضعیت اتصال شیت و فروشگاه را بررسی کنید.',
             backlog_changed: 'صف هنگام اجرا تغییر کرد؛ صفحه را تازه کنید و وضعیت جدید را بررسی کنید.',
@@ -441,7 +443,7 @@
     };
     const routeNames = {supplier_prices:'تأیید قیمت تأمین‌کننده',sheet_conflicts:'رفع تعارض',
         autopilot:'تصمیم‌های خودکار',
-        publication_holds:'ثبت تصمیم انتشار',telegram_operators:'ثبت تصمیم حساب ربات',
+        publication_holds:'ثبت تصمیم انتشار',telegram_operators:'ثبت تصمیم حساب ربات',supplier_channels:'ثبت تصمیم کانال تأمین‌کننده',
         reference_items:'ثبت تصمیم مرجع',ai_confirmations:'ثبت تصمیم مشخصات'};
     function startAction(label,payload,controller) {
         return dashboardApp?.startAction(label,payload,controller);
@@ -3170,6 +3172,135 @@
                     telegramDetails.appendChild(row);
                 });
                 technical.appendChild(telegramDetails);
+            }
+            const pendingSupplierChannels = Array.isArray(ops.pending_supplier_channels) ? ops.pending_supplier_channels : [];
+            const approvedSupplierChannels = Array.isArray(ops.approved_supplier_channels) ? ops.approved_supplier_channels : [];
+            if (pendingSupplierChannels.length || approvedSupplierChannels.length) {
+                const channelDetails = document.createElement('details');
+                channelDetails.open = pendingSupplierChannels.length > 0;
+                channelDetails.appendChild(node('summary',
+                    `کانال‌های تأمین‌کننده (منتظر تأیید: ${pendingSupplierChannels.length} · تأییدشده: ${approvedSupplierChannels.length})`));
+                channelDetails.appendChild(node('p',
+                    'فقط پیام کانال‌های تأییدشده وارد پردازش می‌شود. پیام کانال تأییدنشده ذخیره یا استخراج نمی‌شود؛ فقط مشخصات کانال و شمار پیام‌های قرنطینه نگه‌داری می‌شود.'));
+                if (approvedSupplierChannels.length >= 100) {
+                    channelDetails.appendChild(node('p',
+                        'فهرست کانال‌های تأییدشده به ۱۰۰ مورد نخست محدود است؛ ممکن است کانال تأییدشدهٔ دیگری در این فهرست دیده نشود.'));
+                }
+                // Channel titles/usernames are untrusted: strip bidi controls
+                // and newlines so a label cannot spoof another channel.
+                const cleanChannelText = value => String(value ?? '')
+                    .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+/g, ' ')
+                    .replace(/\s+/g, ' ').trim();
+                // A pending row claiming an approved channel's username/title
+                // under a different key is a possible impostor: flag it, and
+                // never present its sample link as the approved channel's.
+                const approvedDuplicate = channel => {
+                    const username = cleanChannelText(channel.username).toLowerCase();
+                    const title = cleanChannelText(channel.title).toLowerCase();
+                    if (!username && !title) return null;
+                    for (const other of approvedSupplierChannels) {
+                        if (String(other.channel_key) === String(channel.channel_key)) continue;
+                        if (String(other.platform || '') !== String(channel.platform || '')) continue;
+                        const byUsername = !!username
+                            && cleanChannelText(other.username).toLowerCase() === username;
+                        const byTitle = !!title
+                            && cleanChannelText(other.title).toLowerCase() === title;
+                        if (byUsername || byTitle) return {other, byUsername, byTitle};
+                    }
+                    return null;
+                };
+                const channelLabel = channel => {
+                    const platform = channel.platform === 'bale' ? 'بله' : 'تلگرام';
+                    const username = cleanChannelText(channel.username);
+                    const title = cleanChannelText(channel.title);
+                    const name = username ? `@${username}` : (title || 'بدون نام');
+                    // Always show the stable identity (chat_id + channel_key):
+                    // username/title alone can be claimed by an impostor.
+                    const chatId = channel.chat_id === null || channel.chat_id === undefined
+                        || channel.chat_id === '' ? 'ثبت نشده' : String(channel.chat_id);
+                    return `${name} (${platform})`
+                        + (title && username ? ` · ${title}` : '')
+                        + ` · شناسه چت: ${chatId} · کلید کانال: ${cleanChannelText(channel.channel_key)}`;
+                };
+                const decideSupplierChannel = (channel, action, button, statusBox) => async () => {
+                    const revision = Number(channel.revision);
+                    const targetState = action === 'approve' ? 'approved' : 'rejected';
+                    const eventId = `decision:supplier-channel:${channel.channel_key}:${revision}:${action}`;
+                    const duplicate = approvedDuplicate(channel);
+                    const context = {channel_key:String(channel.channel_key),revision,
+                        platform:channel.platform,username:channel.username,
+                        title:cleanChannelText(channel.title),
+                        chat_id:channel.chat_id ?? null,
+                        duplicate_approved_channel_key:duplicate
+                            ? String(duplicate.other.channel_key) : null,
+                        first_seen_at:channel.first_seen_at,last_seen_at:channel.last_seen_at,
+                        seen_count:channel.seen_count,quarantined_count:channel.quarantined_count,
+                        sample_url:channel.sample_url};
+                    const decision = {action,expected_revision:revision};
+                    button.disabled = true;
+                    statusBox.textContent = 'در حال ثبت تصمیم…';
+                    try {
+                        await persistOwnerReviews([reviewRecord(eventId,'supplier_channel',String(channel.channel_key),'pending',context,decision)]);
+                        const receipt = await request('POST',{action,channel_key:String(channel.channel_key),expected_revision:revision},undefined,'supplier_channels');
+                        if (receipt.channel_key !== String(channel.channel_key) || receipt.state !== targetState
+                            || Number(receipt.revision) !== revision + 1) throw new Error('invalid_receipt');
+                        let warning = '';
+                        try { await persistOwnerReviews([reviewRecord(eventId,'supplier_channel',String(channel.channel_key),'accepted',context,decision,receipt)]); }
+                        catch (_error) { warning = ' تصمیم ثبت شد، اما رسید آن هنوز در پایگاه داده وردپرس همگام نشده است.'; }
+                        await dashboard(action === 'approve'
+                            ? `کانال ${channelLabel(channel)} تأیید شد؛ پیام‌های بعدی آن وارد پردازش می‌شود.${warning}`
+                            : `کانال ${channelLabel(channel)} رد شد؛ پیام‌های آن وارد پردازش نمی‌شود.${warning}`,
+                            warning ? 'warning' : 'success',['operations']);
+                    } catch (error) {
+                        try { await persistOwnerReviews([reviewRecord(eventId,'supplier_channel',String(channel.channel_key),error.remoteRejected?'failed':'pending',context,decision,{error:String(error.message||'request_failed')})]); }
+                        catch (_ignored) {}
+                        statusBox.textContent = errorText(error.message);
+                        button.disabled = false;
+                    }
+                };
+                const appendSupplierChannel = (channel, actions) => {
+                    const row = document.createElement('section');
+                    row.className = 'molavi-product-subsection';
+                    const firstSeen = Number(channel.first_seen_at);
+                    row.appendChild(node('p', channelLabel(channel)
+                        + ` · پیام قرنطینه: ${channel.quarantined_count || 0}`
+                        + (Number.isFinite(firstSeen) && firstSeen > 0
+                            ? ` · نخستین مشاهده: ${new Date(firstSeen * 1000).toLocaleString('fa-IR')}` : '')));
+                    const duplicate = approvedDuplicate(channel);
+                    if (duplicate) {
+                        const flag = duplicate.byUsername
+                            ? 'نام کاربری تکراری با کانال تأییدشده'
+                            : 'عنوان تکراری با کانال تأییدشده';
+                        row.appendChild(node('p',
+                            `⚠ ${flag}: ${channelLabel(duplicate.other)} — پیش از تأیید، شناسه چت و کلید کانال را مقایسه کنید.`));
+                    }
+                    if (duplicate && channel.state !== 'approved') {
+                        // The sample link would point at the claimed username,
+                        // which may be the real approved channel, not this row.
+                        row.appendChild(node('p',
+                            'نمونه پیام نمایش داده نمی‌شود؛ لینک نمونهٔ این ردیف تأییدنشده است و ممکن است متعلق به کانال تأییدشده باشد.'));
+                    } else if (channel.sample_url && /^https:\/\/(t\.me|bale\.ai)\/[A-Za-z0-9_]+\/[0-9]+$/.test(channel.sample_url)) {
+                        const link = node('a', 'نمونه پیام کانال');
+                        link.href = channel.sample_url;
+                        link.target = '_blank';
+                        link.rel = 'noopener noreferrer';
+                        row.appendChild(link);
+                    }
+                    const actionStatusBox = node('p', '');
+                    row.appendChild(actionStatusBox);
+                    for (const [action,label] of actions) {
+                        const button = node('button', label, 'button button-secondary');
+                        button.type = 'button';
+                        button.addEventListener('click', decideSupplierChannel(channel, action, button, actionStatusBox));
+                        row.appendChild(button);
+                    }
+                    channelDetails.appendChild(row);
+                };
+                pendingSupplierChannels.forEach(channel =>
+                    appendSupplierChannel(channel, [['approve','تأیید کانال'],['reject','رد کانال']]));
+                approvedSupplierChannels.forEach(channel =>
+                    appendSupplierChannel(channel, [['reject','لغو تأیید']]));
+                technical.appendChild(channelDetails);
             }
             const failedPublicationIds = (ops.failed_publication_ids || []).filter(id=>!workbenchOperationIsDismissed({id,kind:'publish'}));
             const failedBatchIds = (ops.failed_batch_ids || []).filter(id=>!workbenchOperationIsDismissed({id,kind:'batch'}));

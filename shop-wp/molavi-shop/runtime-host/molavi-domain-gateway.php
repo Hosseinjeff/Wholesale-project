@@ -26,6 +26,7 @@ function molavi_domain_routes(): array {
         '/pipeline/stock-lot-actions'=>['GET','POST'],
         '/pipeline/clearance-proposals'=>['GET','POST'],
         '/pipeline/telegram-operator-chats'=>['POST'],
+        '/pipeline/supplier-channels'=>['POST'],
         '/pipeline/autopilot'=>['GET','POST'],
     ];
 }
@@ -68,6 +69,27 @@ function molavi_domain_enrollment(array $body,string $actor): array {
         if(!$row||$row['state']!=='pending'||$row['revision']!==$revision)molavi_domain_fail('telegram_account_changed');
         $now=microtime(true);molavi_domain_sql($db,"UPDATE pending_telegram_chats SET state=?,decided_at=?,decided_by=? WHERE chat_id=? AND state='pending' AND revision=?",[$state,$now,$actor,$id,$revision]);
         return ['ok'=>true,'chat_id'=>$id,'state'=>$state,'revision'=>$revision,'decided_at'=>$now,'already_done'=>false];
+    });
+}
+/** Handoffs.resolve_supplier_channel: revision-checked owner decision; revision advances per decision. */
+function molavi_domain_supplier_channel_decision(array $body,string $actor): array {
+    molavi_domain_body_keys($body,['action','channel_key','expected_revision']);
+    if(!in_array($body['action']??null,['approve','reject'],true)
+        ||!is_string($body['channel_key']??null)
+        ||!preg_match('/^(telegram|bale):([a-z0-9_]{2,64}|chat:-?[0-9]{1,20})$/D',$body['channel_key'])
+        ||!is_int($body['expected_revision']??null)||$body['expected_revision']<1)molavi_domain_fail('invalid_body',400);
+    return molavi_domain_tx('pipeline',static function(SQLite3 $db)use($body,$actor):array {
+        $id=$body['channel_key'];$approve=$body['action']==='approve';
+        $state=$approve?'approved':'rejected';$revision=$body['expected_revision'];
+        $allowedFrom=$approve?['pending','rejected']:['pending','approved'];
+        $row=molavi_domain_row($db,'SELECT revision,state,decided_by,decided_at FROM supplier_channels WHERE channel_key=?',[$id]);
+        if($row&&$row['state']===$state&&$row['revision']===$revision+1&&$row['decided_by']===$actor)
+            return ['ok'=>true,'channel_key'=>$id,'state'=>$state,'revision'=>$revision+1,'decided_at'=>$row['decided_at'],'already_done'=>true];
+        if(!$row||!in_array($row['state'],$allowedFrom,true)||$row['revision']!==$revision)molavi_domain_fail('supplier_channel_changed');
+        $now=microtime(true);
+        molavi_domain_sql($db,'UPDATE supplier_channels SET state=?,decided_at=?,decided_by=?,revision=revision+1 WHERE channel_key=? AND state=? AND revision=?',
+            [$state,$now,substr($actor,0,120),$id,$row['state'],$revision]);
+        return ['ok'=>true,'channel_key'=>$id,'state'=>$state,'revision'=>$revision+1,'decided_at'=>$now,'already_done'=>false];
     });
 }
 function molavi_domain_inventory_api(string $method,string $path,array $body,string $actor): array {
@@ -155,6 +177,7 @@ function molavi_domain_dispatch(string $method,string $path,array $query,?array 
         elseif($path==='/reference/decisions')$result=$method==='POST'?molavi_domain_reference_decision_api($body,$actor):['ok'=>true,'events'=>molavi_domain_read('reference',static fn(SQLite3 $db)=>molavi_domain_rows($db,
             'SELECT * FROM reference_events e WHERE choice IS NULL AND NOT EXISTS (SELECT 1 FROM reference_retirements r WHERE r.event_id=e.event_id) ORDER BY created_at,event_id'))];
         elseif($path==='/pipeline/telegram-operator-chats')$result=molavi_domain_enrollment($body,$actor);
+        elseif($path==='/pipeline/supplier-channels')$result=molavi_domain_supplier_channel_decision($body,$actor);
         elseif($path==='/pipeline/autopilot')$result=molavi_domain_autopilot_api($method,$query,$body,$actor);
         else $result=molavi_domain_inventory_api($method,$path,$body??[],$actor);
         $status=$result['_http_status']??200;unset($result['_http_status']);return ['status'=>$status,'body'=>$result];

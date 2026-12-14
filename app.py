@@ -588,7 +588,9 @@ _SOURCE_TERMINAL_AI_STATUSES = frozenset({
 
 def extract_forward_data(message):
     """Extract data from forwarded Telegram message."""
-    forward_origin = message.get('forward_origin', {})
+    forward_origin = message.get('forward_origin')
+    if not isinstance(forward_origin, dict):
+        forward_origin = {}
 
     # Base data
     data = {
@@ -610,8 +612,10 @@ def extract_forward_data(message):
 
     # Extract origin information
     origin_type = forward_origin.get('type')
-    if origin_type == 'channel':
-        chat = forward_origin.get('chat', {})
+    if origin_type in ('channel', 'chat'):
+        chat = forward_origin.get('chat')
+        if not isinstance(chat, dict):
+            chat = {}
         data['channel_username'] = f"@{chat.get('username', '')}" if chat.get('username') else chat.get('title', 'Channel')
         data['author'] = chat.get('title', 'Channel')
         data['timestamp'] = forward_origin.get('date') or ''
@@ -620,12 +624,18 @@ def extract_forward_data(message):
             data['url'] = f"https://t.me/{chat['username']}/{forward_origin['message_id']}"
 
     elif origin_type == 'user':
-        sender = forward_origin.get('sender_user', {})
-        if sender:
+        sender = forward_origin.get('sender_user')
+        if isinstance(sender, dict) and sender:
             first_name = sender.get('first_name', '')
             last_name = sender.get('last_name', '')
             username = sender.get('username', '')
             data['author'] = f"{first_name} {last_name}".strip() or username or 'User'
+            data['timestamp'] = forward_origin.get('date', '')
+
+    elif origin_type == 'hidden_user':
+        name = forward_origin.get('sender_user_name')
+        if isinstance(name, str) and name.strip():
+            data['author'] = name.strip()
             data['timestamp'] = forward_origin.get('date', '')
 
     return data
@@ -646,8 +656,12 @@ def get_media_type(message):
 
 def extract_bale_forward_data(message):
     """Extract data from forwarded Bale message."""
-    forward_from_chat = message.get('forward_from_chat', {})
-    forward_from = message.get('forward_from', {})
+    forward_from_chat = message.get('forward_from_chat')
+    if not isinstance(forward_from_chat, dict):
+        forward_from_chat = {}
+    forward_from = message.get('forward_from')
+    if not isinstance(forward_from, dict):
+        forward_from = {}
 
     # Base data
     data = {
@@ -679,6 +693,9 @@ def extract_bale_forward_data(message):
         last_name = user.get('last_name', '')
         username = user.get('username', '')
         data['author'] = f"{first_name} {last_name}".strip() or username or 'User'
+        data['timestamp'] = message.get('date')
+    elif isinstance(message.get('forward_sender_name'), str) and message['forward_sender_name'].strip():
+        data['author'] = message['forward_sender_name'].strip()
         data['timestamp'] = message.get('date')
 
     return data
@@ -982,20 +999,75 @@ def extract_direct_data(message, channel):
     }
 
 
+def _is_positive_user(value):
+    """A forward origin is a user only when it carries a usable user id."""
+    if not isinstance(value, dict):
+        return False
+    user_id = value.get('id')
+    if isinstance(user_id, bool):
+        return False
+    if isinstance(user_id, int):
+        return user_id != 0
+    return isinstance(user_id, str) and bool(re.fullmatch(r'-?[0-9]{1,20}', user_id.strip())) \
+        and int(user_id.strip()) != 0
+
+
+def _clean_channel_title(value):
+    """Strip bidi controls/newlines from an untrusted channel title for display."""
+    text = re.sub(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]+',
+                  ' ', str(value or ''))
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+# Legacy (pre-forward_origin) forward markers. Any of them means the post is
+# a forward; an origin that is not positively a user/hidden user must reach
+# the supplier allowlist gate, never fall through as owner direct text.
+_LEGACY_FORWARD_MARKERS = ('forward_from_chat', 'forward_from', 'forward_sender_name',
+                           'forward_date', 'forward_from_message_id')
+# Bale uses the legacy fields; a stray forward_origin is still a forward
+# marker and must not fall through as owner direct text.
+_BALE_FORWARD_MARKERS = _LEGACY_FORWARD_MARKERS + ('forward_origin',)
+
+
+def _normalize_legacy_forward(message):
+    """Synthesize forward_origin from legacy Telegram forward fields.
+
+    forward_from_chat of ANY chat type (channel/group/supergroup/other)
+    becomes a channel/chat origin for the allowlist gate; a positive user
+    or hidden-user origin stays exempt; anything malformed/unknown becomes
+    an explicit unknown origin so the gate quarantines it (default-deny).
+    """
+    if 'forward_origin' in message or not any(key in message for key in _LEGACY_FORWARD_MARKERS):
+        return message
+    legacy_chat = message.get('forward_from_chat')
+    date = message.get('forward_date')
+    if isinstance(legacy_chat, dict) and legacy_chat:
+        origin = {'type': 'channel' if legacy_chat.get('type') == 'channel' else 'chat',
+                  'chat': legacy_chat,
+                  'message_id': message.get('forward_from_message_id'), 'date': date}
+    elif _is_positive_user(message.get('forward_from')):
+        origin = {'type': 'user', 'sender_user': message['forward_from'], 'date': date}
+    elif isinstance(message.get('forward_sender_name'), str) \
+            and message['forward_sender_name'].strip():
+        origin = {'type': 'hidden_user',
+                  'sender_user_name': message['forward_sender_name'].strip(), 'date': date}
+    else:
+        origin = {'type': 'unknown', 'date': date}
+    return {**message, 'forward_origin': origin}
+
+
 def inbound_payload(message, channel):
     """Build the sheet payload for one Telegram or Bale update."""
     chat = message.get('chat') if isinstance(message.get('chat'), dict) else {}
-    legacy_origin = message.get('forward_from_chat')
-    if channel == 'telegram' and 'forward_origin' not in message and isinstance(legacy_origin, dict) and legacy_origin.get('type') == 'channel':
-        message = {**message, 'forward_origin': {'type': 'channel', 'chat': legacy_origin,
-                   'message_id': message.get('forward_from_message_id'), 'date': message.get('forward_date')}}
-    if channel == 'telegram' and str(chat.get('type') or '') == 'channel':
+    if channel == 'telegram':
+        message = _normalize_legacy_forward(message)
+    if str(chat.get('type') or '') == 'channel':
         data = extract_direct_data(message, channel)
         source = 'channel'
     elif channel == 'telegram' and 'forward_origin' in message:
         data = extract_forward_data(message)
         source = 'forward'
-    elif channel == 'bale' and ('forward_from_chat' in message or 'forward_from' in message):
+    elif channel == 'bale' and any(key in message for key in _BALE_FORWARD_MARKERS):
         data = extract_bale_forward_data(message)
         source = 'forward'
     elif message.get('text') or message.get('caption') or get_media_type(message):
@@ -1011,9 +1083,14 @@ def inbound_payload(message, channel):
         data['source_timestamp_basis'] = 'supplier_channel_update'
     elif source == 'forward' and channel == 'telegram':
         origin = message.get('forward_origin') if isinstance(message.get('forward_origin'), dict) else {}
-        data['source_timestamp_basis'] = (
-            'supplier_channel_forward' if origin.get('type') == 'channel' else 'owner_forward'
-        )
+        if origin.get('type') in ('channel', 'chat'):
+            data['source_timestamp_basis'] = 'supplier_channel_forward'
+        elif origin.get('type') in ('user', 'hidden_user'):
+            data['source_timestamp_basis'] = 'owner_forward'
+        else:
+            # Unknown/malformed origin: quarantined by the gate; never claim
+            # owner provenance for it.
+            data['source_timestamp_basis'] = 'forward_receipt'
     elif source == 'forward':
         data['source_timestamp_basis'] = 'forward_receipt'
     elif private_chat(data):
@@ -1043,6 +1120,81 @@ def _remember_quiet(data):
         remember_operator(build_store(), data.get("chat_id"), sender, sender)
     except Exception:
         logger.exception("Could not remember operator chat")
+
+
+def supplier_channel_identity(message, channel, data, source):
+    """Origin identity when a post must pass the supplier allowlist, else None.
+
+    Owner direct text and forwards positively from a user/hidden user are
+    exempt (None). Everything else that is a forward is default-deny: a
+    channel/chat origin (including legacy forward_from_chat of any chat
+    type) carries its identity to the gate, and an unknown/missing/
+    malformed origin returns an empty identity, which the gate records as
+    unidentified and quarantines. The payload's own chat_id is the private
+    chat for forwards, so it cannot identify the origin. Reads the raw
+    message, so legacy fields are honored even though inbound_payload
+    normalized a copy for extraction.
+    """
+    chat = message.get('chat') if isinstance(message.get('chat'), dict) else {}
+    if str(chat.get('type') or '') == 'channel':
+        origin = chat
+    elif channel == 'telegram' and ('forward_origin' in message
+                                     or any(key in message for key in _LEGACY_FORWARD_MARKERS)):
+        # Normalize legacy fields the same way inbound_payload did; a
+        # present forward_origin is authoritative and never falls back.
+        normalized = _normalize_legacy_forward(message)
+        forward_origin = normalized.get('forward_origin')
+        if not isinstance(forward_origin, dict):
+            origin = {}
+        elif forward_origin.get('type') in ('channel', 'chat'):
+            origin_chat = forward_origin.get('chat')
+            origin = origin_chat if isinstance(origin_chat, dict) and origin_chat else {}
+        elif forward_origin.get('type') == 'user' \
+                and _is_positive_user(forward_origin.get('sender_user')):
+            return None
+        elif forward_origin.get('type') == 'hidden_user' \
+                and isinstance(forward_origin.get('sender_user_name'), str) \
+                and forward_origin['sender_user_name'].strip():
+            return None
+        else:
+            origin = {}
+    elif channel == 'bale' and any(key in message for key in _BALE_FORWARD_MARKERS):
+        legacy_chat = message.get('forward_from_chat')
+        forward_origin = message.get('forward_origin')
+        if isinstance(legacy_chat, dict) and legacy_chat:
+            origin = legacy_chat
+        elif _is_positive_user(message.get('forward_from')):
+            return None
+        elif isinstance(message.get('forward_sender_name'), str) \
+                and message['forward_sender_name'].strip():
+            return None
+        elif isinstance(forward_origin, dict) \
+                and forward_origin.get('type') in ('channel', 'chat') \
+                and isinstance(forward_origin.get('chat'), dict) \
+                and forward_origin['chat']:
+            origin = forward_origin['chat']
+        elif isinstance(forward_origin, dict) \
+                and forward_origin.get('type') == 'user' \
+                and _is_positive_user(forward_origin.get('sender_user')):
+            return None
+        elif isinstance(forward_origin, dict) \
+                and forward_origin.get('type') == 'hidden_user' \
+                and isinstance(forward_origin.get('sender_user_name'), str) \
+                and forward_origin['sender_user_name'].strip():
+            return None
+        else:
+            # e.g. empty forward_from_chat without a positive forward_from.
+            origin = {}
+    else:
+        return None
+    return {
+        'platform': channel,
+        'username': str(origin.get('username') or ''),
+        'title': _clean_channel_title(origin.get('title')),
+        'chat_id': origin.get('id'),
+        # An unidentified origin has no trustworthy sample link.
+        'sample_url': str(data.get('url') or '') if origin else '',
+    }
 
 
 def handle_inbound_update(update_json, channel):
@@ -1082,6 +1234,34 @@ def handle_inbound_update(update_json, channel):
                     return jsonify({'status':'enrollment_storage_unavailable'}),503
             logger.warning("Ignoring private %s update from a non-allowlisted chat", channel)
             return jsonify({'status': 'ignored'})
+    # Supplier allowlist: a channel post or a forward from a channel/chat is
+    # trusted supplier input only when that channel is approved. Anything
+    # else is quarantined (identity recorded for the owner workbench, post
+    # never enqueued or extracted). Fail closed when the store is missing.
+    identity = supplier_channel_identity(message, channel, data, source)
+    if identity is not None:
+        queue = handoff_queue()
+        if queue is None:
+            logger.warning("Quarantining channel-sourced %s post: allowlist store unavailable", channel)
+            return jsonify({'status': 'quarantined', 'source': source,
+                            'error': 'supplier_channel_store_unavailable'}), 503
+        try:
+            sighting = queue.record_supplier_channel_sighting(**identity)
+        except Exception:
+            logger.exception('Could not check supplier channel allowlist')
+            return jsonify({'status': 'quarantined', 'source': source,
+                            'error': 'supplier_channel_store_unavailable'}), 503
+        if sighting.get('quarantined'):
+            if private_chat(data):
+                name = ('@' + sighting['username']) if sighting.get('username') else (
+                    _clean_channel_title(sighting.get('title') or identity.get('title'))
+                    or 'این کانال')
+                send_chat_text(data.get('chat_id'),
+                    f"این کانال هنوز تأیید نشده است: {name}. پیام ذخیره نشد؛ برای تأیید یا رد کانال به داشبورد مراجعه کنید.",
+                    channel=channel)
+            return jsonify({'status': 'quarantined', 'source': source,
+                            'channel_key': sighting.get('channel_key') or '',
+                            'channel_state': sighting.get('state') or 'pending'})
     command = command_name(data.get("content") or "") if source == "direct" else None
     if command:
         _remember_quiet(data)
@@ -1907,6 +2087,8 @@ def operations_dashboard_route():
     summary['sheet_conflicts']=len(queue.sheet_sync_conflicts(state='open'))
     summary['worker']=queue.worker_status()
     summary['pending_telegram_chats']=queue.pending_telegram_chats(limit=50)
+    summary['pending_supplier_channels']=queue.pending_supplier_channels(limit=50)
+    summary['approved_supplier_channels']=queue.approved_supplier_channels(limit=100)
     backlog=queue.failed_backlog_snapshot()
     summary['failed_publication_ids']=backlog['publication_ids']
     summary['failed_batch_ids']=backlog['batch_ids']
@@ -1968,6 +2150,42 @@ def telegram_operator_chats_route():
     except Exception:
         logger.exception('Telegram operator decision could not be persisted')
         return jsonify({'ok':False,'error':'telegram_operator_unavailable'}),503
+    response=jsonify({'ok':True,**result})
+    response.headers['Cache-Control']='no-store'
+    return response
+
+
+@app.route('/pipeline/supplier-channels', methods=['POST','OPTIONS'])
+def supplier_channels_route():
+    """Owner-only approval/rejection/revocation of a supplier channel identity."""
+    if request.method == 'OPTIONS':
+        return '', 204
+    token=os.getenv('REFERENCE_BRIDGE_TOKEN') or ''
+    owners={value.strip() for value in (os.getenv('REFERENCE_OWNER_IDS') or '').split(',') if value.strip()}
+    queue=handoff_queue()
+    if queue is None or len(token)<32 or not owners:
+        return jsonify({'ok':False,'error':'unconfigured'}),503
+    actor,auth_error=_owner_api_actor('owner:/pipeline/supplier-channels',token,owners)
+    if auth_error:
+        return jsonify({'ok':False,'error':'unauthorized' if auth_error==401 else 'owner_required'}),auth_error
+    body=request.get_json(silent=True)
+    required={'action','channel_key','expected_revision'}
+    if (not isinstance(body,dict) or set(body)!=required
+            or body.get('action') not in {'approve','reject'}
+            or not isinstance(body.get('channel_key'),str)
+            or not re.fullmatch(r'(telegram|bale):([a-z0-9_]{2,64}|chat:-?[0-9]{1,20})',body['channel_key'])
+            or type(body.get('expected_revision')) is not int or body['expected_revision']<1):
+        return jsonify({'ok':False,'error':'invalid_body'}),400
+    try:
+        result=queue.resolve_supplier_channel(body['channel_key'],
+            expected_revision=body['expected_revision'],approve=body['action']=='approve',actor_id=actor)
+    except JobConflict:
+        return jsonify({'ok':False,'error':'supplier_channel_changed'}),409
+    except ValueError:
+        return jsonify({'ok':False,'error':'invalid_body'}),400
+    except Exception:
+        logger.exception('Supplier channel decision could not be persisted')
+        return jsonify({'ok':False,'error':'supplier_channel_unavailable'}),503
     response=jsonify({'ok':True,**result})
     response.headers['Cache-Control']='no-store'
     return response
@@ -2939,6 +3157,7 @@ def reference_snapshots_browser_cors(response):
         '/pipeline/reconciliation',
         '/pipeline/migration-shadow',
         '/pipeline/telegram-operator-chats',
+        '/pipeline/supplier-channels',
         '/pipeline/reconcile-publication-backlog',
         '/pipeline/product-status-snapshots',
         '/pipeline/ai-confirmations',

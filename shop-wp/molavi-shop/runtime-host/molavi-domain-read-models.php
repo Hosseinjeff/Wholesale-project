@@ -74,6 +74,8 @@ function molavi_domain_operations(array $query, ?float $clock = null): array {
             'publication_holds'=>molavi_domain_row($db,'SELECT COUNT(*) AS n FROM publication_holds')['n'],
             'sheet_conflicts'=>molavi_domain_row($db,"SELECT COUNT(*) AS n FROM sheet_sync_conflicts WHERE state='open'")['n'],
             'worker'=>$worker,'pending_telegram_chats'=>molavi_domain_rows($db,"SELECT chat_id,first_seen_at,last_seen_at,seen_count,revision FROM pending_telegram_chats WHERE state='pending' ORDER BY last_seen_at DESC,chat_id DESC LIMIT 50"),
+            'pending_supplier_channels'=>molavi_domain_rows($db,"SELECT channel_key,platform,username,title,chat_id,state,first_seen_at,last_seen_at,seen_count,quarantined_count,revision,decided_at,decided_by,seed_source,sample_url FROM supplier_channels WHERE state='pending' ORDER BY last_seen_at DESC,channel_key DESC LIMIT 50"),
+            'approved_supplier_channels'=>molavi_domain_rows($db,"SELECT channel_key,platform,username,title,chat_id,state,first_seen_at,last_seen_at,seen_count,quarantined_count,revision,decided_at,decided_by,seed_source,sample_url FROM supplier_channels WHERE state='approved' ORDER BY last_seen_at DESC,channel_key DESC LIMIT 100"),
             'failed_publication_ids'=>$failed['publication_ids'],'failed_batch_ids'=>$failed['batch_ids']];
         $db->exec('COMMIT');return ['ok'=>true,'operations'=>$summary];
     });

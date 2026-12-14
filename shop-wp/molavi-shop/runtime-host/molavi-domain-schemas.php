@@ -41,6 +41,29 @@ CREATE TABLE IF NOT EXISTS jobs (
                 chat_id TEXT PRIMARY KEY, first_seen_at REAL NOT NULL, last_seen_at REAL NOT NULL,
                 seen_count INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1,
                 state TEXT NOT NULL DEFAULT 'pending', decided_at REAL, decided_by TEXT);
+                CREATE TABLE IF NOT EXISTS supplier_channels (
+                channel_key TEXT PRIMARY KEY, platform TEXT NOT NULL, username TEXT, title TEXT,
+                chat_id TEXT, state TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(state IN ('pending','approved','rejected')),
+                first_seen_at REAL NOT NULL, last_seen_at REAL NOT NULL,
+                seen_count INTEGER NOT NULL DEFAULT 1, quarantined_count INTEGER NOT NULL DEFAULT 0,
+                revision INTEGER NOT NULL DEFAULT 1, decided_at REAL, decided_by TEXT,
+                seed_source TEXT, sample_url TEXT);
+                -- Evidenced supplier channels only (catalog/publish.py names,
+                -- catalog/extract.py dispatch, tools/audit_gas_migration.py).
+                -- INSERT OR IGNORE: idempotent, never overwrites an owner decision.
+                INSERT OR IGNORE INTO supplier_channels
+                (channel_key,platform,username,title,chat_id,state,first_seen_at,last_seen_at,
+                 seen_count,quarantined_count,revision,decided_at,decided_by,seed_source,sample_url)
+                VALUES ('telegram:bonakdarjavan','telegram','bonakdarjavan','بنکدار جوان',NULL,'approved',
+                 CAST(strftime('%s','now') AS REAL),CAST(strftime('%s','now') AS REAL),0,0,1,
+                 CAST(strftime('%s','now') AS REAL),'evidence-seed','evidence-seed',NULL),
+                ('telegram:top_shop_rahimi','telegram','top_shop_rahimi','تاپ‌شاپ رحیمی',NULL,'approved',
+                 CAST(strftime('%s','now') AS REAL),CAST(strftime('%s','now') AS REAL),0,0,1,
+                 CAST(strftime('%s','now') AS REAL),'evidence-seed','evidence-seed',NULL),
+                ('telegram:nobelshop118','telegram','nobelshop118','نوبل',NULL,'approved',
+                 CAST(strftime('%s','now') AS REAL),CAST(strftime('%s','now') AS REAL),0,0,1,
+                 CAST(strftime('%s','now') AS REAL),'evidence-seed','evidence-seed',NULL);
 MOLAVI_SCHEMA_PIPELINE_0,
         // catalog/durable.py
         <<<'MOLAVI_SCHEMA_PIPELINE_1'

@@ -15,6 +15,7 @@ define('MOLAVI_REFERENCE_BRIDGE_TOKEN', str_repeat('s', 40));
 define('MOLAVI_REFERENCE_SERVER_URL', 'https://example.invalid');
 define('MOLAVI_STATE_ROOT', sys_get_temp_dir() . '/molavi-domain-ingestion-' . bin2hex(random_bytes(6)));
 define('TELEGRAM_OPERATOR_CHAT_IDS', '424242');
+define('BALE_OPERATOR_CHAT_IDS', '424242');
 define('TELEGRAM_WEBHOOK_SECRET', 'test-secret-test-secret-test12');
 $GLOBALS['options'] = ['molavi_state_active' => true];
 $GLOBALS['caps_actions'] = [];
@@ -44,6 +45,8 @@ require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-core.php';
 require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-schemas.php';
 require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-jobs.php';
 require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-ingestion.php';
+require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-read-models.php';
+require __DIR__ . '/../shop-wp/molavi-shop/runtime-host/molavi-domain-gateway.php';
 (new SQLite3(molavi_state_path('pipeline')))->close();
 register_shutdown_function(static function (): void {
     foreach (glob(MOLAVI_STATE_ROOT . '/*') as $file) unlink($file);
@@ -146,5 +149,150 @@ $result = molavi_domain_ingest_update(['message' => ['message_id' => 1, 'date' =
     'chat' => ['id' => 424242, 'type' => 'private'], 'text' => '/store']], 'telegram');
 ing_check($result['status'] === 'command' && ($result['relayed'] ?? false) === true, 'command relayed to Railway');
 ing_check(count($GLOBALS['http_calls']) === 1 && str_ends_with($GLOBALS['http_calls'][0]['url'], '/webhook'), 'relay hits Railway webhook');
+
+// --- supplier channel allowlist ---------------------------------------
+$inboxCount = static fn(): int => (int) (molavi_domain_read('pipeline', static fn(SQLite3 $db) =>
+    molavi_domain_row($db, 'SELECT COUNT(*) c FROM inbox')['c'] ?? 0));
+$before = $inboxCount();
+$unknownPost = ['channel_post' => ['message_id' => 9001, 'date' => 1760795562,
+    'chat' => ['id' => -100999, 'type' => 'channel', 'username' => 'unknown_shop', 'title' => 'Unknown'],
+    'text' => 'چای ۱۲۰٬۰۰۰ تومان']];
+$result = molavi_domain_ingest_update($unknownPost, 'telegram');
+ing_check($result['status'] === 'quarantined' && $result['channel_state'] === 'pending', 'unknown channel quarantined');
+ing_check($inboxCount() === $before, 'quarantined post not queued');
+$approvedPost = ['channel_post' => ['message_id' => 9002, 'date' => 1760795562,
+    'chat' => ['id' => -100123, 'type' => 'channel', 'username' => 'top_shop_rahimi', 'title' => 'Top Shop Rahimi'],
+    'text' => 'چای ۱۲۰٬۰۰۰ تومان']];
+ing_check(molavi_domain_ingest_update($approvedPost, 'telegram')['status'] === 'success', 'seeded channel passes');
+ing_check($inboxCount() === $before + 1, 'approved post queued');
+$unknownForward = ['message' => ['message_id' => 9003, 'date' => 1760799000,
+    'from' => ['username' => 'owner'], 'chat' => ['id' => 424242, 'type' => 'private'],
+    'text' => 'چای', 'forward_origin' => ['type' => 'channel', 'message_id' => 5, 'date' => 1760795562,
+        'chat' => ['id' => -100888, 'type' => 'channel', 'username' => 'other_shop', 'title' => 'Other']]]];
+ing_check(molavi_domain_ingest_update($unknownForward, 'telegram')['status'] === 'quarantined', 'unknown forward quarantined');
+ing_check($inboxCount() === $before + 1, 'quarantined forward not queued');
+$ops = molavi_domain_operations([])['operations'];
+ing_check(count($ops['pending_supplier_channels']) === 2, 'pending supplier channels listed');
+ing_check(count($ops['approved_supplier_channels']) === 3, 'seeded supplier channels listed');
+$pendingRow = null;
+foreach ($ops['pending_supplier_channels'] as $row)
+    if ($row['channel_key'] === 'telegram:unknown_shop') $pendingRow = $row;
+ing_check($pendingRow !== null && $pendingRow['sample_url'] === 'https://t.me/unknown_shop/9001', 'sample post link recorded');
+$decision = molavi_domain_supplier_channel_decision(
+    ['action' => 'approve', 'channel_key' => 'telegram:unknown_shop',
+     'expected_revision' => (int) $pendingRow['revision']], 'wp:7');
+ing_check($decision['state'] === 'approved' && $decision['revision'] === (int) $pendingRow['revision'] + 1, 'approve advances revision');
+$retry = molavi_domain_supplier_channel_decision(
+    ['action' => 'approve', 'channel_key' => 'telegram:unknown_shop',
+     'expected_revision' => (int) $pendingRow['revision']], 'wp:7');
+ing_check($retry['already_done'] === true, 'decision retry is already_done');
+ing_check(molavi_domain_ingest_update($unknownPost, 'telegram')['status'] === 'success', 'approved channel now passes');
+try {
+    molavi_domain_supplier_channel_decision(
+        ['action' => 'reject', 'channel_key' => 'telegram:unknown_shop', 'expected_revision' => 1], 'wp:7');
+    ing_check(false, 'stale revision conflicts');
+} catch (MolaviWorkflowError $e) {
+    ing_check($e->getMessage() === 'supplier_channel_changed', 'stale revision conflicts');
+}
+
+// --- legacy / unknown-origin forwards: default-deny -------------------
+$forwardBase = ['message_id' => 9100, 'date' => 1760799000,
+    'from' => ['id' => 424242], 'chat' => ['id' => 424242, 'type' => 'private'],
+    'text' => 'چای ۱۲۰٬۰۰۰ تومان'];
+$before = $inboxCount();
+foreach (['channel', 'group', 'supergroup'] as $legacyType) {
+    $legacy = $forwardBase + ['forward_from_chat' => ['id' => -4004, 'type' => $legacyType,
+        'title' => 'Legacy Shop', 'username' => 'legacy_shop'],
+        'forward_from_message_id' => 7, 'forward_date' => 1760795562];
+    $result = molavi_domain_ingest_update(['message' => $legacy], 'telegram');
+    ing_check($result['status'] === 'quarantined', 'legacy ' . $legacyType . ' forward quarantined');
+}
+ing_check($inboxCount() === $before, 'legacy forwards not queued');
+$ops = molavi_domain_operations([])['operations'];
+$legacyRow = null;
+foreach ($ops['pending_supplier_channels'] as $row)
+    if ($row['channel_key'] === 'telegram:legacy_shop') $legacyRow = $row;
+ing_check($legacyRow !== null && (string) $legacyRow['chat_id'] === '-4004'
+    && $legacyRow['sample_url'] === 'https://t.me/legacy_shop/7', 'legacy forward identity recorded');
+
+$unknownOrigins = [
+    ['forward_origin' => ['type' => 'mystery', 'date' => 1760795562]],
+    ['forward_origin' => ['date' => 1760795562]],
+    ['forward_origin' => []],
+    ['forward_origin' => ['type' => 'user', 'date' => 1760795562]],
+    ['forward_origin' => ['type' => 'hidden_user', 'date' => 1760795562]],
+    ['forward_origin' => ['type' => 'channel', 'date' => 1760795562]],
+    ['forward_from_chat' => []],
+    ['forward_from' => []],
+    ['forward_date' => 1760795562],
+];
+foreach ($unknownOrigins as $extra) {
+    $result = molavi_domain_ingest_update(['message' => $forwardBase + $extra], 'telegram');
+    ing_check($result['status'] === 'quarantined'
+        && ($result['channel_state'] ?? '') === 'unidentified', 'unknown origin quarantined');
+}
+// Bale: empty forward_from_chat without a positive forward_from quarantines.
+$result = molavi_domain_ingest_update(
+    ['message' => $forwardBase + ['forward_from_chat' => []]], 'bale');
+ing_check($result['status'] === 'quarantined'
+    && ($result['channel_state'] ?? '') === 'unidentified', 'bale empty forward chat quarantined');
+ing_check($inboxCount() === $before, 'unknown-origin forwards not queued');
+
+// Positively user / hidden-user forwards stay exempt.
+foreach ([
+    ['forward_origin' => ['type' => 'hidden_user', 'date' => 1760795562,
+        'sender_user_name' => 'Seller']],
+    ['forward_from' => ['id' => 55, 'first_name' => 'Seller'], 'forward_date' => 1760795562],
+    ['forward_sender_name' => 'Seller', 'forward_date' => 1760795562],
+] as $extra) {
+    $result = molavi_domain_ingest_update(['message' => $forwardBase + $extra], 'telegram');
+    ing_check($result['status'] === 'success', 'user/hidden-user forward passes');
+}
+
+// Reject the pending legacy channel: later forwards stay quarantined.
+$decision = molavi_domain_supplier_channel_decision(
+    ['action' => 'reject', 'channel_key' => 'telegram:legacy_shop',
+     'expected_revision' => (int) $legacyRow['revision']], 'wp:7');
+ing_check($decision['state'] === 'rejected', 'legacy channel rejected');
+$legacyAgain = $forwardBase + ['forward_from_chat' => ['id' => -4004, 'type' => 'group',
+    'title' => 'Legacy Shop', 'username' => 'legacy_shop'],
+    'forward_from_message_id' => 8, 'forward_date' => 1760795562];
+$result = molavi_domain_ingest_update(['message' => $legacyAgain], 'telegram');
+ing_check($result['status'] === 'quarantined'
+    && ($result['channel_state'] ?? '') === 'rejected', 'rejected legacy channel quarantined');
+
+// --- Bale channel post: quarantine, approve, revoke -------------------
+$balePost = ['channel_post' => ['message_id' => 9201, 'date' => 1760795562,
+    'chat' => ['id' => 888, 'type' => 'channel', 'username' => 'bale_shop', 'title' => 'Bale Shop'],
+    'text' => 'چای ۱۲۰٬۰۰۰ تومان']];
+$before = $inboxCount();
+$result = molavi_domain_ingest_update($balePost, 'bale');
+ing_check($result['status'] === 'quarantined'
+    && ($result['channel_key'] ?? '') === 'bale:bale_shop', 'bale channel post quarantined');
+ing_check($inboxCount() === $before, 'quarantined bale post not queued');
+$ops = molavi_domain_operations([])['operations'];
+$baleRow = null;
+foreach ($ops['pending_supplier_channels'] as $row)
+    if ($row['channel_key'] === 'bale:bale_shop') $baleRow = $row;
+ing_check($baleRow !== null && $baleRow['sample_url'] === 'https://bale.ai/bale_shop/9201',
+    'bale pending identity recorded');
+$decision = molavi_domain_supplier_channel_decision(
+    ['action' => 'approve', 'channel_key' => 'bale:bale_shop',
+     'expected_revision' => (int) $baleRow['revision']], 'wp:7');
+ing_check($decision['state'] === 'approved', 'bale channel approved');
+$balePost['channel_post']['message_id'] = 9202;
+ing_check(molavi_domain_ingest_update($balePost, 'bale')['status'] === 'success',
+    'approved bale channel passes');
+ing_check($inboxCount() === $before + 1, 'approved bale post queued');
+// Revoke the approval: the next post quarantines as rejected.
+$decision = molavi_domain_supplier_channel_decision(
+    ['action' => 'reject', 'channel_key' => 'bale:bale_shop',
+     'expected_revision' => (int) $decision['revision']], 'wp:7');
+ing_check($decision['state'] === 'rejected', 'bale approval revoked');
+$balePost['channel_post']['message_id'] = 9203;
+$result = molavi_domain_ingest_update($balePost, 'bale');
+ing_check($result['status'] === 'quarantined'
+    && ($result['channel_state'] ?? '') === 'rejected', 'revoked bale channel quarantined');
+ing_check($inboxCount() === $before + 1, 'revoked bale post not queued');
 
 echo 'PASS native ingestion ' . $count . " checks\n";

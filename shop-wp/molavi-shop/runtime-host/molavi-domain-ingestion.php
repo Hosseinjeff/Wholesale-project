@@ -205,7 +205,7 @@ function molavi_domain_ingest_forward(array $message): array {
         'chat_id' => (is_array($message['chat'] ?? null) ? $message['chat'] : [])['id'] ?? null,
     ];
     $type = (string) ($origin['type'] ?? '');
-    if ($type === 'channel') {
+    if ($type === 'channel' || $type === 'chat') {
         $chat = is_array($origin['chat'] ?? null) ? $origin['chat'] : [];
         $username = (string) ($chat['username'] ?? '');
         $data['channel_username'] = $username !== '' ? '@' . $username : ((string) ($chat['title'] ?? '') !== '' ? (string) $chat['title'] : 'Channel');
@@ -217,6 +217,10 @@ function molavi_domain_ingest_forward(array $message): array {
         $sender = is_array($origin['sender_user'] ?? null) ? $origin['sender_user'] : [];
         $name = trim(((string) ($sender['first_name'] ?? '')) . ' ' . ((string) ($sender['last_name'] ?? '')));
         $data['author'] = $name !== '' ? $name : ((string) ($sender['username'] ?? '') !== '' ? (string) $sender['username'] : 'User');
+        $data['timestamp'] = $origin['date'] ?? '';
+    } elseif ($type === 'hidden_user' && is_string($origin['sender_user_name'] ?? null)
+            && trim($origin['sender_user_name']) !== '') {
+        $data['author'] = trim($origin['sender_user_name']);
         $data['timestamp'] = $origin['date'] ?? '';
     }
     return $data;
@@ -250,24 +254,80 @@ function molavi_domain_ingest_bale_forward(array $message): array {
         $name = trim(((string) ($forwardFrom['first_name'] ?? '')) . ' ' . ((string) ($forwardFrom['last_name'] ?? '')));
         $data['author'] = $name !== '' ? $name : ((string) ($forwardFrom['username'] ?? '') !== '' ? (string) $forwardFrom['username'] : 'User');
         $data['timestamp'] = $message['date'] ?? null;
+    } elseif (is_string($message['forward_sender_name'] ?? null)
+            && trim($message['forward_sender_name']) !== '') {
+        $data['author'] = trim($message['forward_sender_name']);
+        $data['timestamp'] = $message['date'] ?? null;
     }
     return $data;
+}
+
+/** A forward origin is a user only when it carries a usable user id. */
+function molavi_domain_ingest_positive_user($value): bool {
+    if (!is_array($value)) return false;
+    $id = $value['id'] ?? null;
+    if (is_int($id)) return $id !== 0;
+    return is_string($id) && preg_match('/^-?[0-9]{1,20}$/D', trim($id)) === 1
+        && (int) trim($id) !== 0;
+}
+
+/** Strip bidi controls/newlines from an untrusted channel title for display. */
+function molavi_domain_ingest_clean_title($value): string {
+    $text = preg_replace('/[\x00-\x1F\x7F-\x{009F}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]+/u',
+        ' ', (string) ($value ?? ''));
+    return trim((string) preg_replace('/\s+/u', ' ', (string) $text));
+}
+
+/**
+ * Synthesize forward_origin from legacy Telegram forward fields.
+ * forward_from_chat of ANY chat type (channel/group/supergroup/other)
+ * becomes a channel/chat origin for the allowlist gate; a positive user
+ * or hidden-user origin stays exempt; anything malformed/unknown becomes
+ * an explicit unknown origin so the gate quarantines it (default-deny).
+ */
+function molavi_domain_ingest_normalize_legacy_forward(array $message): array {
+    $markers = ['forward_from_chat', 'forward_from', 'forward_sender_name',
+        'forward_date', 'forward_from_message_id'];
+    if (array_key_exists('forward_origin', $message)) return $message;
+    $hasMarker = false;
+    foreach ($markers as $marker) if (array_key_exists($marker, $message)) $hasMarker = true;
+    if (!$hasMarker) return $message;
+    $legacyChat = $message['forward_from_chat'] ?? null;
+    $date = $message['forward_date'] ?? null;
+    if (is_array($legacyChat) && $legacyChat) {
+        $message['forward_origin'] = [
+            'type' => (($legacyChat['type'] ?? '') === 'channel') ? 'channel' : 'chat',
+            'chat' => $legacyChat,
+            'message_id' => $message['forward_from_message_id'] ?? null, 'date' => $date];
+    } elseif (molavi_domain_ingest_positive_user($message['forward_from'] ?? null)) {
+        $message['forward_origin'] = ['type' => 'user',
+            'sender_user' => $message['forward_from'], 'date' => $date];
+    } elseif (is_string($message['forward_sender_name'] ?? null)
+            && trim($message['forward_sender_name']) !== '') {
+        $message['forward_origin'] = ['type' => 'hidden_user',
+            'sender_user_name' => trim($message['forward_sender_name']), 'date' => $date];
+    } else {
+        $message['forward_origin'] = ['type' => 'unknown', 'date' => $date];
+    }
+    return $message;
 }
 
 /** app.py inbound_payload: build the sheet payload for one Telegram or Bale update. Returns [data|null, source]. */
 function molavi_domain_ingest_payload(array $message, string $channel): array {
     $chat = is_array($message['chat'] ?? null) ? $message['chat'] : [];
-    if ($channel === 'telegram' && !isset($message['forward_origin']) && ($message['forward_from_chat']['type']??'')==='channel') {
-        $message['forward_origin']=['type'=>'channel','chat'=>$message['forward_from_chat'],
-            'message_id'=>$message['forward_from_message_id']??null,'date'=>$message['forward_date']??null];
-    }
-    if ($channel === 'telegram' && (string) ($chat['type'] ?? '') === 'channel') {
+    if ($channel === 'telegram') $message = molavi_domain_ingest_normalize_legacy_forward($message);
+    if ((string) ($chat['type'] ?? '') === 'channel') {
         $data = molavi_domain_ingest_direct($message, $channel);
         $source = 'channel';
     } elseif ($channel === 'telegram' && array_key_exists('forward_origin', $message)) {
         $data = molavi_domain_ingest_forward($message);
         $source = 'forward';
-    } elseif ($channel === 'bale' && (array_key_exists('forward_from_chat', $message) || array_key_exists('forward_from', $message))) {
+    } elseif ($channel === 'bale' && (array_key_exists('forward_from_chat', $message)
+            || array_key_exists('forward_from', $message)
+            || array_key_exists('forward_sender_name', $message)
+            || array_key_exists('forward_date', $message)
+            || array_key_exists('forward_from_message_id', $message)
+            || array_key_exists('forward_origin', $message))) {
         $data = molavi_domain_ingest_bale_forward($message);
         $source = 'forward';
     } elseif ((string) ($message['text'] ?? '') !== '' || (string) ($message['caption'] ?? '') !== '' || molavi_domain_ingest_media_type($message) !== null) {
@@ -283,7 +343,13 @@ function molavi_domain_ingest_payload(array $message, string $channel): array {
         $data['source_timestamp_basis'] = 'supplier_channel_update';
     } elseif ($source === 'forward' && $channel === 'telegram') {
         $origin = is_array($message['forward_origin'] ?? null) ? $message['forward_origin'] : [];
-        $data['source_timestamp_basis'] = (string) ($origin['type'] ?? '') === 'channel' ? 'supplier_channel_forward' : 'owner_forward';
+        $originType = (string) ($origin['type'] ?? '');
+        // Unknown/malformed origin is quarantined by the gate; never claim
+        // owner provenance for it.
+        $data['source_timestamp_basis'] = in_array($originType, ['channel', 'chat'], true)
+            ? 'supplier_channel_forward'
+            : (in_array($originType, ['user', 'hidden_user'], true)
+                ? 'owner_forward' : 'forward_receipt');
     } elseif ($source === 'forward') {
         $data['source_timestamp_basis'] = 'forward_receipt';
     } elseif (molavi_domain_ingest_private($data)) {
@@ -383,6 +449,156 @@ function molavi_domain_ingest_record_pending($chatId): bool {
             SELECT chat_id FROM pending_telegram_chats WHERE state=\'pending\' ORDER BY last_seen_at DESC,chat_id DESC LIMIT -1 OFFSET 500)');
     });
     return true;
+}
+
+/**
+ * Origin identity when a post must pass the supplier allowlist, else null.
+ * Owner direct text and forwards positively from a user/hidden user are
+ * exempt. Every other forward is default-deny: a channel/chat origin
+ * (including legacy forward_from_chat of any chat type) carries its
+ * identity to the gate, and an unknown/missing/malformed origin returns an
+ * empty identity, which the gate records as unidentified and quarantines.
+ * Reads the raw message, so legacy fields are honored even though the
+ * payload builder normalized a copy for extraction.
+ */
+function molavi_domain_supplier_channel_identity(array $message, string $channel, array $data, string $source): ?array {
+    $chat = is_array($message['chat'] ?? null) ? $message['chat'] : [];
+    if ((string) ($chat['type'] ?? '') === 'channel') {
+        $origin = $chat;
+    } elseif ($channel === 'telegram' && (array_key_exists('forward_origin', $message)
+            || array_key_exists('forward_from_chat', $message)
+            || array_key_exists('forward_from', $message)
+            || array_key_exists('forward_sender_name', $message)
+            || array_key_exists('forward_date', $message)
+            || array_key_exists('forward_from_message_id', $message))) {
+        $normalized = molavi_domain_ingest_normalize_legacy_forward($message);
+        $forwardOrigin = is_array($normalized['forward_origin'] ?? null)
+            ? $normalized['forward_origin'] : [];
+        $originType = (string) ($forwardOrigin['type'] ?? '');
+        if (in_array($originType, ['channel', 'chat'], true)) {
+            $origin = is_array($forwardOrigin['chat'] ?? null) && $forwardOrigin['chat']
+                ? $forwardOrigin['chat'] : [];
+        } elseif ($originType === 'user'
+                && molavi_domain_ingest_positive_user($forwardOrigin['sender_user'] ?? null)) {
+            return null;
+        } elseif ($originType === 'hidden_user'
+                && is_string($forwardOrigin['sender_user_name'] ?? null)
+                && trim($forwardOrigin['sender_user_name']) !== '') {
+            return null;
+        } else {
+            $origin = [];
+        }
+    } elseif ($channel === 'bale' && (array_key_exists('forward_from_chat', $message)
+            || array_key_exists('forward_from', $message)
+            || array_key_exists('forward_sender_name', $message)
+            || array_key_exists('forward_date', $message)
+            || array_key_exists('forward_from_message_id', $message)
+            || array_key_exists('forward_origin', $message))) {
+        $legacyChat = $message['forward_from_chat'] ?? null;
+        $forwardOrigin = is_array($message['forward_origin'] ?? null)
+            ? $message['forward_origin'] : [];
+        $originType = (string) ($forwardOrigin['type'] ?? '');
+        if (is_array($legacyChat) && $legacyChat) {
+            $origin = $legacyChat;
+        } elseif (molavi_domain_ingest_positive_user($message['forward_from'] ?? null)) {
+            return null;
+        } elseif (is_string($message['forward_sender_name'] ?? null)
+                && trim($message['forward_sender_name']) !== '') {
+            return null;
+        } elseif (in_array($originType, ['channel', 'chat'], true)
+                && is_array($forwardOrigin['chat'] ?? null) && $forwardOrigin['chat']) {
+            $origin = $forwardOrigin['chat'];
+        } elseif ($originType === 'user'
+                && molavi_domain_ingest_positive_user($forwardOrigin['sender_user'] ?? null)) {
+            return null;
+        } elseif ($originType === 'hidden_user'
+                && is_string($forwardOrigin['sender_user_name'] ?? null)
+                && trim($forwardOrigin['sender_user_name']) !== '') {
+            return null;
+        } else {
+            // e.g. empty forward_from_chat without a positive forward_from.
+            $origin = [];
+        }
+    } else {
+        return null;
+    }
+    return ['platform' => $channel, 'username' => (string) ($origin['username'] ?? ''),
+        'title' => molavi_domain_ingest_clean_title($origin['title'] ?? ''),
+        'chat_id' => $origin['id'] ?? null,
+        // An unidentified origin has no trustworthy sample link.
+        'sample_url' => $origin ? (string) ($data['url'] ?? '') : ''];
+}
+
+/**
+ * Handoffs.record_supplier_channel_sighting: gate one channel-sourced post.
+ * Approved passes; pending/rejected/unknown is recorded (identity only) and
+ * quarantined. Chat id is the stable identity; a username bound to a
+ * different chat id is a different channel and starts pending.
+ */
+function molavi_domain_supplier_channel_sighting(array $identity): array {
+    $platform = strtolower(trim((string) ($identity['platform'] ?? '')));
+    if (!in_array($platform, ['telegram', 'bale'], true)) molavi_domain_fail('invalid_body', 400);
+    $username = strtolower(ltrim(trim((string) ($identity['username'] ?? '')), '@'));
+    if (!preg_match('/^[a-z0-9_]{2,64}$/D', $username)) $username = '';
+    $chatValue = isset($identity['chat_id']) && $identity['chat_id'] !== null ? trim((string) $identity['chat_id']) : '';
+    if (!preg_match('/^-?[0-9]{1,20}$/D', $chatValue)) $chatValue = '';
+    if ($username === '' && $chatValue === '')
+        return ['channel_key' => '', 'platform' => $platform, 'username' => '', 'title' => '',
+            'chat_id' => '', 'state' => 'unidentified', 'revision' => 0,
+            'seen_count' => 0, 'quarantined_count' => 0, 'quarantined' => true];
+    // Untrusted display text: strip bidi controls/newlines before storing
+    // so the workbench label and operator notice cannot be spoofed.
+    $title = molavi_domain_ingest_clean_title($identity['title'] ?? '');
+    if (function_exists('mb_substr')) $title = mb_substr($title, 0, 200, 'UTF-8');
+    else $title = substr($title, 0, 200);
+    $url = trim((string) ($identity['sample_url'] ?? ''));
+    if (!preg_match('~^https://(t\.me|bale\.ai)/[A-Za-z0-9_]+/[0-9]+$~D', $url)) $url = '';
+    $stamp = microtime(true);
+    return molavi_domain_tx('pipeline', static function (SQLite3 $db) use ($platform, $username, $chatValue, $title, $url, $stamp): array {
+        // Pending captures expire like pending Telegram chats; a rejection never does.
+        molavi_domain_sql($db, "DELETE FROM supplier_channels WHERE state='pending' AND last_seen_at<?", [$stamp - 30 * 86400]);
+        $row = null;
+        if ($chatValue !== '')
+            $row = molavi_domain_row($db, 'SELECT * FROM supplier_channels WHERE platform=? AND chat_id=?', [$platform, $chatValue]);
+        if ($row === null && $username !== '') {
+            $candidate = molavi_domain_row($db, 'SELECT * FROM supplier_channels WHERE platform=? AND username=?
+                ORDER BY CASE WHEN chat_id IS NULL THEN 0 ELSE 1 END,channel_key LIMIT 1', [$platform, $username]);
+            if ($candidate !== null && !($chatValue !== '' && !empty($candidate['chat_id'])
+                    && (string) $candidate['chat_id'] !== $chatValue)) $row = $candidate;
+        }
+        if ($row === null) {
+            $key = $platform . ':chat:' . $chatValue;
+            if ($username !== '' && molavi_domain_row($db,
+                    'SELECT 1 AS x FROM supplier_channels WHERE channel_key=?', [$platform . ':' . $username]) === null)
+                $key = $platform . ':' . $username;
+            molavi_domain_sql($db, "INSERT INTO supplier_channels
+                (channel_key,platform,username,title,chat_id,state,first_seen_at,last_seen_at,
+                 seen_count,quarantined_count,revision,sample_url)
+                VALUES (?,?,?,?,?,'pending',?,?,1,1,1,?)",
+                [$key, $platform, $username !== '' ? $username : null, $title !== '' ? $title : null,
+                 $chatValue !== '' ? $chatValue : null, $stamp, $stamp, $url !== '' ? $url : null]);
+            molavi_domain_sql($db, "DELETE FROM supplier_channels WHERE channel_key IN (
+                SELECT channel_key FROM supplier_channels
+                WHERE state='pending' ORDER BY last_seen_at DESC,channel_key DESC LIMIT -1 OFFSET 500)");
+            $result = molavi_domain_row($db, 'SELECT * FROM supplier_channels WHERE channel_key=?', [$key]);
+            $result['quarantined'] = true;
+            return $result;
+        }
+        $approved = $row['state'] === 'approved';
+        molavi_domain_sql($db, "UPDATE supplier_channels SET last_seen_at=?,
+                seen_count=seen_count+1, quarantined_count=quarantined_count+?,
+                revision=revision+?, username=COALESCE(?,username), title=COALESCE(?,title),
+                chat_id=COALESCE(chat_id,?),
+                sample_url=CASE WHEN ?='' THEN sample_url ELSE ? END
+            WHERE channel_key=?",
+            [$stamp, $approved ? 0 : 1, $approved ? 0 : 1,
+             $username !== '' ? $username : null, $title !== '' ? $title : null,
+             $chatValue !== '' ? $chatValue : null,
+             $approved ? '' : $url, $approved ? '' : $url, $row['channel_key']]);
+        $result = molavi_domain_row($db, 'SELECT * FROM supplier_channels WHERE channel_key=?', [$row['channel_key']]);
+        $result['quarantined'] = !$approved;
+        return $result;
+    });
 }
 
 /** Handoffs.batch: group unbatched inbox rows (100 max, 5 s quiet floor) into one batch job. Null when nothing is due. */
@@ -600,6 +816,34 @@ function molavi_domain_ingest_update(array $update, string $channel, string $raw
             return ['status' => 'ignored', 'http' => 200];
         }
     }
+    // Supplier allowlist: channel-sourced posts ingest only from approved
+    // channels; anything else is quarantined (identity recorded for the
+    // workbench, post never queued). Fail closed when the store errors.
+    $identity = molavi_domain_supplier_channel_identity($message, $channel, $data, $source);
+    if ($identity !== null) {
+        try {
+            $sighting = molavi_domain_supplier_channel_sighting($identity);
+        } catch (Throwable $e) {
+            error_log('[molavi-ingest] supplier channel allowlist unavailable');
+            return ['status' => 'quarantined', 'http' => 503, 'source' => $source,
+                'error' => 'supplier_channel_store_unavailable'];
+        }
+        if (!empty($sighting['quarantined'])) {
+            if (molavi_domain_ingest_private($data)) {
+                $cleanTitle = molavi_domain_ingest_clean_title(
+                    (string) ($sighting['title'] ?? '') !== ''
+                        ? $sighting['title'] : ($identity['title'] ?? ''));
+                $name = !empty($sighting['username']) ? '@' . $sighting['username']
+                    : ($cleanTitle !== '' ? $cleanTitle : 'این کانال');
+                molavi_domain_ingest_send_text($data['chat_id'],
+                    'این کانال هنوز تأیید نشده است: ' . $name . '. پیام ذخیره نشد؛ برای تأیید یا رد کانال به داشبورد مراجعه کنید.',
+                    $channel);
+            }
+            return ['status' => 'quarantined', 'http' => 200, 'source' => $source,
+                'channel_key' => (string) ($sighting['channel_key'] ?? ''),
+                'channel_state' => (string) ($sighting['state'] ?? 'pending')];
+        }
+    }
     $command = $source === 'direct' ? molavi_domain_ingest_command((string) ($data['content'] ?? '')) : null;
     if ($command !== null) return molavi_domain_ingest_relay_result($update, $channel, $rawBody);
     $replyCandidate = $source === 'direct' && (!empty($message['reply_to_message'])
@@ -648,7 +892,7 @@ add_action('rest_api_init', static function (): void {
                 }
                 $http = (int) ($result['http'] ?? 200);
                 $body = ['status' => (string) ($result['status'] ?? 'error')];
-                foreach (['source', 'command', 'error'] as $key)
+                foreach (['source', 'command', 'error', 'channel_key', 'channel_state'] as $key)
                     if (isset($result[$key])) $body[$key] = $result[$key];
                 return new WP_REST_Response($body, $http);
             }]);

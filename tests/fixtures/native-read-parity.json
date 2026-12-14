@@ -247,6 +247,60 @@
             "progress_age_seconds": 10.0
           },
           "pending_telegram_chats": [],
+          "pending_supplier_channels": [],
+          "approved_supplier_channels": [
+            {
+              "channel_key": "telegram:bonakdarjavan",
+              "platform": "telegram",
+              "username": "bonakdarjavan",
+              "title": "بنکدار جوان",
+              "chat_id": null,
+              "state": "approved",
+              "first_seen_at": 1000.0,
+              "last_seen_at": 1000.0,
+              "seen_count": 0,
+              "quarantined_count": 0,
+              "revision": 1,
+              "decided_at": 1000.0,
+              "decided_by": "evidence-seed",
+              "seed_source": "evidence-seed",
+              "sample_url": null
+            },
+            {
+              "channel_key": "telegram:nobelshop118",
+              "platform": "telegram",
+              "username": "nobelshop118",
+              "title": "نوبل",
+              "chat_id": null,
+              "state": "approved",
+              "first_seen_at": 1000.0,
+              "last_seen_at": 1000.0,
+              "seen_count": 0,
+              "quarantined_count": 0,
+              "revision": 1,
+              "decided_at": 1000.0,
+              "decided_by": "evidence-seed",
+              "seed_source": "evidence-seed",
+              "sample_url": null
+            },
+            {
+              "channel_key": "telegram:top_shop_rahimi",
+              "platform": "telegram",
+              "username": "top_shop_rahimi",
+              "title": "تاپ‌شاپ رحیمی",
+              "chat_id": null,
+              "state": "approved",
+              "first_seen_at": 1000.0,
+              "last_seen_at": 1000.0,
+              "seen_count": 0,
+              "quarantined_count": 0,
+              "revision": 1,
+              "decided_at": 1000.0,
+              "decided_by": "evidence-seed",
+              "seed_source": "evidence-seed",
+              "sample_url": null
+            }
+          ],
           "failed_publication_ids": [
             "publish:synthetic-1"
           ],
@@ -338,6 +392,60 @@
             "progress_age_seconds": 10.0
           },
           "pending_telegram_chats": [],
+          "pending_supplier_channels": [],
+          "approved_supplier_channels": [
+            {
+              "channel_key": "telegram:bonakdarjavan",
+              "platform": "telegram",
+              "username": "bonakdarjavan",
+              "title": "بنکدار جوان",
+              "chat_id": null,
+              "state": "approved",
+              "first_seen_at": 1000.0,
+              "last_seen_at": 1000.0,
+              "seen_count": 0,
+              "quarantined_count": 0,
+              "revision": 1,
+              "decided_at": 1000.0,
+              "decided_by": "evidence-seed",
+              "seed_source": "evidence-seed",
+              "sample_url": null
+            },
+            {
+              "channel_key": "telegram:nobelshop118",
+              "platform": "telegram",
+              "username": "nobelshop118",
+              "title": "نوبل",
+              "chat_id": null,
+              "state": "approved",
+              "first_seen_at": 1000.0,
+              "last_seen_at": 1000.0,
+              "seen_count": 0,
+              "quarantined_count": 0,
+              "revision": 1,
+              "decided_at": 1000.0,
+              "decided_by": "evidence-seed",
+              "seed_source": "evidence-seed",
+              "sample_url": null
+            },
+            {
+              "channel_key": "telegram:top_shop_rahimi",
+              "platform": "telegram",
+              "username": "top_shop_rahimi",
+              "title": "تاپ‌شاپ رحیمی",
+              "chat_id": null,
+              "state": "approved",
+              "first_seen_at": 1000.0,
+              "last_seen_at": 1000.0,
+              "seen_count": 0,
+              "quarantined_count": 0,
+              "revision": 1,
+              "decided_at": 1000.0,
+              "decided_by": "evidence-seed",
+              "seed_source": "evidence-seed",
+              "sample_url": null
+            }
+          ],
           "failed_publication_ids": [
             "publish:synthetic-1"
           ],

@@ -83,7 +83,16 @@ class Handoffs:
                 CREATE TABLE IF NOT EXISTS pending_telegram_chats (
                 chat_id TEXT PRIMARY KEY, first_seen_at REAL NOT NULL, last_seen_at REAL NOT NULL,
                 seen_count INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1,
-                state TEXT NOT NULL DEFAULT 'pending', decided_at REAL, decided_by TEXT);''')
+                state TEXT NOT NULL DEFAULT 'pending', decided_at REAL, decided_by TEXT);
+                CREATE TABLE IF NOT EXISTS supplier_channels (
+                channel_key TEXT PRIMARY KEY, platform TEXT NOT NULL, username TEXT, title TEXT,
+                chat_id TEXT, state TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(state IN ('pending','approved','rejected')),
+                first_seen_at REAL NOT NULL, last_seen_at REAL NOT NULL,
+                seen_count INTEGER NOT NULL DEFAULT 1, quarantined_count INTEGER NOT NULL DEFAULT 0,
+                revision INTEGER NOT NULL DEFAULT 1, decided_at REAL, decided_by TEXT,
+                seed_source TEXT, sample_url TEXT);''')
+            self._seed_supplier_channels(db)
             self._ensure_column(db, 'jobs', 'created_at', 'REAL')
             self._ensure_column(db, 'jobs', 'updated_at', 'REAL')
             self._ensure_column(db, 'inbox', 'received_at', 'REAL')
@@ -185,6 +194,182 @@ class Handoffs:
                 (state,now,actor_id.strip()[:120],value,expected_revision))
         return {'chat_id':value,'state':state,'revision':expected_revision,'decided_at':now,
                 'already_done':False}
+
+    # Supplier channels evidenced in the repo (catalog/publish.py display
+    # names, catalog/extract.py per-channel dispatch, tools/audit_gas_migration.py).
+    # No other supplier channel is evidenced; anything else starts pending.
+    SUPPLIER_CHANNEL_SEEDS = (
+        ('bonakdarjavan', 'بنکدار جوان'),
+        ('top_shop_rahimi', 'تاپ‌شاپ رحیمی'),
+        ('nobelshop118', 'نوبل'),
+    )
+
+    @staticmethod
+    def _seed_supplier_channels(db, now=None):
+        """Seed evidenced supplier channels approved; never overwrite a decision."""
+        stamp = float(time.time() if now is None else now)
+        for username, title in Handoffs.SUPPLIER_CHANNEL_SEEDS:
+            db.execute('''INSERT OR IGNORE INTO supplier_channels
+                (channel_key,platform,username,title,chat_id,state,first_seen_at,last_seen_at,
+                 seen_count,quarantined_count,revision,decided_at,decided_by,seed_source,sample_url)
+                VALUES (?,?,?,?,NULL,'approved',?,?,0,0,1,?,'evidence-seed','evidence-seed',NULL)''',
+                ('telegram:' + username, 'telegram', username, title, stamp, stamp, stamp))
+
+    def seed_supplier_channels(self, *, now=None):
+        with self.connect() as db:
+            self._seed_supplier_channels(db, now=now)
+
+    @staticmethod
+    def normalize_supplier_username(value):
+        text = str(value or '').strip().lstrip('@').lower()
+        return text if re.fullmatch(r'[a-z0-9_]{2,64}', text) else ''
+
+    def record_supplier_channel_sighting(self, platform, username=None, title=None,
+                                         chat_id=None, sample_url=None, *, now=None):
+        """Gate one channel-sourced post against the supplier allowlist.
+
+        Returns the channel row plus 'quarantined'. Approved channels pass;
+        pending/rejected/unknown channels are recorded (identity only, never
+        message content) and quarantined. Identity is the platform chat id
+        when present (stable across username changes), else the normalized
+        username; a username already bound to a different chat id is a
+        different channel and starts pending under its own chat key.
+        """
+        platform = str(platform or '').strip().lower()
+        if platform not in ('telegram', 'bale'):
+            raise ValueError('supplier channel platform required')
+        username = self.normalize_supplier_username(username)
+        chat_value = str(chat_id).strip() if chat_id is not None else ''
+        if not re.fullmatch(r'-?[0-9]{1,20}', chat_value):
+            chat_value = ''
+        if not username and not chat_value:
+            return {'channel_key': '', 'platform': platform, 'username': '', 'title': '',
+                    'chat_id': '', 'state': 'unidentified', 'revision': 0,
+                    'seen_count': 0, 'quarantined_count': 0, 'quarantined': True}
+        # Untrusted display text: strip bidi controls/newlines before storing
+        # so the workbench label and operator notice cannot be spoofed.
+        title = re.sub(r'\s+', ' ', re.sub(
+            r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]+',
+            ' ', str(title or ''))).strip()[:200]
+        url = str(sample_url or '').strip()[:1000]
+        if not re.fullmatch(r'https://(t\.me|bale\.ai)/[A-Za-z0-9_]+/[0-9]+', url):
+            url = ''
+        stamp = float(time.time() if now is None else now)
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self._seed_supplier_channels(db, now=stamp)
+            # Pending captures expire like pending Telegram chats; an owner
+            # rejection is a decision and never expires back to pending.
+            db.execute("DELETE FROM supplier_channels WHERE state='pending' AND last_seen_at<?",
+                       (stamp - 30 * 86400,))
+            row = None
+            if chat_value:
+                row = db.execute('''SELECT * FROM supplier_channels
+                    WHERE platform=? AND chat_id=?''', (platform, chat_value)).fetchone()
+            if row is None and username:
+                candidate = db.execute('''SELECT * FROM supplier_channels
+                    WHERE platform=? AND username=?
+                    ORDER BY CASE WHEN chat_id IS NULL THEN 0 ELSE 1 END,channel_key
+                    LIMIT 1''', (platform, username)).fetchone()
+                # A username bound to another chat id belongs to that channel;
+                # this sighting is a different channel claiming the name.
+                if candidate is not None and not (chat_value and candidate['chat_id']
+                                                  and str(candidate['chat_id']) != chat_value):
+                    row = candidate
+            if row is None:
+                key = (platform + ':' + username) if username and not db.execute(
+                    'SELECT 1 FROM supplier_channels WHERE channel_key=?',
+                    (platform + ':' + username,)).fetchone() else platform + ':chat:' + chat_value
+                db.execute('''INSERT INTO supplier_channels
+                    (channel_key,platform,username,title,chat_id,state,first_seen_at,last_seen_at,
+                     seen_count,quarantined_count,revision,sample_url)
+                    VALUES (?,?,?,?,?,'pending',?,?,1,1,1,?)''',
+                    (key, platform, username or None, title or None, chat_value or None,
+                     stamp, stamp, url or None))
+                db.execute('''DELETE FROM supplier_channels WHERE channel_key IN (
+                    SELECT channel_key FROM supplier_channels
+                    WHERE state='pending' ORDER BY last_seen_at DESC,channel_key DESC
+                    LIMIT -1 OFFSET 500)''')
+                row = db.execute('SELECT * FROM supplier_channels WHERE channel_key=?',
+                                 (key,)).fetchone()
+                result = dict(row)
+                result['quarantined'] = True
+                return result
+            approved = row['state'] == 'approved'
+            db.execute('''UPDATE supplier_channels SET last_seen_at=?,
+                    seen_count=seen_count+1,
+                    quarantined_count=quarantined_count+?,
+                    revision=revision+?,
+                    username=COALESCE(?,username),
+                    title=COALESCE(?,title),
+                    chat_id=COALESCE(chat_id,?),
+                    sample_url=CASE WHEN ?='' THEN sample_url ELSE ? END
+                WHERE channel_key=?''',
+                (stamp, 0 if approved else 1, 0 if approved else 1,
+                 username or None, title or None, chat_value or None,
+                 url if not approved else '', url if not approved else '',
+                 row['channel_key']))
+            row = db.execute('SELECT * FROM supplier_channels WHERE channel_key=?',
+                             (row['channel_key'],)).fetchone()
+        result = dict(row)
+        result['quarantined'] = not approved
+        return result
+
+    def _supplier_channels(self, state, limit):
+        try:
+            size = max(1, min(int(limit), 100))
+        except (TypeError, ValueError, OverflowError):
+            size = 50
+        with self.connect() as db:
+            self._seed_supplier_channels(db)
+            rows = db.execute('''SELECT channel_key,platform,username,title,chat_id,state,
+                    first_seen_at,last_seen_at,seen_count,quarantined_count,revision,
+                    decided_at,decided_by,seed_source,sample_url
+                FROM supplier_channels WHERE state=?
+                ORDER BY last_seen_at DESC,channel_key DESC LIMIT ?''',
+                (state, size)).fetchall()
+        return [dict(row) for row in rows]
+
+    def pending_supplier_channels(self, *, limit=50):
+        return self._supplier_channels('pending', limit)
+
+    def approved_supplier_channels(self, *, limit=50):
+        return self._supplier_channels('approved', limit)
+
+    def resolve_supplier_channel(self, channel_key, *, expected_revision, approve, actor_id):
+        """Record an owner decision against the exact supplier-channel revision.
+
+        Approve is allowed from pending/rejected, reject from pending/approved
+        (revoking an approval). The revision advances on every decision so a
+        stale retry of an earlier decision can never replay over a later one;
+        an exact retry of the latest decision is already_done.
+        """
+        value = str(channel_key or '').strip()
+        if (not re.fullmatch(r'(telegram|bale):([a-z0-9_]{2,64}|chat:-?[0-9]{1,20})', value)
+                or type(expected_revision) is not int or expected_revision < 1
+                or type(approve) is not bool or not isinstance(actor_id, str)
+                or not actor_id.strip()):
+            raise ValueError('valid supplier channel decision required')
+        now = time.time()
+        state = 'approved' if approve else 'rejected'
+        allowed_from = ('pending', 'rejected') if approve else ('pending', 'approved')
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self._seed_supplier_channels(db, now=now)
+            row = db.execute('''SELECT revision,state,decided_by,decided_at
+                FROM supplier_channels WHERE channel_key=?''', (value,)).fetchone()
+            if (row and row['state'] == state and int(row['revision']) == expected_revision + 1
+                    and str(row['decided_by'] or '') == actor_id.strip()):
+                return {'channel_key': value, 'state': state, 'revision': expected_revision + 1,
+                        'decided_at': row['decided_at'], 'already_done': True}
+            if not row or row['state'] not in allowed_from or int(row['revision']) != expected_revision:
+                raise JobConflict('supplier channel changed')
+            db.execute('''UPDATE supplier_channels SET state=?,decided_at=?,decided_by=?,
+                    revision=revision+1
+                WHERE channel_key=? AND state=? AND revision=?''',
+                (state, now, actor_id.strip()[:120], value, row['state'], expected_revision))
+        return {'channel_key': value, 'state': state, 'revision': expected_revision + 1,
+                'decided_at': now, 'already_done': False}
 
     @contextmanager
     def publication_lock(self):

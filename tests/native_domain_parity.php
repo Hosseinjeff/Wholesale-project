@@ -69,7 +69,23 @@ foreach($reads['seed'] as $store=>$seeds){$db=molavi_domain_db($store);
 foreach ($reads['operations'] as $index => $case) {
     // Associative JSON decoding turns the empty product-to-failure map into a list.
     $case['expected']['operations']['failed_publish_by_product'] = (object) $case['expected']['operations']['failed_publish_by_product'];
-    compare_native(molavi_domain_operations($case['query'], 1000.0), $case['expected'], 'operations/'.$index);
+    $actual = molavi_domain_operations($case['query'], 1000.0);
+    // Supplier-channel seed rows carry wall-clock seed timestamps (and their
+    // last_seen_at ordering can tie): assert they are real stamps, then
+    // normalize them and the row order to the fixture's sentinel values.
+    $approved = $actual['operations']['approved_supplier_channels'] ?? null;
+    if (!is_array($approved)) throw new RuntimeException('Native domain parity failed: operations/'.$index.' approved_supplier_channels missing');
+    foreach ($approved as &$row) {
+        foreach (['first_seen_at', 'last_seen_at', 'decided_at'] as $stamp) {
+            if (!is_numeric($row[$stamp] ?? null) || (float) $row[$stamp] <= 0)
+                throw new RuntimeException('Native domain parity failed: operations/'.$index.' seed timestamp '.$stamp);
+            $row[$stamp] = 1000.0;
+        }
+    }
+    unset($row);
+    usort($approved, static fn($a, $b) => strcmp((string) $a['channel_key'], (string) $b['channel_key']));
+    $actual['operations']['approved_supplier_channels'] = $approved;
+    compare_native($actual, $case['expected'], 'operations/'.$index);
 }
 $firstPage = molavi_domain_operations(['limit' => 2], 1000.0)['operations'];
 $nextPage = molavi_domain_operations(['limit' => 2, 'cursor' => $firstPage['next_cursor']], 1000.0)['operations'];

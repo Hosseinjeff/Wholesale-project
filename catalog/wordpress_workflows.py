@@ -17,6 +17,7 @@ _OWNER_METHODS = {
     '/pipeline/operations-dashboard': {'GET'},
     '/pipeline/migration-shadow': {'GET'},
     '/pipeline/telegram-operator-chats': {'POST'},
+    '/pipeline/supplier-channels': {'POST'},
     '/pipeline/reconcile-publication-backlog': {'POST'},
     '/pipeline/reconciliation': {'GET'},
     '/pipeline/product-status-snapshots': {'GET', 'POST'},
