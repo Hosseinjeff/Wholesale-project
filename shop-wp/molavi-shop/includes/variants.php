@@ -402,6 +402,16 @@ function molavi_variant_children(WC_Product $parent): array
 }
 
 
+
+/** Size label -> millilitres/grams for ascending sort; 0 = not a size. */
+function molavi_variant_size_value(string $label): float
+{
+    $text = strtr($label, ['۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9','٫'=>'.','/'=>'.']);
+    if (!preg_match('/(\d+(?:\.\d+)?)\s*(لیتر|میل|میلی|گرم|کیلو)/u', $text, $m)) return 0.0;
+    $n=(float)$m[1];
+    return in_array($m[2],['لیتر','کیلو'],true) ? $n*1000 : $n;
+}
+
 /**
  * Shopper-facing variant rows: ONE row per distinct label.
  *
@@ -460,6 +470,12 @@ function molavi_variant_display_rows(WC_Product $parent, ?array $quote = null): 
             'in_cart' => $inCart,
         ];
     }
+    // Size families read smallest-first in dialog/card/list alike.
+    $sizes=array_map(static fn($r)=>molavi_variant_size_value((string)$r['label']),$rows);
+    if($rows!==[] && !in_array(0.0,$sizes,true)){
+        usort($rows,static fn($a,$b)=>molavi_variant_size_value((string)$a['label'])
+            <=> molavi_variant_size_value((string)$b['label']));
+    }
     return $rows;
 }
 
@@ -499,7 +515,7 @@ function molavi_variant_display_price(WC_Product $parent, ?array $quote = null):
         'shelf' => $shelves && count(array_unique($shelves)) === 1 ? $shelves[0] : 0,
         'max_discount' => $max,
         'text' => $units === [] ? 'ناموجود' : ($min !== $maxUnit
-            ? 'از ' . molavi_toman($min) . ' تا ' . molavi_toman($maxUnit)
+            ? 'از ' . molavi_digits(number_format($min,0,'.',',')) . ' تا ' . molavi_toman($maxUnit)
             : molavi_toman($min)),
         'kind_label' => 'قیمت ' . ($buyerType === 'shop' ? 'فروشگاه' : 'خانوار')
             . ' با تخفیف فعلی سبد',
@@ -656,7 +672,7 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
                 <span class="molavi-variant-row-copy">
                     <span class="molavi-variant-row-label"><i class="molavi-variant-dot" aria-hidden="true" style="background:<?php echo esc_attr(molavi_variant_flavour_color($label)); ?>"></i><?php echo esc_html($kind . ' ' . $label); ?></span>
                     <?php if ($row['sellable']): ?>
-                    <span class="molavi-variant-row-price" data-molavi-variant-price><?php echo esc_html(molavi_toman((int) $row['unit'])); ?></span>
+                    <span class="molavi-variant-row-price" data-molavi-variant-price><?php echo esc_html(molavi_toman((int) $row['unit'])); ?></span><span class="molavi-variant-row-step" data-molavi-variant-row-step> · گام: <?php echo esc_html(molavi_digits((string) $step)); ?> عدد</span>
                     <?php else: ?>
                     <span class="molavi-variant-reason"><?php echo esc_html(molavi_variant_reason_text($reason, $kind)); ?></span>
                     <?php endif; ?>

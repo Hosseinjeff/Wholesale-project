@@ -650,3 +650,11 @@ body.molavi-site-page .molavi-add .molavi-variant-chip-badge[hidden]{display:non
 body.molavi-site-page .molavi-store-basket[data-molavi-basket] .molavi-basket-lines{flex:0 1 auto;min-height:0}
 body.molavi-site-page .molavi-bline-variant{align-items:start}
 body.molavi-site-page .molavi-bline-variant .molavi-control{align-self:start}
+
+/* Aloevera dialog/list fixes (2026-12-15): per-size step beside price,
+   card step note never truncated, list-view pill contained in thumb. */
+body.molavi-site-page .molavi-variant-row-step{color:var(--molavi-muted,#627166);font-size:.72rem;font-weight:600;white-space:nowrap}
+body.molavi-site-page .molavi-variant-card .molavi-step-note .molavi-order-units{white-space:nowrap}
+body.molavi-site-page .molavi-product-grid.is-list-view .molavi-variant-flavours{bottom:5px;inset-inline-start:5px;max-width:calc(100% - 10px);padding:2px 6px;gap:4px}
+body.molavi-site-page .molavi-product-grid.is-list-view .molavi-variant-dots{display:none}
+body.molavi-site-page .molavi-product-grid.is-list-view .molavi-variant-flavour-pill{font-size:.6rem}

@@ -301,7 +301,7 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
                         <?php if ($uniformStep > 0): ?>
                         <span class="molavi-order-units">گام سفارش: <strong><?php echo esc_html(molavi_digits((string) $uniformStep)); ?> عدد</strong></span>
                         <?php else: ?>
-                        <span class="molavi-order-units">گام سفارش هر <?php echo esc_html($kind); ?> در جدول انتخاب</span>
+                        <span class="molavi-order-units">گام هر <?php echo esc_html($kind); ?>: در جدول</span>
                         <?php endif; ?>
                         <details class="molavi-card-step-help">
                             <summary aria-label="توضیح گام سفارش" title="توضیح گام سفارش"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg></summary>

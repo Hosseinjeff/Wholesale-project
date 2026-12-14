@@ -219,6 +219,8 @@
                 var input = row.querySelector("[data-molavi-variant-qty]");
                 var unit = variantRowUnit(row, quote);
                 if (!row.classList.contains("is-disabled") && unit > 0) units.push(unit);
+                var rowStep = row.querySelector("[data-molavi-variant-row-step]");
+                if (rowStep) rowStep.textContent = " · گام: " + digits(step) + " عدد";
                 var priceNode = row.querySelector("[data-molavi-variant-price]");
                 if (priceNode && unit > 0) priceNode.textContent = toman(unit);
                 var inCart = variantIdsTotal(row.getAttribute("data-variation-ids") || id, counts);
@@ -249,7 +251,7 @@
             if (sheetPrice && priceText && units.length) {
                 // Header price repaints with the quote, same source as
                 // card/rows; never the stale server-rendered text.
-                sheetPrice.textContent = (Math.min.apply(null, units) !== Math.max.apply(null, units) ? "از " + toman(Math.min.apply(null, units)) + " تا " + toman(Math.max.apply(null, units)) : toman(units[0])) + " · قیمت "
+                sheetPrice.textContent = (Math.min.apply(null, units) !== Math.max.apply(null, units) ? "از " + digits(Math.min.apply(null, units).toLocaleString("en-US")) + " تا " + toman(Math.max.apply(null, units)) : toman(units[0])) + " · قیمت "
                     + (buyerType === "shop" ? "فروشگاه" : "خانوار") + " با تخفیف فعلی سبد";
             }
             var familyTotal = 0;
@@ -269,7 +271,7 @@
                 if (selectedRow && !selectedRow.classList.contains("is-disabled")) {
                     priceText.textContent = toman(variantRowUnit(selectedRow, quote));
                 } else if (Math.min.apply(null, units) !== Math.max.apply(null, units)) {
-                    priceText.textContent = "از " + toman(Math.min.apply(null, units))
+                    priceText.textContent = "از " + digits(Math.min.apply(null, units).toLocaleString("en-US"))
                         + " تا " + toman(Math.max.apply(null, units));
                 } else {
                     priceText.textContent = toman(units[0]);

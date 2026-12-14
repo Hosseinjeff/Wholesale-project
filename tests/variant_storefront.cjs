@@ -86,6 +86,9 @@ checkTrue(shopJs.includes('applyVariantQty'), 'stepper auto-writes real cart');
 // Renderer: chips + table + shared/range price, disabled reason.
 checkTrue(rendererPhp.includes('molavi_render_variant_card'), 'variant archive card');
 checkTrue(rendererPhp.includes('از '), 'range price از X تا Y');
+checkTrue(variantsPhp.includes('molavi_variant_size_value'), 'size ascending sort');
+checkTrue(variantsPhp.includes('data-molavi-variant-row-step'), 'per-size step visible');
+checkTrue(!shopJs.includes('"از " + toman('), 'JS range single تومان');
 checkTrue(variantsPhp.includes('data-molavi-variant-qty'), 'qty stepper per variant');
 checkTrue(variantsPhp.includes('molavi_variant_reason_text'), 'disabled rows carry reason');
 checkTrue(variantsPhp.includes('molavi-variant-row-copy'), 'price under flavour name');
@@ -101,6 +104,7 @@ checkTrue(css.includes('body.molavi-has-variant-table .variations_form'),
 // Visual fixes (2026-12-14): deduped shopper display, collapsed panel,
 // shared price, Persian notices, independent card heights.
 const customerCss = read('shop-wp/molavi-shop/customer.css');
+checkTrue(customerCss.includes('is-list-view .molavi-variant-flavours'), 'list pill contained');
 const customerPhp = read('shop-wp/molavi-shop/includes/customer-experience.php');
 const mainPhp = read('shop-wp/molavi-shop/molavi-shop.php');
 const { variantIdsTotal } = new Function(

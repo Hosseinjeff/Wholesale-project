@@ -730,6 +730,10 @@ ob_start();
 $aloeCard = (string) ob_get_clean();
 check_true(str_contains($aloeCard, 'از '), 'different prices show range از X تا Y');
 check(substr_count($aloeCard, 'data-molavi-variant-price>'), 3, 'per-row prices when they differ');
+check(substr_count($aloeCard, 'data-molavi-variant-row-step'), 3, 'per-size step visible per row');
+$pos250=strpos($aloeCard,'250');$pos500=strpos($aloeCard,'500');$posBig=strpos($aloeCard,'1.5');
+check_true($pos250!==false&&$pos500!==false&&$posBig!==false&&$pos250<$pos500&&$pos500<$posBig,'sizes ascending in dialog');
+check_true(!str_contains($aloeCard,'تومان تا'),'range has single تومان, no orphan');
 
 /* Stale variant disabled, siblings sellable; then all stale hides parent */
 $staleMango = $mangoRow;
