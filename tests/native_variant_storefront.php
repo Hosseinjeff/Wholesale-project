@@ -7,7 +7,9 @@
  * Covers: same-price family, different-price family (آلوورا sizes),
  * stale variant disabled with siblings sellable, no-photo variation
  * held (absent when unadmitted, disabled when admitted, shared post
- * photo settles the group), multi-variant one add + sequential second
+ * photo settles the group; a sibling's market photo + dead shared
+ * file holds the sibling), migration receipts all retained,
+ * multi-variant one add + sequential second
  * add, pack split per variant line, duplicate labels flagged never
  * hidden, restore-list with variations, absent variation retained. */
 declare(strict_types=1);
@@ -390,8 +392,11 @@ apply([$peachRow]);
 $oldSimples = array_values(array_filter($GLOBALS['products'], static fn($p) => $p->type === 'simple'));
 check(count($oldSimples), 2, 'two simples before family projection');
 $oldMango = $oldSimples[0];
+$oldPeach = $oldSimples[1];
 $oldRegular = (string) $oldMango->get_regular_price('edit');
 $oldSale = (string) $oldMango->get_sale_price('edit');
+$oldPeachRegular = (string) $oldPeach->get_regular_price('edit');
+$oldPeachSale = (string) $oldPeach->get_sale_price('edit');
 $result = apply([$mangoRow, $peachRow, $berryRow], true);
 check(count(parents()), 1, 'same-price family: one variable parent');
 $parent = parents()[0];
@@ -407,6 +412,29 @@ check($oldMango->get_catalog_visibility(), 'hidden', 'old simple hidden after mi
 check((int) $oldMango->get_meta('_molavi_migrated_variation_id', true), $mango->get_id(),
     'old simple points at migrated variation');
 check(count($result['variant_groups'][0]['migrated_simples']), 2, 'migration receipt lists old simples');
+// Multi-flavour migration retains EVERY receipt byte-equal: report,
+// parent list meta and per-variation meta all carry both price pairs.
+$receipts = $result['variant_groups'][0]['migration_receipts'];
+check(count($receipts), 2, 'apply report carries both migration receipts');
+check($receipts[0]['old_simple_id'], $oldMango->get_id(), 'receipt 1 old simple');
+check($receipts[0]['variation_id'], $mango->get_id(), 'receipt 1 variation');
+check($receipts[0]['old_regular_price'], $oldRegular, 'receipt 1 old regular byte-equal');
+check($receipts[0]['old_sale_price'], $oldSale, 'receipt 1 old sale byte-equal');
+check($receipts[0]['variation_regular_price'], $oldRegular, 'receipt 1 variation regular byte-equal');
+check($receipts[0]['variation_sale_price'], $oldSale, 'receipt 1 variation sale byte-equal');
+check($receipts[1]['old_simple_id'], $oldPeach->get_id(), 'receipt 2 old simple');
+check($receipts[1]['old_regular_price'], $oldPeachRegular, 'receipt 2 old regular byte-equal');
+check($receipts[1]['old_sale_price'], $oldPeachSale, 'receipt 2 old sale byte-equal');
+check($receipts[1]['variation_regular_price'], $oldPeachRegular, 'receipt 2 variation regular byte-equal');
+check($receipts[1]['variation_sale_price'], $oldPeachSale, 'receipt 2 variation sale byte-equal');
+check(json_decode((string) $parent->get_meta('_molavi_variant_migration_receipts', true), true),
+    $receipts, 'parent receipt list retains all receipts byte-equal');
+check((string) $parent->get_meta('_molavi_variant_migration_receipt', true), '',
+    'singular parent receipt meta not overwritten/left behind');
+check(json_decode((string) $mango->get_meta('_molavi_variant_migration_receipt', true), true),
+    $receipts[0], 'per-variation receipt byte-equal');
+check_true(molavi_variant_is_parent($parent), 'is_parent true for parent');
+check_true(!molavi_variant_is_parent($mango), 'is_parent false for variation');
 $attribute = $parent->get_attributes()[0];
 check($attribute->get_name(), 'طعم', 'local attribute name is kind');
 check($attribute->get_options(), ['انبه', 'هلو', 'توت فرنگی'], 'attribute options are labels');
@@ -538,18 +566,68 @@ check((string) $plain->get_meta('_molavi_variant_hold_reason', true), 'dead_imag
     'admitted no-photo variation disabled with reason');
 check_true(variationByLabel($tea->get_id(), 'عطری')->is_purchasable(), 'tea sibling sellable');
 $GLOBALS['options']['molavi_dead_image_files'] = [];
-// Shared post photo settles the group.
+// Proven shared post photo (imported, matched to the post) settles
+// every variant carrying that file, even when the file is dead.
+$GLOBALS['options']['molavi_dead_image_files'] = ['sharedfile1'];
 $sharedRows = [
     row(['name' => 'آبمیوه سون طعم انبه', 'variation_type' => 'انبه', 'source_record_id' => 'soon-mango',
-        'image_file_id' => 'sharedfile1', 'market_image_id' => 90]),
+        'image_file_id' => 'sharedfile1', 'market_image_id' => 0, 'imported_image_id' => 90]),
     row(['name' => 'آبمیوه سون طعم هلو', 'variation_type' => 'هلو', 'source_record_id' => 'soon-peach',
         'image_file_id' => 'sharedfile1', 'market_image_id' => 0]),
 ];
 apply($sharedRows);
 $soon = parents()[3];
-check(count(variationsOf($soon->get_id())), 2, 'shared post photo settles both variants');
-check_true(molavi_product_has_featured_image(variationByLabel($soon->get_id(), 'هلو')->get_id()),
-    'shared attachment copied to sibling variation');
+check(count(variationsOf($soon->get_id())), 2, 'proven shared post photo settles both variants');
+check(get_post_thumbnail_id(variationByLabel($soon->get_id(), 'هلو')->get_id()), 90,
+    'proven shared attachment copied to sibling variation');
+check((string) $soon->get_meta('_molavi_variant_shared_image_file', true), 'sharedfile1',
+    'proven shared file recorded on parent');
+check((int) $soon->get_meta('_molavi_variant_shared_image_id', true), 90,
+    'proven shared attachment recorded on parent');
+$GLOBALS['options']['molavi_dead_image_files'] = [];
+
+// Sibling market photo + dead shared file: the market photo settles
+// only its own variant; the sibling is held, never settled by it,
+// and the market photo is never recorded as the shared post photo.
+$GLOBALS['options']['molavi_dead_image_files'] = ['deadshared1'];
+$raniRows = [
+    row(['name' => 'آبمیوه رانی طعم انبه', 'variation_type' => 'انبه', 'source_record_id' => 'rani-mango',
+        'image_file_id' => 'deadshared1', 'market_image_id' => 88]),
+    row(['name' => 'آبمیوه رانی طعم هلو', 'variation_type' => 'هلو', 'source_record_id' => 'rani-peach',
+        'image_file_id' => 'deadshared1', 'market_image_id' => 0]),
+];
+$result = apply($raniRows);
+$rani = parents()[4];
+check(count(variationsOf($rani->get_id())), 1, 'market-photo sibling does not settle dead-file variant');
+check($result['variant_groups'][0]['absent'][0]['reason'], 'dead_image',
+    'dead-file sibling held with dead_image reason');
+check((string) $rani->get_meta('_molavi_variant_shared_image_file', true), '',
+    'sibling market photo not recorded as shared file');
+check((int) $rani->get_meta('_molavi_variant_shared_image_id', true), 0,
+    'sibling market photo not recorded as shared attachment');
+check_true(variationByLabel($rani->get_id(), 'انبه')->is_purchasable(),
+    'market photo settles its own variant');
+// Admitted, then picture removed: retained disabled, still not
+// settled by the sibling's market photo.
+$raniPeachSell = $raniRows[1];
+$raniPeachSell['market_image_id'] = 89;
+apply([$raniRows[0], $raniPeachSell]);
+check(count(variationsOf($rani->get_id())), 2, 'variant admitted with its own picture');
+$raniPeach = variationByLabel($rani->get_id(), 'هلو');
+$raniPeach->image_id = 0;
+unset($GLOBALS['thumbs'][$raniPeach->get_id()]);
+apply($raniRows);
+$raniPeach = variationByLabel($rani->get_id(), 'هلو');
+check((string) $raniPeach->get_meta('_molavi_variant_hold_reason', true), 'dead_image',
+    'admitted dead-file variant disabled, sibling market photo does not settle it');
+check(get_post_thumbnail_id($raniPeach->get_id()), 0,
+    'sibling market photo not copied to held variant');
+check_true(!$raniPeach->is_purchasable(), 'held variant not purchasable');
+check_true(variationByLabel($rani->get_id(), 'انبه')->is_purchasable(),
+    'market-photo variant still sellable');
+check((string) $rani->get_meta('_molavi_variant_shared_image_file', true), '',
+    'shared file still unrecorded after re-apply');
+$GLOBALS['options']['molavi_dead_image_files'] = [];
 
 /* Duplicate labels flagged, never hidden */
 $dupRows = [
@@ -558,7 +636,7 @@ $dupRows = [
     row(['name' => 'نوشیدنی ایکس طعم هلو', 'variation_type' => 'هلو', 'source_record_id' => 'x-peach']),
 ];
 $result = apply($dupRows);
-$x = parents()[4];
+$x = parents()[5];
 check(count(variationsOf($x->get_id())), 3, 'duplicate label rows both kept as variations');
 check($result['variant_groups'][0]['duplicate_labels'], ['انبه'], 'duplicate label flagged in report');
 $quote = molavi_quote();

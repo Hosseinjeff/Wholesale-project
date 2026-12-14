@@ -245,8 +245,12 @@ function molavi_variant_group_hash(string $groupKey): string
 
 function molavi_variant_is_parent($product): bool
 {
+    // Variations carry the group key too; a parent is the group-keyed
+    // product with no variant label of its own, never a variation.
     return $product instanceof WC_Product
-        && (string) $product->get_meta('_molavi_variant_group_key', true) !== '';
+        && (string) $product->get_meta('_molavi_variant_group_key', true) !== ''
+        && (string) $product->get_meta('_molavi_variant_label', true) === ''
+        && !(method_exists($product, 'is_type') && $product->is_type('variation'));
 }
 
 function molavi_variant_is_variation($product): bool

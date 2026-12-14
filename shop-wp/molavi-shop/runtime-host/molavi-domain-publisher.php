@@ -526,10 +526,10 @@ function molavi_domain_publish_shop(array $tables,bool $imagesOnly=false,int $ma
                 if($sweepSource!==''&&in_array($sweepSource,$sweepWaivers,true))continue;
                 if(molavi_product_has_featured_image($sweepId))continue;
                 $sweepParentId=method_exists($sweepProduct,'get_parent_id')?(int)$sweepProduct->get_parent_id():0;
-                $sweepSharedFile=$sweepParentId>0?(string)get_post_meta($sweepParentId,'_molavi_variant_shared_image_file',true):'';
-                if($sweepParentId>0&&$sweepSharedFile!==''
-                    &&(string)$sweepProduct->get_meta('_molavi_image_id',true)===$sweepSharedFile
-                    &&molavi_product_has_featured_image($sweepParentId))continue;
+                $sweepProof=$sweepParentId>0&&function_exists('molavi_variant_shared_image_proof')
+                    ?molavi_variant_shared_image_proof($sweepParentId):['file'=>'','image_id'=>0];
+                if($sweepProof['file']!==''
+                    &&(string)$sweepProduct->get_meta('_molavi_image_id',true)===$sweepProof['file'])continue;
                 if((string)$sweepProduct->get_meta('_molavi_variant_label',true)!==''
                     &&function_exists('molavi_disable_variation')){
                     // Admitted variation with no usable picture: retained

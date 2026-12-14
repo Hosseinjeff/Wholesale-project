@@ -297,6 +297,64 @@ function molavi_transfer_variant_sku(int $oldId, string $sku): void
     }
 }
 
+/**
+ * Attachment proven to BE the shared supplier-post photo file, or 0.
+ * Only the imported/shared registry proves it: the row's imported
+ * photo (matched exactly to its post), a matched product whose
+ * featured image is registered as that file's bytes
+ * (_molavi_image_id === file, not the owner market photo), or a
+ * matched product whose featured image is its registered imported
+ * photo. A sibling's market/owner photo or a bare existing featured
+ * image proves nothing about the shared file and settles only its
+ * own variant (per-variant gate), never its siblings.
+ */
+function molavi_proven_shared_image_id(array $clean, int $matchedId): int
+{
+    $file = (string) ($clean['image'] ?? '');
+    if ($file === '') {
+        return 0;
+    }
+    if (!empty($clean['imported_image_id'])) {
+        return (int) $clean['imported_image_id'];
+    }
+    if ($matchedId <= 0 || !molavi_product_has_featured_image($matchedId)) {
+        return 0;
+    }
+    $thumb = (int) get_post_thumbnail_id($matchedId);
+    if ($thumb <= 0) {
+        return 0;
+    }
+    if ((int) get_post_meta($matchedId, '_molavi_imported_image_id', true) === $thumb) {
+        return $thumb;
+    }
+    if ((string) get_post_meta($matchedId, '_molavi_image_id', true) === $file
+        && (int) get_post_meta($matchedId, '_molavi_owner_market_image_id', true) !== $thumb) {
+        return $thumb;
+    }
+    return 0;
+}
+
+/**
+ * Proven shared-photo claim recorded on a parent: file + attachment,
+ * trusted only while the parent's featured image IS that attachment.
+ * A bare _molavi_variant_shared_image_file (e.g. recorded from a
+ * sibling's market photo by an older build) proves nothing.
+ */
+function molavi_variant_shared_image_proof(int $parentId): array
+{
+    if ($parentId <= 0) {
+        return ['file' => '', 'image_id' => 0];
+    }
+    $file = (string) get_post_meta($parentId, '_molavi_variant_shared_image_file', true);
+    $imageId = (int) get_post_meta($parentId, '_molavi_variant_shared_image_id', true);
+    if ($file === '' || $imageId <= 0
+        || (int) get_post_thumbnail_id($parentId) !== $imageId
+        || !molavi_product_has_featured_image($parentId)) {
+        return ['file' => '', 'image_id' => 0];
+    }
+    return ['file' => $file, 'image_id' => $imageId];
+}
+
 /** Hide an old simple after migration; kept for orders, never deleted. */
 function molavi_retire_migrated_simple(int $oldId, int $variationId, int $parentId, array $receipt): void
 {
@@ -315,8 +373,36 @@ function molavi_retire_migrated_simple(int $oldId, int $variationId, int $parent
     update_post_meta($oldId, '_molavi_migrated_variation_id', $variationId);
     update_post_meta($oldId, '_molavi_migrated_parent_id', $parentId);
     update_post_meta($variationId, '_molavi_legacy_woo_id', $oldId);
-    update_post_meta($parentId, '_molavi_variant_migration_receipt',
-        function_exists('wp_json_encode') ? wp_json_encode($receipt) : json_encode($receipt));
+    // Receipts append, never overwrite: a multi-flavour migration
+    // retires several simples under one parent and every receipt
+    // (with its old/variation price pair) must survive. The list
+    // lives on the parent; each variation also carries its own.
+    // A legacy singular receipt is preserved into the list first.
+    $encode = static fn($v) => function_exists('wp_json_encode')
+        ? wp_json_encode($v) : json_encode($v);
+    $receipts = json_decode((string) get_post_meta(
+        $parentId, '_molavi_variant_migration_receipts', true), true);
+    $receipts = is_array($receipts) ? array_values(array_filter($receipts, 'is_array')) : [];
+    $legacy = json_decode((string) get_post_meta(
+        $parentId, '_molavi_variant_migration_receipt', true), true);
+    $known = [];
+    foreach ($receipts as $knownReceipt) {
+        $known[(int) ($knownReceipt['old_simple_id'] ?? 0) . ':'
+            . (int) ($knownReceipt['variation_id'] ?? 0)] = true;
+    }
+    if (is_array($legacy) && $legacy !== []
+        && !isset($known[(int) ($legacy['old_simple_id'] ?? 0) . ':'
+            . (int) ($legacy['variation_id'] ?? 0)])) {
+        array_unshift($receipts, $legacy);
+        $known[(int) ($legacy['old_simple_id'] ?? 0) . ':'
+            . (int) ($legacy['variation_id'] ?? 0)] = true;
+    }
+    if (!isset($known[$oldId . ':' . $variationId])) {
+        $receipts[] = $receipt;
+    }
+    update_post_meta($parentId, '_molavi_variant_migration_receipts', $encode($receipts));
+    delete_post_meta($parentId, '_molavi_variant_migration_receipt');
+    update_post_meta($variationId, '_molavi_variant_migration_receipt', $encode($receipt));
 }
 
 /**
@@ -347,6 +433,7 @@ function molavi_apply_variant_group(string $groupKey, array $group, array $membe
         'disabled' => [],
         'absent' => [],
         'migrated_simples' => [],
+        'migration_receipts' => [],
     ];
     $sellableMembers = array_filter($members, static fn($m) => !empty($m['sellable']));
     $representative = $sellableMembers
@@ -362,20 +449,34 @@ function molavi_apply_variant_group(string $groupKey, array $group, array $membe
         $maxExpiry = max($maxExpiry, (int) ($member['clean']['sale_offer_expires_at'] ?? 0));
     }
     $parentImageId = 0;
-    $parentImageFile = '';
+    $parentSharedFile = '';
+    $parentSharedImageId = 0;
+    // A proven shared post photo wins the parent slot and is the
+    // only photo ever recorded as shared. A sibling's market/owner
+    // photo or existing featured image may be shown on the parent
+    // for display, but settles only its own variant and is never
+    // recorded as _molavi_variant_shared_image_file.
     foreach ($members as $member) {
-        $candidate = (int) ($member['clean']['market_image_id'] ?? 0)
-            ?: (int) ($member['clean']['imported_image_id'] ?? 0)
-            ?: (int) ($member['shared_image_id'] ?? 0);
-        if ($candidate > 0) {
-            $parentImageId = $candidate;
-            $parentImageFile = (string) $member['clean']['image'];
+        $shared = (int) ($member['shared_image_id'] ?? 0);
+        if ($shared > 0 && (string) $member['clean']['image'] !== '') {
+            $parentImageId = $shared;
+            $parentSharedImageId = $shared;
+            $parentSharedFile = (string) $member['clean']['image'];
             break;
         }
-        if ($member['matched_id'] > 0 && molavi_product_has_featured_image($member['matched_id'])) {
-            $parentImageId = (int) get_post_thumbnail_id($member['matched_id']);
-            $parentImageFile = (string) $member['clean']['image'];
-            break;
+    }
+    if ($parentImageId <= 0) {
+        foreach ($members as $member) {
+            $candidate = (int) ($member['clean']['market_image_id'] ?? 0)
+                ?: (int) ($member['clean']['imported_image_id'] ?? 0);
+            if ($candidate > 0) {
+                $parentImageId = $candidate;
+                break;
+            }
+            if ($member['matched_id'] > 0 && molavi_product_has_featured_image($member['matched_id'])) {
+                $parentImageId = (int) get_post_thumbnail_id($member['matched_id']);
+                break;
+            }
         }
     }
     if ($existingParentId > 0 && $parentImageId <= 0
@@ -388,10 +489,18 @@ function molavi_apply_variant_group(string $groupKey, array $group, array $membe
         return ['ok' => false, 'error' => 'variant_parent_write_failed', 'report' => $report];
     }
     $report['parent_id'] = $parentId;
-    if ($parentImageId > 0 && $parentImageFile !== '') {
-        // The parent photo settles only variants carrying this same
-        // post photo file; a sibling's own/market photo never does.
-        update_post_meta($parentId, '_molavi_variant_shared_image_file', $parentImageFile);
+    if ($parentSharedImageId > 0 && $parentSharedFile !== ''
+        && $parentImageId === $parentSharedImageId) {
+        // Proven shared post photo: settles only variants carrying
+        // this same post photo file, and only while it stays the
+        // parent's featured image (proof carries the attachment id).
+        update_post_meta($parentId, '_molavi_variant_shared_image_file', $parentSharedFile);
+        update_post_meta($parentId, '_molavi_variant_shared_image_id', $parentSharedImageId);
+    } else {
+        // No proven shared photo this pass: clear any stale claim so
+        // it cannot settle a sibling at read time.
+        delete_post_meta($parentId, '_molavi_variant_shared_image_file');
+        delete_post_meta($parentId, '_molavi_variant_shared_image_id');
     }
     $ctx['present'][$parentId] = true;
     $ctx['index']['managed'][$parentId] = $parentId;
@@ -421,13 +530,16 @@ function molavi_apply_variant_group(string $groupKey, array $group, array $membe
             // Shared post photo settles the group: attach the shared
             // attachment when this variation has no picture of its own.
             $sharedImageId = (int) ($member['shared_image_id'] ?? 0);
-            if ($sharedImageId > 0 && !molavi_product_has_featured_image($variationId)
+            if ($sharedImageId > 0
                 && empty($clean['market_image_id']) && empty($clean['imported_image_id'])) {
-                if (function_exists('set_post_thumbnail')) {
+                if (!molavi_product_has_featured_image($variationId)
+                    && function_exists('set_post_thumbnail')) {
                     set_post_thumbnail($variationId, $sharedImageId);
                 }
-                if ($clean['image'] !== '') {
+                if ((int) get_post_thumbnail_id($variationId) === $sharedImageId
+                    && $clean['image'] !== '') {
                     update_post_meta($variationId, '_molavi_image_id', $clean['image']);
+                    update_post_meta($variationId, '_molavi_variant_shared_image_id', $sharedImageId);
                 }
             }
             $report['sellable']++;
@@ -510,6 +622,7 @@ function molavi_apply_variant_group(string $groupKey, array $group, array $membe
             ];
             molavi_retire_migrated_simple($matchedId, $variationId, $parentId, $receipt);
             $report['migrated_simples'][] = $matchedId;
+            $report['migration_receipts'][] = $receipt;
             $ctx['present'][$matchedId] = true;
             $ctx['hidden']++;
         }
@@ -640,25 +753,22 @@ function molavi_apply_catalog(array $payload, bool $native = false): array
                 'gate_reason' => '',
                 'shared_image_id' => 0,
             ];
-            // Shared post photo: one attachment for the same image file
-            // settles every variant carrying that file.
+            // Shared post photo: only an attachment proven to be
+            // that post file (imported/shared registry) settles
+            // every variant carrying the file. A sibling's market/
+            // owner photo or bare featured image never enters this
+            // map; it settles only its own variant via the gate.
             $file = (string) $memberClean['image'];
             if ($file !== '' && !isset($sharedByFile[$file])) {
-                $attachment = (int) ($memberClean['market_image_id'] ?? 0)
-                    ?: (int) ($memberClean['imported_image_id'] ?? 0);
-                if ($attachment <= 0 && $matchedId > 0
-                    && molavi_product_has_featured_image($matchedId)) {
-                    $attachment = (int) get_post_thumbnail_id($matchedId);
-                }
+                $attachment = molavi_proven_shared_image_id($memberClean, $matchedId);
                 if ($attachment > 0) {
                     $sharedByFile[$file] = $attachment;
                 }
             }
         }
-        $parentImageId = $parentId > 0 && molavi_product_has_featured_image($parentId)
-            ? (int) get_post_thumbnail_id($parentId) : 0;
-        $parentSharedFile = $parentId > 0
-            ? (string) get_post_meta($parentId, '_molavi_variant_shared_image_file', true) : '';
+        $parentProof = molavi_variant_shared_image_proof($parentId);
+        $parentImageId = $parentProof['image_id'];
+        $parentSharedFile = $parentProof['file'];
         $sellableCount = 0;
         foreach ($members as $memberIndex => $member) {
             $memberClean = $member['clean'];
@@ -1589,15 +1699,16 @@ function molavi_sale_offer_woo_allowed(WC_Product $product): bool
     $managed = $sourceId !== '' || (string) $product->get_meta('_molavi_source_id', true) !== '';
     if ($managed) {
         $waivers = is_array($w = get_option('molavi_autopilot_image_waivers', [])) ? $w : [];
-        // No picture = no publish per variation; the shared post photo
-        // on the parent settles every variant in the group.
+        // No picture = no publish per variation; only a proven
+        // shared post photo on the parent (recorded attachment is
+        // still the parent's featured image) settles a variant
+        // carrying that same file. A sibling's market photo shown
+        // on the parent, or a stale shared-file claim, never does.
         $parentId = method_exists($product, 'get_parent_id') ? (int) $product->get_parent_id() : 0;
-        $sharedFile = $parentId > 0
-            ? (string) get_post_meta($parentId, '_molavi_variant_shared_image_file', true) : '';
+        $sharedProof = molavi_variant_shared_image_proof($parentId);
         $hasPicture = molavi_product_has_featured_image((int) $product->get_id())
-            || ($parentId > 0 && $sharedFile !== ''
-                && (string) $product->get_meta('_molavi_image_id', true) === $sharedFile
-                && molavi_product_has_featured_image($parentId));
+            || ($sharedProof['file'] !== ''
+                && (string) $product->get_meta('_molavi_image_id', true) === $sharedProof['file']);
         if (($sourceId === '' || !in_array($sourceId, $waivers, true)) && !$hasPicture) return false;
     }
     $cost = (int) $product->get_meta('_molavi_supplier_cost_toman', true);
