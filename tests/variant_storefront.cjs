@@ -175,7 +175,8 @@ checkTrue(shopJs.includes('setTimeout(sync, 350)'), 'auto-cart debounced sync');
 checkTrue(shopJs.includes('pendingVariantAdd'), 'variant add tracked until cart confirms');
 checkTrue(shopJs.includes('row.input.value = digits(row.qty)'),
     'failed add restores stepper quantities');
-checkTrue(shopJs.includes('سبد به‌روز شد'), 'success status only after server confirms');
+checkTrue(shopJs.includes('سبد به\\u200cروز شد'), 'success status ZWNJ explicit, only after server confirms');
+checkTrue(!shopJs.includes('بهروز'), 'no بهروز typo without ZWNJ');
 checkTrue(shopJs.includes('lastQuote.lines'), 'basket rows fall back to quote lines');
 const pricingPhpCart = read('shop-wp/molavi-shop/includes/pricing.php');
 checkTrue(pricingPhpCart.includes('molavi_cart_qty($product->get_id()) === $qty'),

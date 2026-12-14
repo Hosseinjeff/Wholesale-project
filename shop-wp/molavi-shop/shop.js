@@ -643,7 +643,7 @@
                     variantPendingRows = {};
                     paint(payload.data.quote || {});
                     applyFragments(payload.data.fragments || {});
-                    showStatus(hadVariantPending ? "سبد به‌روز شد." : "");
+                    showStatus(hadVariantPending ? "سبد به\u200cروز شد." : "");
                     refreshNativeCart();
                 }
             })
@@ -667,7 +667,7 @@
                     }
                     paint(lastQuote);
                     showStatus(failureMessage
-                        || "سبد به‌روز نشد و تغییر اخیر ذخیره نشده است. دوباره تلاش کنید.");
+                        || "سبد به\u200cروز نشد و تغییر اخیر ذخیره نشده است. دوباره تلاش کنید.");
                     return;
                 }
                 if (dirty) sync();
@@ -1345,7 +1345,7 @@
             try{
                 var body=new FormData();body.append('nonce',molaviShop.nonce);body.append('items',JSON.stringify(item.items));body.append('mode',mode);body.append('request_id',pendingRestore.id);
                 var response=await fetch(molaviShop.restoreList,{method:'POST',credentials:'same-origin',body:body}),result=await response.json();
-                if(!response.ok||!result.success||!result.data||!result.data.quote)throw new Error(result&&result.data&&result.data.message||'سبد به‌روز نشد.');
+                if(!response.ok||!result.success||!result.data||!result.data.quote)throw new Error(result&&result.data&&result.data.message||'سبد به\u200cروز نشد.');
                 pendingRestore=null;Object.assign(catalog,result.data.catalog||{});lastQuote=result.data.quote;serverQtys=Object.assign({},lastQuote.qtys||{});qtys=Object.assign({},serverQtys);paint(lastQuote);completed=true;
                 feedback.textContent=(result.data.skipped.length?digits(result.data.skipped.length)+' کالا فعلاً قابل خرید نبود. ':'')+(result.data.adjusted.length?'تعداد '+digits(result.data.adjusted.length)+' کالا با گام خرید هماهنگ شد.':'');
                 refreshNativeCart();
