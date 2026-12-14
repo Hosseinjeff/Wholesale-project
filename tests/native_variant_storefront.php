@@ -365,6 +365,24 @@ function variationByLabel(int $parentId, string $label) {
 }
 
 /* Grouping derivation (pure) */
+// Identity byte-exactness: trim() with a multibyte charlist used to strip
+// the leading D8 byte of «انبه»/«آبمیوه» (bytes of ،/：), corrupting UTF-8
+// so the base normalized empty and grouping refused (host diagnostic
+// 2026-12-14: groups=0 while the JS mirror passed).
+$markerId = molavi_variant_identity(molavi_clean_product(
+    row(['name' => 'آبمیوه موکوکوکو طعم انبه', 'variation_type' => 'انبه'])));
+check($markerId['label'] ?? null, 'انبه', 'marker identity label byte-exact');
+check($markerId['base'] ?? null, 'آبمیوه موکوکوکو', 'marker identity base byte-exact');
+check($markerId['kind'] ?? null, 'طعم', 'marker identity kind');
+$bareId = molavi_variant_identity(molavi_clean_product(
+    row(['name' => 'آبمیوه موکوکوکو هلو', 'variation_type' => 'هلو'])));
+check($bareId['label'] ?? null, 'هلو', 'bare-label identity label byte-exact');
+check($bareId['base'] ?? null, 'آبمیوه موکوکوکو', 'bare-label identity base byte-exact');
+check($bareId['key'] ?? null, $markerId['key'] ?? '', 'marker and bare-label share family key');
+check(molavi_variant_identity(molavi_clean_product(
+    row(['name' => 'آدامس کیکس در ۴ طعم جور']))), null, 'جور identity null');
+check(molavi_variant_identity(molavi_clean_product(
+    row(['name' => 'شیرنارگیل در ۶ طعم']))), null, 'unnamed-count identity null');
 $groups = molavi_variant_groups([
     molavi_clean_product(row(['name' => 'آبمیوه موکوکوکو طعم انبه', 'variation_type' => 'انبه'])),
     molavi_clean_product(row(['name' => 'آبمیوه موکوکوکو هلو', 'variation_type' => 'هلو'])),

@@ -37,6 +37,19 @@ function molavi_variant_normalize(string $value): string
     return trim((string) preg_replace('/\s+/u', ' ', $value));
 }
 
+/**
+ * Strip separator punctuation the JS mirror strips (/^[:：،,;]+|[:：،,;]+$/
+ * for labels, /[\s:：،,;]+$/ for bases). Never trim() with a multibyte
+ * charlist: trim() is byte-wise, and the bytes of ، (D8 8C) / ： (EF BC 9A)
+ * strip the leading D8 byte of Persian words («انبه», «آبمیوه»), corrupting
+ * UTF-8 so normalize() empties the base and grouping silently refuses.
+ */
+function molavi_variant_trim_separators(string $value, bool $bothEnds): string
+{
+    $pattern = $bothEnds ? '/^[:：،,;]+|[:：،,;]+$/u' : '/[\s:：،,;]+$/u';
+    return trim((string) preg_replace($pattern, '', $value));
+}
+
 function molavi_variant_kind_normalize(string $kind): string
 {
     $kind = trim($kind);
@@ -75,12 +88,12 @@ function molavi_variant_identity(array $clean): ?array
     }
     if (preg_match('/\s+(طعم|مزه|رنگ|مدل|نوع|طرح|تم)\s+([^\n]+?)\s*$/u', $name, $marker, PREG_OFFSET_CAPTURE)) {
         $markerLabel = trim((string) preg_replace('/\s+/u', ' ',
-            trim($marker[2][0], " \t\n\r\0\x0B:：،,;")));
+            molavi_variant_trim_separators($marker[2][0], true)));
         if ($markerLabel === '' || in_array($markerLabel, ['جور', 'میکس', 'ترکیبی'], true)
             || preg_match('/^(?:در\s*)?[0-9۰-۹]+\s*(?:طعم|مزه|رنگ|مدل|نوع|طرح|تم|سایز)(?=$|[^\w])/u', $markerLabel)) {
             return null;
         }
-        $base = trim(substr($name, 0, $marker[0][1]), " \t\n\r\0\x0B:：،,;");
+        $base = molavi_variant_trim_separators(substr($name, 0, $marker[0][1]), false);
         if ($base === '') {
             return null;
         }
@@ -110,8 +123,8 @@ function molavi_variant_identity(array $clean): ?array
         $suffix = ' ' . molavi_variant_normalize($bareLabel);
         if (str_ends_with($normalizedName, $suffix)) {
             $words = preg_split('/\s+/u', str_replace("\u{200c}", ' ', $name)) ?: [];
-            $base = trim(implode(' ', array_slice($words, 0,
-                count($words) - count(preg_split('/\s+/u', $bareLabel) ?: []))), " \t\n\r\0\x0B:：،,;");
+            $base = molavi_variant_trim_separators(implode(' ', array_slice($words, 0,
+                count($words) - count(preg_split('/\s+/u', $bareLabel) ?: []))), false);
             if ($base !== '') {
                 return [
                     'key' => 'derived:' . $supplier . '|' . molavi_variant_normalize($base),
