@@ -610,6 +610,7 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
                  data-parent="<?php echo esc_attr((string) $parent->get_id()); ?>"
                  data-label="<?php echo esc_attr($label); ?>"
                  data-step="<?php echo esc_attr((string) $step); ?>"
+                 data-min="<?php echo esc_attr((string) $step); ?>"
                  data-household-step="<?php echo esc_attr((string) $profile['household_unit']); ?>"
                  data-shop-step="<?php echo esc_attr((string) $profile['shop_unit']); ?>"
                  data-unit="<?php echo esc_attr((string) $row['unit']); ?>"
@@ -624,12 +625,7 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
                     <?php endif; ?>
                 </span>
                 <?php if ($row['sellable']): ?>
-                    <span class="molavi-variant-stepper">
-                        <button type="button" data-molavi-variant-step="-1"<?php echo $inCart > 0 ? '' : ' disabled'; ?> aria-label="کم کردن <?php echo esc_attr($kind . ' ' . $label); ?>">−</button>
-                        <input type="text" inputmode="numeric" pattern="[0-9۰-۹]*" autocomplete="off" step="<?php echo esc_attr((string) $step); ?>"
-                               value="<?php echo esc_attr(molavi_digits((string) $inCart)); ?>" data-molavi-variant-qty aria-label="تعداد <?php echo esc_attr($kind . ' ' . $label); ?>">
-                        <button type="button" data-molavi-variant-step="1" aria-label="افزودن <?php echo esc_attr($kind . ' ' . $label); ?>">+</button>
-                    </span>
+                    <div class="molavi-step"><button type="button" data-molavi-step="-<?php echo esc_attr((string) $step); ?>"<?php echo $inCart > 0 ? '' : ' disabled'; ?> aria-label="کم کردن <?php echo esc_attr(molavi_digits((string) $step) . ' عدد ' . $kind . ' ' . $label); ?>">−</button><b data-molavi-variant-qty><?php echo esc_html(molavi_digits((string) $inCart)); ?></b><button type="button" data-molavi-step="<?php echo esc_attr((string) $step); ?>" aria-label="افزودن <?php echo esc_attr(molavi_digits((string) $step) . ' عدد ' . $kind . ' ' . $label); ?>">+</button></div>
                 <?php endif; ?>
             </div>
         <?php endforeach; ?>

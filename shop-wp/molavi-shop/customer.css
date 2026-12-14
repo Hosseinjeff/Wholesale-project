@@ -562,7 +562,6 @@ body.molavi-site-page .molavi-product-grid .molavi-reference-label .molavi-was {
 body.molavi-site-page .molavi-product-grid { align-items: stretch; }
 body.molavi-site-page .molavi-product-grid .molavi-product-card { align-self: stretch; height: 100%; }
 body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-card-body h3 { min-height: 3em; }
-body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-variant-expand,
 body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-control { margin-top: auto; }
 /* Strict re-inspection round 2 (2026-12-14): chip visible, was-price contained. */
 body.molavi-site-page .molavi-product-grid .molavi-card-photo .molavi-deal{display:inline-block;left:8px;right:auto;top:8px;visibility:visible;z-index:4;}
@@ -572,14 +571,9 @@ body.molavi-site-page .molavi-product-grid .molavi-card-photo img{object-fit:con
 /* Variant harmonisation (2026-12-14): variant controls reuse the
    site's own primary/step/ghost styles exactly — see token table
    at the end of storefront.css. No orange/beige variant palette. */
-body.molavi-site-page .molavi-variant-expand{background:#294b40;border:0;border-radius:9px;color:#fff;font-size:.75rem;font-weight:700;min-height:36px}
-body.molavi-site-page .molavi-variant-expand:hover{background:#203d34}
 body.molavi-site-page .molavi-variant-add{background:#294b40;border-radius:10px;color:#fff;font-size:.85rem;font-weight:700;min-height:46px}
 body.molavi-site-page .molavi-variant-add:hover:not(:disabled){background:#203d34}
 body.molavi-site-page .molavi-variant-add:disabled{background:#dbe5dc;color:#627166}
-body.molavi-site-page .molavi-variant-stepper{background:#f7faf6;border:1px solid #dbe5dc;border-radius:9px}
-body.molavi-site-page .molavi-variant-stepper button{background:transparent;border:0;border-radius:7px;color:#315447}
-body.molavi-site-page .molavi-variant-stepper button:hover:not(:disabled){background:#e7efe6}
 body.molavi-site-page .molavi-variant-flavours{border-color:var(--molavi-line);box-shadow:0 2px 8px rgba(39,39,39,.06)}
 body.molavi-site-page .molavi-variant-sheet{border-radius:14px 14px 0 0;box-shadow:var(--molavi-shadow)}
 @media (min-width:761px){body.molavi-site-page .molavi-variant-sheet{border-radius:14px}}
@@ -602,7 +596,6 @@ body.molavi-site-page .molavi-mobile-basket:hover{background:#203d34}
    minus-left/plus-right like cards/drawer; sheet price one
    full-width line, close aligned with title; variant facts rows
    match neighbours; drawer/card stepper pale-green fill. */
-body.molavi-site-page .molavi-variant-stepper{direction:ltr}
 body.molavi-site-page .molavi-variant-sheet-head{align-items:center;display:grid;gap:2px 10px;grid-template-columns:minmax(0,1fr) auto}
 body.molavi-site-page .molavi-variant-sheet-head strong{grid-column:1;grid-row:1;min-width:0}
 body.molavi-site-page .molavi-variant-sheet-close{align-self:center;grid-column:2;grid-row:1}
@@ -623,7 +616,7 @@ body.molavi-site-page .molavi-variant-row{align-items:center;flex-wrap:nowrap;ga
 body.molavi-site-page .molavi-variant-row-copy{display:flex;flex:1 1 auto;flex-direction:column;gap:1px;justify-content:center;min-width:0}
 body.molavi-site-page .molavi-variant-row-label{line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body.molavi-site-page .molavi-variant-row-price{color:var(--molavi-muted);font-size:.78rem;font-weight:700;line-height:1.5;white-space:nowrap}
-body.molavi-site-page .molavi-variant-stepper{flex:0 0 auto}
+body.molavi-site-page .molavi-variant-row .molavi-step{flex:0 0 auto}
 body.molavi-site-page .molavi-variant-footer{align-items:center;display:flex;gap:10px;min-height:44px;padding:10px 0 4px}
 body.molavi-site-page .molavi-variant-auto-note{color:var(--molavi-muted);font-size:.72rem;line-height:1.7}
 body.molavi-site-page .molavi-variant-card .molavi-control{width:100%}
