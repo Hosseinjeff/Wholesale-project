@@ -2571,7 +2571,7 @@
 
     function percent(rate) {
         var value = Math.round(rate * 1000) / 10;
-        var text = Math.abs(value - Math.round(value)) < 0.00001 ? String(Math.round(value)) : value.toFixed(1);
+        var text = Math.abs(value - Math.round(value)) < 0.00001 ? String(Math.round(value)) : value.toFixed(1).replace(".", "٫");
         return digits(text) + "٪";
     }
 

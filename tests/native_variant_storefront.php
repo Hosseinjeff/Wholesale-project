@@ -128,7 +128,7 @@ function wp_send_json_error($data, $status = 400) { throw new Reply($data, false
 function molavi_legacy_config(): array { return ['notify_secret' => str_repeat('s', 40)]; }
 function molavi_product_min($p) { return molavi_profile_order_unit($p, molavi_buyer_type()); }
 function molavi_digits($s) {
-    return strtr((string) $s, ['0'=>'۰','1'=>'۱','2'=>'۲','3'=>'۳','4'=>'۴','5'=>'۵','6'=>'۶','7'=>'۷','8'=>'۸','9'=>'۹',','=>'٬']);
+    return strtr((string) $s, ['0'=>'۰','1'=>'۱','2'=>'۲','3'=>'۳','4'=>'۴','5'=>'۵','6'=>'۶','7'=>'۷','8'=>'۸','9'=>'۹',','=>'٬','.'=>'٫']);
 }
 function molavi_is_storefront_request(): bool { return false; }
 function is_product() { return false; }

@@ -967,8 +967,8 @@ function molavi_domain_autopilot_risk_reason(array $row,array $inputs): string {
     $label=$labels[$arm]??$arm;
     $detail='';
     if($arm==='spread'&&isset($inputs['spread'],$inputs['min_margin'])) {
-        $detail='اختلاف '.number_format((float)$inputs['spread']*100,1,'.','').'% در برابر کف '
-            .number_format((float)$inputs['min_margin']*100,1,'.','').'%';
+        $detail='اختلاف '.number_format((float)$inputs['spread']*100,1,'٫','').'٪ در برابر کف '
+            .number_format((float)$inputs['min_margin']*100,1,'٫','').'٪';
     } elseif($arm==='supplier_age'&&!empty($inputs['supplier_verified_at'])) {
         $verified=molavi_domain_timestamp($inputs['supplier_verified_at']);
         $age=$verified!==null?max(0.0,((float)($row['created_at']??0)-$verified)/86400):null;
@@ -982,8 +982,8 @@ function molavi_domain_autopilot_risk_reason(array $row,array $inputs): string {
         if(isset($arms['quote_spread'])&&is_numeric($arms['quote_spread'])) {
             $band=(float)$inputs['quote_band'];
             $spread=$band*(1-(float)$arms['quote_spread']);
-            $detail='پراکندگی نقل‌قول‌ها '.number_format($spread*100,2,'.','').'% در برابر بازهٔ '
-                .number_format($band*100,1,'.','').'%';
+            $detail='پراکندگی نقل‌قول‌ها '.number_format($spread*100,2,'٫','').'٪ در برابر بازهٔ '
+                .number_format($band*100,1,'٫','').'٪';
         }
     }
     $reason='نزدیک‌ترین آستانه: '.$label.' — حاشیه '.number_format($closeness,3,'.','');

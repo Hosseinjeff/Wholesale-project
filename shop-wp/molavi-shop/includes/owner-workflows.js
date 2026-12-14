@@ -2305,7 +2305,7 @@
                 const marketAgreement = offer.market_agreement || null;
                 if (marketAgreement && marketAgreement.outcome) {
                     if (marketAgreement.outcome === 'agree') {
-                        section.appendChild(notice(`توافق بازار: قیمت تأمین‌کننده با نقل‌قول‌های بازار همخوان است (اختلاف ضمنی ${Number.isFinite(Number(marketAgreement.implied_spread)) ? `${(Number(marketAgreement.implied_spread) * 100).toFixed(1)}٪` : '—'} · ${marketAgreement.verified_at ? formatSourceTimestamp(marketAgreement.verified_at) : 'زمان ثبت نشده'}). این تأیید خودکار است و قیمت عادی را تازه نمی‌کند.`, 'info'));
+                        section.appendChild(notice(`توافق بازار: قیمت تأمین‌کننده با نقل‌قول‌های بازار همخوان است (اختلاف ضمنی ${Number.isFinite(Number(marketAgreement.implied_spread)) ? `${(Number(marketAgreement.implied_spread) * 100).toLocaleString('fa-IR', {minimumFractionDigits: 1, maximumFractionDigits: 1})}٪` : '—'} · ${marketAgreement.verified_at ? formatSourceTimestamp(marketAgreement.verified_at) : 'زمان ثبت نشده'}). این تأیید خودکار است و قیمت عادی را تازه نمی‌کند.`, 'info'));
                     } else if (marketAgreement.outcome === 'chain_limit') {
                         section.appendChild(notice('توافق بازار: سه بار پیاپی خودکار تأیید شده؛ نوبت بررسی دستی است.', 'warning'));
                     } else if (marketAgreement.outcome === 'disagree') {
@@ -3020,7 +3020,7 @@
             }
             const counts = agreement.counts || {};
             const faNum = value => new Intl.NumberFormat('fa-IR').format(Number(value || 0));
-            const pct = value => Number.isFinite(Number(value)) ? `${(Number(value) * 100).toFixed(1)}٪` : '—';
+            const pct = value => Number.isFinite(Number(value)) ? `${(Number(value) * 100).toLocaleString('fa-IR', {minimumFractionDigits: 1, maximumFractionDigits: 1})}٪` : '—';
             wrap.appendChild(node('h2', 'توافق بازار'));
             wrap.appendChild(node('p', `تأییدشده: ${faNum(counts.verified)} · همخوان نیست: ${faNum(counts.disagree)} · بدون نقل‌قول: ${faNum(counts.no_quotes)} · نیازمند بررسی دستی: ${faNum(counts.chain_limit)} · در انتظار بررسی: ${faNum(counts.pending)}`));
             wrap.appendChild(node('p', 'قیمت تأمین‌کننده با نقل‌قول‌های روز بازار مقایسه می‌شود: وقتی دست‌کم دو نقل‌قول هم‌بسته اختلافشان زیر ۵٪ باشد (یا یک نقل‌قول با مرجع رضوان همخوان باشد) و اختلاف ضمنی قیمت تأمین‌کننده با بازار بین ۱۲٪ تا ۶۰٪ باشد، قیمت خودکار تأیید می‌شود و ساعت ۱۴ روزه تازه می‌شود. این تأیید، قیمت عادی را تازه نمی‌کند؛ کالا برای انتشار همچنان به قیمت عادی روز نیاز دارد.'));
@@ -4450,7 +4450,7 @@
     function marketQuoteSanityLine(quote) {
         const flag = quote?.sanity_flag;
         const spread = Number(quote?.implied_spread);
-        const spreadText = Number.isFinite(spread) ? ` (حاشیهٔ ضمنی ${(spread * 100).toFixed(1)}٪)` : '';
+        const spreadText = Number.isFinite(spread) ? ` (حاشیهٔ ضمنی ${(spread * 100).toLocaleString('fa-IR', {minimumFractionDigits: 1, maximumFractionDigits: 1})}٪)` : '';
         if (flag === 'regular_at_or_below_cost')
             return `هشدار: قیمت عادی این نقل‌قول برابر یا کمتر از قیمت فروش است${spreadText}؛ برای قیمت عادی قابل اعتماد نیست.`;
         if (flag === 'spread_too_thin')
@@ -6803,7 +6803,7 @@
                     ['وضعیت محصول', item.status || 'نامشخص'],
                     ['وضعیت به‌روزرسانی', item.update_needed ? 'نیازمند بررسی' : 'فعلاً نیاز ندارد'],
                     ['تطبیق مرجع', item.reference_approval_state || 'ثبت نشده'],
-                    ['تغییر قیمت مرجع', item.reference_price_change_percent ? item.reference_price_change_percent + '٪' : '—'],
+                    ['تغییر قیمت مرجع', item.reference_price_change_percent ? Number(item.reference_price_change_percent).toLocaleString('fa-IR', {maximumFractionDigits: 2}) + '٪' : '—'],
                     ['مبنای قیمت مرجع', item.reference_price_role || '—'],
                     ['تازگی قیمت تأمین‌کننده', item.supplier_price_state || 'ثبت نشده'],
                     ['نتیجه بررسی مرجع', item.reference_review_result || 'ثبت نشده']

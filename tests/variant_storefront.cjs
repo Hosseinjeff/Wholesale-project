@@ -172,6 +172,24 @@ checkTrue(shopJs.includes('button.disabled=accountBusy;'),
 checkTrue(shopJs.includes('if(customerId)accountRequest();'),
     'account read starts in background for hearts');
 checkTrue(mainPhp.includes("'.' => '٫'"), 'Persian decimal separator');
-checkTrue(shopJs.includes('.replace(/\./g, "٫")'), 'JS Persian decimal separator');
+checkTrue(shopJs.includes('.replace(/\\./g, "٫")'), 'JS Persian decimal separator');
 
+// Percent decimal separator: real percent()+digits() from shop.js.
+const { percent } = new Function(
+    extractFunction(shopJs, 'digits') + '\n'
+    + extractFunction(shopJs, 'percent') + '\nreturn { percent };')();
+check(percent(0.203), '۲۰٫۳٪', 'JS percent uses Persian decimal separator');
+check(percent(0.2), '۲۰٪', 'JS percent whole number has no separator');
+checkTrue(!percent(0.203).includes('.'), 'JS percent has no Latin dot');
+const pricingPhp = read('shop-wp/molavi-shop/includes/pricing.php');
+checkTrue(pricingPhp.includes("number_format($percent, 1, '٫', '')"),
+    'PHP percent uses Persian decimal separator');
+const ownerWorkflowsJs = read('shop-wp/molavi-shop/includes/owner-workflows.js');
+checkTrue(!/toFixed\([0-9]\)\}٪/.test(ownerWorkflowsJs),
+    'owner workflows percent has no Latin-dot toFixed');
+
+if (failures.length) {
+    console.error('FAIL\n' + failures.join('\n'));
+    process.exit(1);
+}
 console.log(`VARIANT_STOREFRONT_JS PASS ${count} checks`);

@@ -779,7 +779,7 @@ function molavi_percent(float $rate): string
     $percent = round($rate * 100, 1);
     $text = abs($percent - round($percent)) < 0.00001
         ? (string) (int) round($percent)
-        : number_format($percent, 1, '.', '');
+        : number_format($percent, 1, '٫', '');
     return molavi_digits($text) . '٪';
 }
 

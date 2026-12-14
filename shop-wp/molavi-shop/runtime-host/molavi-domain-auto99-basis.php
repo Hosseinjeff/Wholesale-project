@@ -203,8 +203,8 @@ function molavi_domain_auto99_rule3_note(array $case, array $decision, ?int $reg
     $basis = (string) $decision['basis'];
     $label = $basis === 'package' ? 'بسته' : 'واحد';
     $inferred = $basis === 'package' ? ' (استنتاج‌شده از حاشیه)' : '';
-    $mu = $decision['margin_unit'] === null ? '—' : number_format((float) $decision['margin_unit'] * 100, 1) . '٪';
-    $mp = $decision['margin_pack'] === null ? '—' : number_format((float) $decision['margin_pack'] * 100, 1) . '٪';
+    $mu = $decision['margin_unit'] === null ? '—' : number_format((float) $decision['margin_unit'] * 100, 1, '٫', '') . '٪';
+    $mp = $decision['margin_pack'] === null ? '—' : number_format((float) $decision['margin_pack'] * 100, 1, '٫', '') . '٪';
     $regularText = $regular !== null && $regular > 0 ? number_format($regular) . ' تومان' : 'بدون قیمت عادی جاری';
     if ($decision['action'] === 'default_unit_no_regular') {
         return 'مبنای قیمت به‌صورت خودکار «واحد» ثبت شد — auto99-basis؛ بدون قیمت عادی جاری، حاشیه قابل‌سنجش نبود و پیش‌فرض واحد اعمال شد. مبلغ تأمین‌کننده '
@@ -423,8 +423,8 @@ function molavi_domain_auto99_rule3_report(array $result): array {
     $digest = [];
     $card = [];
     foreach ($result['adopted'] as $row) {
-        $mu = $row['margin_unit'] === null ? '—' : number_format((float) $row['margin_unit'] * 100, 1) . '٪';
-        $mp = $row['margin_pack'] === null ? '—' : number_format((float) $row['margin_pack'] * 100, 1) . '٪';
+        $mu = $row['margin_unit'] === null ? '—' : number_format((float) $row['margin_unit'] * 100, 1, '٫', '') . '٪';
+        $mp = $row['margin_pack'] === null ? '—' : number_format((float) $row['margin_pack'] * 100, 1, '٫', '') . '٪';
         $line = 'مبنای «' . ($row['basis'] === 'package' ? 'بسته' : 'واحد') . '» برای «' . $row['product_name']
             . '» به‌صورت خودکار ثبت شد (auto99-basis؛ مبلغ ' . number_format((int) $row['amount']) . ' تومان، حاشیهٔ واحد '
             . $mu . '، حاشیهٔ بسته ' . $mp . ')';
@@ -434,8 +434,8 @@ function molavi_domain_auto99_rule3_report(array $result): array {
     foreach ($result['surfaced'] as $row) {
         $reason = (string) ($row['reason'] ?? '');
         if (!in_array($reason, ['both_margins_plausible', 'neither_margin_plausible'], true)) continue;
-        $mu = $row['margin_unit'] === null ? '—' : number_format((float) $row['margin_unit'] * 100, 1) . '٪';
-        $mp = $row['margin_pack'] === null ? '—' : number_format((float) $row['margin_pack'] * 100, 1) . '٪';
+        $mu = $row['margin_unit'] === null ? '—' : number_format((float) $row['margin_unit'] * 100, 1, '٫', '') . '٪';
+        $mp = $row['margin_pack'] === null ? '—' : number_format((float) $row['margin_pack'] * 100, 1, '٫', '') . '٪';
         $line = 'مبنای قیمت «' . $row['product_name'] . '» همچنان نامشخص است (auto99-basis؛ '
             . ($reason === 'both_margins_plausible' ? 'هر دو تفسیر واحد و بسته حاشیهٔ قابل‌قبول دارند' : 'هیچ‌کدام از دو تفسیر حاشیهٔ قابل‌قبول ندارد')
             . '؛ حاشیهٔ واحد ' . $mu . '، حاشیهٔ بسته ' . $mp . ') — تصمیم با مالک است.';

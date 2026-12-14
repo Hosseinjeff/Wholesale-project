@@ -178,7 +178,7 @@ add_action('woocommerce_product_data_panels', static function (): void {
             <?php if ($referenceApprovalState !== '') : ?>
                 <p class="form-field"><label><?php echo esc_html('وضعیت تطبیق و تأیید مرجع'); ?></label>
                     <span><?php echo esc_html($referenceApprovalLabel . ($referenceChangePercent > 0
-                        ? ' · تغییر قیمت مرجع ' . number_format_i18n($referenceChangePercent, 2) . '٪' : '')); ?></span>
+                        ? ' · تغییر قیمت مرجع ' . molavi_digits(number_format($referenceChangePercent, 2, '.', ',')) . '٪' : '')); ?></span>
                     <?php if ($referenceReviewReason !== '') : ?><br><small><?php echo esc_html($referenceReviewReason); ?></small><?php endif; ?>
                 </p>
             <?php endif; ?>

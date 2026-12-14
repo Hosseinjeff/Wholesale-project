@@ -17,7 +17,7 @@ function get_post_field($field,$id){return $GLOBALS['products'][$id]->name??'';}
 function wc_get_products($args){return array_values($GLOBALS['products']);}function wc_get_product($id){return $GLOBALS['products'][(int)$id]??null;}
 function home_url($path='/'){return 'http://molavi.test'.$path;}function wc_get_page_permalink($name){return home_url('/'.$name.'/');}
 function molavi_product_min($p){return molavi_profile_order_unit($p,molavi_buyer_type());}
-function molavi_digits($s){return strtr((string)$s,['0'=>'۰','1'=>'۱','2'=>'۲','3'=>'۳','4'=>'۴','5'=>'۵','6'=>'۶','7'=>'۷','8'=>'۸','9'=>'۹',','=>'٬']);}
+function molavi_digits($s){return strtr((string)$s,['0'=>'۰','1'=>'۱','2'=>'۲','3'=>'۳','4'=>'۴','5'=>'۵','6'=>'۶','7'=>'۷','8'=>'۸','9'=>'۹',','=>'٬','.'=>'٫']);}
 function add_query_arg($key,$value,$url){return $url.'?'.$key.'='.$value;}
 function wc_get_checkout_url(){return home_url('/checkout/');}function get_woocommerce_currency(){return 'IRT';}
 function wp_get_attachment_image_url($id,$size){return false;}function wc_placeholder_img_src($size){return 'http://molavi.test/placeholder.svg';}

@@ -104,7 +104,7 @@ function molavi_domain_market_agreement_ref(string $productId, int $checkedAt): 
 function molavi_domain_market_agreement_note(string $productId, int $checkedAt, float $spread, array $urls): string {
     $note = 'توافق بازار: قیمت تأمین‌کننده با نقل‌قول‌های بازار همخوان است · '
         .molavi_domain_market_agreement_ref($productId, $checkedAt)
-        .' · اختلاف ضمنی '.number_format($spread * 100, 1).'٪';
+        .' · اختلاف ضمنی '.number_format($spread * 100, 1, '٫', '').'٪';
     foreach (array_slice(array_values(array_unique($urls)), 0, 2) as $url) {
         if (!is_string($url) || $url === '') continue;
         $candidate = $note.' · '.$url;
