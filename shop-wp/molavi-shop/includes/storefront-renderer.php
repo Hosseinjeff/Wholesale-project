@@ -263,7 +263,7 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
     $search = trim(implode(' ', array_filter([$displayName, $category, implode(' ', $labels)])));
     // Sellable flavour's own image first, never a non-sellable flavour.
     $fallback = molavi_variant_parent_image($product);
-    $imageAlt = $displayName . ($fallback['label'] !== '' ? '، ' . $kind . ' ' . $fallback['label'] : '');
+    $imageAlt = molavi_variant_image_alt($product, $displayName);
     $image = $fallback['url'] !== ''
         ? '<img src="' . esc_url($fallback['url']) . '" alt="' . esc_attr($imageAlt) . '" loading="lazy">'
         : $product->get_image('woocommerce_thumbnail', ['alt' => $displayName, 'loading' => 'lazy']);
@@ -274,7 +274,7 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
         <div class="molavi-card-photo">
             <?php echo wp_kses_post($image); ?>
             <?php if ($max > 0): ?>
-                <span class="molavi-deal" data-short="تا <?php echo esc_attr(molavi_percent($max)); ?>" data-short-compact="<?php echo esc_attr(molavi_percent($max)); ?>" aria-label="حداکثر <?php echo esc_attr(molavi_percent($max)); ?> تخفیف"><span class="molavi-deal-copy">تا <?php echo esc_html(molavi_percent($max)); ?> تخفیف</span></span>
+                <span class="molavi-deal" data-molavi-variant-deal data-short="تا <?php echo esc_attr(molavi_percent($max)); ?>" data-short-compact="<?php echo esc_attr(molavi_percent($max)); ?>" aria-label="حداکثر <?php echo esc_attr(molavi_percent($max)); ?> تخفیف"><span class="molavi-deal-copy">تا <?php echo esc_html(molavi_percent($max)); ?> تخفیف</span></span>
             <?php else: ?>
                 <span class="molavi-deal molavi-deal-fixed" data-short="ثابت" data-short-compact="ثابت">قیمت ثابت</span>
             <?php endif; ?>

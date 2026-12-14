@@ -126,12 +126,21 @@
         if (units[id] != null) return Number(units[id]) || 0;
         return Number(row.getAttribute("data-unit")) || 0;
     }
+    function variantQtyValue(input) {
+        // Qty inputs display Persian digits; parse both scripts.
+        var text = String((input && input.value) || "")
+            .replace(/[۰-۹]/g, function (d) { return "۰۱۲۳۴۵۶۷۸۹".indexOf(d); })
+            .replace(/[^0-9]/g, "");
+        return Math.max(0, Number(text) || 0);
+    }
     function variantTableTotals(table, quote) {
         var totalQty = 0;
         var totalPrice = 0;
         table.querySelectorAll("[data-molavi-variant-row]").forEach(function (row) {
             var input = row.querySelector("[data-molavi-variant-qty]");
-            var qty = input ? Math.max(0, Number(input.value) || 0) : 0;
+            var qty = variantQtyValue(input);
+            var minus = row.querySelector('[data-molavi-variant-step="-1"]');
+            if (minus) minus.disabled = qty < 1;
             var lineTotal = row.querySelector("[data-molavi-variant-line-total]");
             if (lineTotal) {
                 lineTotal.hidden = qty < 1;
@@ -148,7 +157,9 @@
         var add = table.querySelector("[data-molavi-variant-add]");
         if (add) {
             add.disabled = totalQty < 1;
-            add.textContent = "افزودن همه (" + digits(totalQty) + " عدد) به سبد";
+            add.textContent = totalQty > 0
+                ? "افزودن همه (" + digits(totalQty) + " عدد) به سبد"
+                : "افزودن همه به سبد";
         }
         return totalQty;
     }
@@ -324,13 +335,13 @@
             if (!row || !input) return;
             var step = Math.max(1, Number(row.getAttribute("data-step")) || 1);
             var direction = Number(stepper.getAttribute("data-molavi-variant-step")) || 0;
-            var current = Math.max(0, Number(input.value) || 0);
+            var current = variantQtyValue(input);
             var next = direction > 0
                 ? (current < step ? step : current + step)
                 : current - step;
             if (next < step) next = 0;
             if (next > 999) next = Math.floor(999 / step) * step;
-            input.value = String(next);
+            input.value = digits(next);
             var ownerTable = row.closest("[data-molavi-variant-table]");
             if (ownerTable) variantTableTotals(ownerTable, lastQuote);
             return;
@@ -343,12 +354,12 @@
             var added = 0;
             addTable.querySelectorAll("[data-molavi-variant-row]").forEach(function (variantRow) {
                 var qtyInput = variantRow.querySelector("[data-molavi-variant-qty]");
-                var qty = qtyInput ? Math.max(0, Number(qtyInput.value) || 0) : 0;
+                var qty = variantQtyValue(qtyInput);
                 if (qty < 1) return;
                 var id = variantRow.getAttribute("data-product");
                 qtys[id] = (Number(qtys[id]) || 0) + qty;
                 added += qty;
-                if (qtyInput) qtyInput.value = "0";
+                if (qtyInput) qtyInput.value = "۰";
             });
             if (!added) return;
             showStatus("");
@@ -361,10 +372,10 @@
         if (!input) return;
         var row = input.closest("[data-molavi-variant-row]");
         var step = row ? Math.max(1, Number(row.getAttribute("data-step")) || 1) : 1;
-        var qty = Math.max(0, Number(input.value) || 0);
+        var qty = variantQtyValue(input);
         if (qty > 0 && qty % step !== 0) qty = Math.ceil(qty / step) * step;
         if (qty > 999) qty = Math.floor(999 / step) * step;
-        input.value = String(qty);
+        input.value = digits(qty);
         var table = input.closest("[data-molavi-variant-table]");
         if (table) variantTableTotals(table, lastQuote);
     });

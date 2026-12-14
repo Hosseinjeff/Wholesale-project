@@ -43,7 +43,8 @@ function extractFunction(source, name) {
 const digits = v => String(v).replace(/[0-9]/g, c => '۰۱۲۳۴۵۶۷۸۹'[c]);
 const toman = v => digits(Number(v).toLocaleString('en-US').replace(/,/g, '٬')) + ' تومان';
 const { variantTableTotals } = new Function('digits', 'toman', 'lastQuote',
-    extractFunction(shopJs, 'variantRowUnit') + '\n'
+    extractFunction(shopJs, 'variantQtyValue') + '\n'
+    + extractFunction(shopJs, 'variantRowUnit') + '\n'
     + extractFunction(shopJs, 'variantTableTotals')
     + '\nreturn { variantTableTotals };')(digits, toman, { units: {} });
 
@@ -76,7 +77,7 @@ check(addButton.disabled, true, 'add disabled at zero total');
 // Sequential ordering: add accumulates into qtys and resets steppers.
 checkTrue(shopJs.includes('qtys[id] = (Number(qtys[id]) || 0) + qty'),
     'variant add accumulates (sequential, no lockout)');
-checkTrue(shopJs.includes('qtyInput.value = "0"'), 'steppers reset after add');
+checkTrue(shopJs.includes('qtyInput.value = "۰"'), 'steppers reset to Persian zero after add');
 checkTrue(shopJs.includes('data-molavi-variant-chip'), 'chip switcher handler');
 checkTrue(shopJs.includes('data-molavi-variant-expand'), 'expand handler');
 checkTrue(shopJs.includes('paintVariantTables(quote)'), 'paint updates variant badges/prices');
@@ -143,6 +144,33 @@ checkTrue(css.includes('object-fit: contain'), 'card images not cropped');
 checkTrue(css.includes('.molavi-result-label { display: inline; }'),
     'result count label never truncated away');
 
+// Strict round 2: chip visible, contained was, Persian qty/reviews,
+// rating gettext, minus disabled, sellable-only alt, workbench flag.
+checkTrue(rendererPhp.includes('data-molavi-variant-deal'), 'max-discount chip on variant card');
+checkTrue(css.includes('.molavi-card-photo .molavi-deal') && css.includes('visibility: visible'),
+    'max-discount chip visible opposite heart');
+checkTrue(css.includes('.molavi-reference-label') && css.includes('overflow: hidden'),
+    'strikethrough contained inside card');
+checkTrue(variantsPhp.includes('value="۰"') && variantsPhp.includes('type="text"'),
+    'qty input displays Persian zero');
+checkTrue(shopJs.includes('variantQtyValue') && shopJs.includes('input.value = digits(next)'),
+    'qty stepper writes Persian digits');
+checkTrue(shopJs.includes('minus.disabled = qty < 1'), 'minus disabled at zero');
+checkTrue(variantsPhp.includes('data-molavi-variant-step="-1" disabled'),
+    'minus rendered disabled at zero');
+checkTrue(customerPhp.includes('woocommerce_product_tabs')
+    && customerPhp.includes('دیدگاه‌ها'), 'reviews tab Persian count');
+checkTrue(customerPhp.includes('woocommerce_display_product_attributes')
+    && customerPhp.includes("'، '"), 'specs list Persian commas');
+checkTrue(customerPhp.includes("'Rate&hellip;'=>'امتیاز بدهید…'")
+    && customerPhp.includes("'Perfect'=>'عالی'")
+    && customerPhp.includes("'Very poor'=>'خیلی ضعیف'"), 'rating options Persian');
+checkTrue(variantsPhp.includes('molavi_variant_image_alt')
+    && variantsPhp.includes('های قابل خرید'), 'alt lists sellable flavours only');
+const ownerDashboardJs = read('shop-wp/molavi-shop/includes/owner-dashboard.js');
+checkTrue(ownerDashboardJs.includes('عکس مشترک گروه'), 'shared-photo mismatch flagged in workbench');
+checkTrue(shopJs.includes(': "افزودن همه به سبد"'), 'JS zero add-all wording');
+
 if (failures.length) {
     console.error('FAIL\n' + failures.join('\n'));
     process.exit(1);
@@ -156,7 +184,8 @@ checkTrue(variantsPhp.includes('molavi_variant_flavour_color'), 'flavour dot col
 checkTrue(rendererPhp.includes('data-molavi-variant-rate'), 'discount chip on variant card');
 checkTrue(rendererPhp.includes('حداقل خرید هر'), 'minimum line on variant card');
 checkTrue(variantsPhp.includes('data-molavi-variant-step-note'), 'dialog step explanation');
-checkTrue(variantsPhp.includes('افزودن همه (۰ عدد) به سبد'), 'add-all button names count');
+checkTrue(variantsPhp.includes('>افزودن همه به سبد</button>'), 'zero add-all wording has no count');
+checkTrue(!variantsPhp.includes('افزودن همه (۰ عدد)'), 'no zero-count add-all wording');
 checkTrue(shopJs.includes('"افزودن همه ("'), 'JS add-all count updates');
 checkTrue(shopJs.includes('totalNode.hidden = false'), 'dialog total visible at zero');
 checkTrue(!rendererPhp.includes('molavi_render_variant_chips($product'),

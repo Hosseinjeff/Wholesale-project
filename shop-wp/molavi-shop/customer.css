@@ -564,3 +564,8 @@ body.molavi-site-page .molavi-product-grid .molavi-product-card { align-self: st
 body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-card-body h3 { min-height: 3em; }
 body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-variant-expand,
 body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-control { margin-top: auto; }
+/* Strict re-inspection round 2 (2026-12-14): chip visible, was-price contained. */
+body.molavi-site-page .molavi-product-grid .molavi-card-photo .molavi-deal{display:inline-block;left:8px;right:auto;top:8px;visibility:visible;z-index:4;}
+body.molavi-site-page .molavi-product-grid .molavi-price-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;max-width:100%;min-width:0;overflow:hidden;}
+body.molavi-site-page .molavi-product-grid .molavi-reference-label{margin-inline-start:auto;max-width:100%;min-width:0;overflow:hidden;white-space:nowrap;}
+body.molavi-site-page .molavi-product-grid .molavi-card-photo img{object-fit:contain;}

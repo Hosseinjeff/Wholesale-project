@@ -112,8 +112,8 @@ add_action('woocommerce_single_product_summary', static function (): void {
         $baseName = (string) $product->get_meta('_molavi_variant_base_name', true);
         $kind = (string) ($product->get_meta('_molavi_variant_kind', true) ?: 'نوع');
         if ($image['url'] !== '') {
-            $alt = ($baseName !== '' ? $baseName : $product->get_name())
-                . ($image['label'] !== '' ? '، ' . $kind . ' ' . $image['label'] : '');
+            $alt = molavi_variant_image_alt($product,
+                $baseName !== '' ? $baseName : $product->get_name());
             echo '<figure class="molavi-product-photo"><img data-molavi-variant-image src="'
                 . esc_url($image['url']) . '" alt="' . esc_attr($alt) . '">'
                 . '<figcaption class="molavi-product-photo-flavours">';
@@ -222,10 +222,33 @@ add_filter('gettext_woocommerce', static function (string $translation, string $
         'Street address'=>'نشانی','Town / City'=>'شهر','Postcode / ZIP'=>'کد پستی','Country / Region'=>'کشور',
         'State / County'=>'استان','Shipping details'=>'نشانی تحویل','Order notes'=>'توضیحات سفارش',
         'Your order'=>'سفارش شما','Your review'=>'دیدگاه شما','Name'=>'نام','Submit'=>'ثبت',
+        'Rate&hellip;'=>'امتیاز بدهید…','Rate…'=>'امتیاز بدهید…','Perfect'=>'عالی','Good'=>'خوب',
+        'Average'=>'متوسط','Not that bad'=>'بد نیست','Very poor'=>'خیلی ضعیف',
         'Sorry, it seems that there are no available payment methods. Please contact us if you require assistance or wish to make alternate arrangements.'=>'درگاه پرداختی برای این سفارش در دسترس نیست. پرداخت انجام نشده است؛ برای پیگیری از راه تماس فروشگاه استفاده کنید.',
     ];
     return $labels[$text] ?? $translation;
 }, 30, 2);
+
+// Reviews tab count and specs list in Persian digits/punctuation:
+// WooCommerce renders «دیدگاهها (0)» and attribute values joined by
+// Latin commas; shoppers see «دیدگاه‌ها (۰)» and «،» separators.
+add_filter('woocommerce_product_tabs', static function (array $tabs): array {
+    if (isset($tabs['reviews']['title'])) {
+        $tabs['reviews']['title'] = (string) preg_replace_callback(
+            '/\((\d+)\)/',
+            static fn($m) => '(' . molavi_digits($m[1]) . ')',
+            str_replace('دیدگاهها', 'دیدگاه‌ها', (string) $tabs['reviews']['title']));
+    }
+    return $tabs;
+}, 30);
+add_filter('woocommerce_display_product_attributes', static function (array $attributes): array {
+    foreach ($attributes as $key => $attribute) {
+        if (isset($attribute['value']) && is_string($attribute['value'])) {
+            $attributes[$key]['value'] = str_replace(', ', '، ', $attribute['value']);
+        }
+    }
+    return $attributes;
+}, 30);
 
 function molavi_restore_shopping_list(): void {
     check_ajax_referer('molavi-qty','nonce');

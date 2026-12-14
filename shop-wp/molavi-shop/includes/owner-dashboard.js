@@ -1716,6 +1716,16 @@
                 'گروه‌بندی نمایشی از نام کالا؛ هنوز در شیت ثبت نشده است.', 'md-variant-derived-note'));
             const duplicateLabels = [...new Map(members.filter(m => m.duplicate)
                 .map(m => [normalize(m.id.label), `${m.id.kind} ${m.id.label}`.trim()])).values()];
+            // Shared supplier photo across flavours can show flavours
+            // that are not sellable; flag for owner, never shoppers.
+            const photoUrls = members.map(m => m.product.image_media_url
+                || m.product.status?.image_media_url).filter(Boolean);
+            if (new Set(members.map(m => normalize(m.id.label))).size > 1
+                && photoUrls.length > 1 && new Set(photoUrls).size === 1) {
+                card.append(el('p',
+                    'عکس مشترک گروه: عکس تأمین‌کننده ممکن است نوع‌هایی را نشان دهد که قابل فروش نیستند؛ عکس هر نوع بررسی شود.',
+                    'md-variant-photo-note'));
+            }
             if (duplicateLabels.length) card.append(el('p',
                 `برچسب تکراری: ${duplicateLabels.join('، ')} — هر کارت تکراری جداگانه نگه داشته شده و پنهان نشده است؛ نیازمند بررسی و حذف تکراری.`,
                 'md-variant-duplicate-note'));

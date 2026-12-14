@@ -3835,3 +3835,29 @@ body.molavi-variant-sheet-open { overflow: hidden; }
     .molavi-product-grid.is-list-view .molavi-variant-expand { flex-basis: 100px; }
     .molavi-variant-flavour-pill { font-size: .62rem; }
 }
+
+/* Strict re-inspection round 2 (2026-12-14): max-discount chip
+   visible (physical left, opposite the favourite heart, above the
+   photo), strikethrough contained inside every card, group photo
+   never cropped, disabled minus at zero. */
+.molavi-card-photo .molavi-deal {
+    display: inline-block; left: 8px; right: auto; top: 8px;
+    visibility: visible; z-index: 4;
+}
+.molavi-card-photo .molavi-favorite { z-index: 4; }
+.molavi-product-grid .molavi-card-price,
+.molavi-product-grid .molavi-price-meta { max-width: 100%; min-width: 0; }
+.molavi-product-grid .molavi-price-meta {
+    align-items: baseline; display: flex; flex-wrap: wrap;
+    gap: 2px 8px; overflow: hidden; white-space: normal;
+}
+.molavi-product-grid .molavi-price-kind { flex: 1 1 auto; min-width: 0; }
+.molavi-product-grid .molavi-reference-label {
+    flex: 0 1 auto; margin-inline-start: auto; max-width: 100%;
+    min-width: 0; overflow: hidden; white-space: nowrap;
+}
+.molavi-product-grid .molavi-was { max-width: 100%; overflow: hidden; }
+.molavi-card-photo img, .molavi-product-photo img { object-fit: contain; }
+.molavi-variant-stepper button:disabled {
+    background: #f3efe8; color: #b8aa9c; cursor: default; opacity: .55;
+}

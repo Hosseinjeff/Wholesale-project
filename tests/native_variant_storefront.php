@@ -482,7 +482,12 @@ check_true(str_contains(molavi_toman(82361), '٬') && !str_contains(molavi_toman
 check(molavi_percent(0.203), '۲۰٫۳٪', 'percent uses Persian decimal separator');
 check_true(str_contains($card, 'گام سفارش هر طعم ۳ عدد است'), 'dialog explains step 3');
 check_true(str_contains($card, '>۰ عدد · ۰ تومان<'), 'dialog total visible at zero');
-check_true(str_contains($card, 'افزودن همه (۰ عدد) به سبد'), 'add-all button names count');
+check_true(str_contains($card, '>افزودن همه به سبد</button>'), 'zero add-all wording has no count');
+check_true(!str_contains($card, 'افزودن همه (۰ عدد)'), 'no zero-count add-all wording');
+check_true(str_contains($card, 'data-molavi-variant-deal'), 'max-discount chip rendered on variant card');
+check_true(str_contains($card, 'های قابل خرید:'), 'alt lists sellable flavours');
+check_true(str_contains($card, 'value="۰"'), 'qty input Persian zero');
+check_true(str_contains($card, 'data-molavi-variant-step="-1" disabled'), 'minus disabled at zero');
 check_true(str_contains($card, 'انتخاب طعم و تعداد'), 'expand button names kind');
 check_true(!str_contains($card, 'data-molavi-variant-price>'), 'shared price: no per-row price');
 check_true(str_contains($card, 'data-molavi-variant-add'), 'one add-to-cart for all rows');

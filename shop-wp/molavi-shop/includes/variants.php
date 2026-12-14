@@ -514,6 +514,21 @@ function molavi_variant_flavour_color(string $label): string
     return $palette[abs(crc32($normalized)) % count($palette)];
 }
 
+/** Alt text lists only sellable flavours (supplier group photo may
+ * show flavours that are not sellable; never claim otherwise). */
+function molavi_variant_image_alt(WC_Product $parent, string $baseName): string
+{
+    $kind = (string) ($parent->get_meta('_molavi_variant_kind', true) ?: 'نوع');
+    $labels = [];
+    foreach (molavi_variant_display_rows($parent) as $row) {
+        if ($row['sellable']) {
+            $labels[] = (string) $row['label'];
+        }
+    }
+    return $labels === [] ? $baseName
+        : $baseName . '، ' . $kind . '‌های قابل خرید: ' . implode('، ', $labels);
+}
+
 /** Design A: flavour dots + «۵ طعم» pill (one dot per shopper row). */
 function molavi_render_variant_flavour_pill(WC_Product $parent, ?array $quote = null): void
 {
@@ -610,9 +625,9 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
                 <?php endif; ?>
                 <?php if ($row['sellable']): ?>
                     <span class="molavi-variant-stepper">
-                        <button type="button" data-molavi-variant-step="-1" aria-label="کم کردن <?php echo esc_attr($kind . ' ' . $label); ?>">−</button>
-                        <input type="number" inputmode="numeric" min="0" max="999" step="<?php echo esc_attr((string) $step); ?>"
-                               value="0" data-molavi-variant-qty aria-label="تعداد <?php echo esc_attr($kind . ' ' . $label); ?>">
+                        <button type="button" data-molavi-variant-step="-1" disabled aria-label="کم کردن <?php echo esc_attr($kind . ' ' . $label); ?>">−</button>
+                        <input type="text" inputmode="numeric" pattern="[0-9۰-۹]*" autocomplete="off" step="<?php echo esc_attr((string) $step); ?>"
+                               value="۰" data-molavi-variant-qty aria-label="تعداد <?php echo esc_attr($kind . ' ' . $label); ?>">
                         <button type="button" data-molavi-variant-step="1" aria-label="افزودن <?php echo esc_attr($kind . ' ' . $label); ?>">+</button>
                     </span>
                     <span class="molavi-variant-line-total" data-molavi-variant-line-total hidden></span>
@@ -624,7 +639,7 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
         <?php endforeach; ?>
         <div class="molavi-variant-footer">
             <span class="molavi-variant-total" data-molavi-variant-total>۰ عدد · ۰ تومان</span>
-            <button type="button" class="molavi-variant-add" data-molavi-variant-add disabled>افزودن همه (۰ عدد) به سبد</button>
+            <button type="button" class="molavi-variant-add" data-molavi-variant-add disabled>افزودن همه به سبد</button>
         </div>
     </div>
     <?php
