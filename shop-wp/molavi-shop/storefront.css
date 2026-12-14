@@ -4020,3 +4020,29 @@ body.molavi-variant-sheet-open { overflow: hidden; }
 .molavi-basket .molavi-bline .molavi-step button:hover:not(:disabled) {
     background: #e7efe6; color: #203d34;
 }
+
+/* Auto-cart variant selector (2026-12-14, Mohammad): no add-all
+   button — steppers write the real cart. Price under flavour name,
+   fixed row height so qty changes never snap the layout. Expand
+   button is the site's own .molavi-add inside .molavi-control. */
+.molavi-variant-row {
+    align-items: center; flex-wrap: nowrap; gap: 10px;
+    height: 64px; min-height: 64px; padding: 8px 2px;
+}
+.molavi-variant-row-copy {
+    display: flex; flex: 1 1 auto; flex-direction: column; gap: 1px;
+    justify-content: center; min-width: 0;
+}
+.molavi-variant-row-label { line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.molavi-variant-row-price {
+    color: var(--molavi-muted, #627166); font-size: .78rem; font-weight: 700;
+    line-height: 1.5; white-space: nowrap;
+}
+.molavi-variant-row .molavi-variant-reason { line-height: 1.5; white-space: nowrap; }
+.molavi-variant-stepper { flex: 0 0 auto; }
+.molavi-variant-footer {
+    align-items: center; display: flex; gap: 10px; min-height: 44px;
+    padding: 10px 0 4px;
+}
+.molavi-variant-auto-note { color: var(--molavi-muted, #627166); font-size: .72rem; line-height: 1.7; }
+.molavi-variant-card .molavi-control { width: 100%; }

@@ -557,10 +557,9 @@ function molavi_render_variant_flavour_pill(WC_Product $parent, ?array $quote = 
  * Render the smart variant table shared by the archive card and the
  * product page: chips are rendered by the card; this renders one row
  * per admitted variation (label, per-row price only when prices differ,
- * qty stepper, in-cart badge, disabled reason) plus one add-to-cart for
- * every row with qty > 0. Sequential ordering: after adding, steppers
- * reset and badges show what is in the cart, so another variant (or
- * more of the same) can be added immediately.
+ * price under the name, qty stepper showing the real cart quantity,
+ * disabled reason). No add button: steppers write the real cart
+ * immediately (debounced in shop.js, rollback on server error).
  */
 function molavi_render_variant_table(WC_Product $parent, array $quote, bool $expanded = false): void
 {
@@ -597,7 +596,7 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
         <?php elseif ($steps !== []): ?>
             <p class="molavi-variant-step-note" data-molavi-variant-step-note>گام سفارش و حداقل خرید هر <?php echo esc_html($kind); ?> کنار همان ردیف اعمال می‌شود؛ تعداد فقط با گام همان <?php echo esc_html($kind); ?> کم و زیاد می‌شود.</p>
         <?php endif; ?>
-        <?php foreach ($rows as $row):
+        <?php $footerQty = 0; $footerTotal = 0; foreach ($rows as $row):
             $variation = $row['variation'];
             $variationId = $variation->get_id();
             $label = $row['label'];
@@ -608,6 +607,8 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
             $imageId = (int) $variation->get_image_id();
             $imageUrl = $imageId > 0 && function_exists('wp_get_attachment_image_url')
                 ? (string) wp_get_attachment_image_url($imageId, 'woocommerce_thumbnail') : '';
+            $footerQty += $row['sellable'] ? $inCart : 0;
+            $footerTotal += $row['sellable'] ? $inCart * (int) $row['unit'] : 0;
             ?>
             <div class="molavi-variant-row<?php echo $row['sellable'] ? '' : ' is-disabled'; ?>"
                  data-molavi-variant-row data-product="<?php echo esc_attr((string) $variationId); ?>"
@@ -619,27 +620,27 @@ function molavi_render_variant_table(WC_Product $parent, array $quote, bool $exp
                  data-unit="<?php echo esc_attr((string) $row['unit']); ?>"
                  data-variation-ids="<?php echo esc_attr(implode(',', $row['ids'])); ?>"
                  data-image="<?php echo esc_attr($imageUrl); ?>">
-                <span class="molavi-variant-row-label"><i class="molavi-variant-dot" aria-hidden="true" style="background:<?php echo esc_attr(molavi_variant_flavour_color($label)); ?>"></i><?php echo esc_html($kind . ' ' . $label); ?></span>
-                <?php if ($row['sellable'] && $pricesDiffer): ?>
-                    <span class="molavi-variant-row-price" data-molavi-variant-price><?php echo esc_html(molavi_toman($row['unit'])); ?></span>
-                <?php endif; ?>
+                <span class="molavi-variant-row-copy">
+                    <span class="molavi-variant-row-label"><i class="molavi-variant-dot" aria-hidden="true" style="background:<?php echo esc_attr(molavi_variant_flavour_color($label)); ?>"></i><?php echo esc_html($kind . ' ' . $label); ?></span>
+                    <?php if ($row['sellable']): ?>
+                    <span class="molavi-variant-row-price" data-molavi-variant-price><?php echo esc_html(molavi_toman((int) $row['unit'])); ?></span>
+                    <?php else: ?>
+                    <span class="molavi-variant-reason"><?php echo esc_html(molavi_variant_reason_text($reason, $kind)); ?></span>
+                    <?php endif; ?>
+                </span>
                 <?php if ($row['sellable']): ?>
                     <span class="molavi-variant-stepper">
-                        <button type="button" data-molavi-variant-step="-1" disabled aria-label="کم کردن <?php echo esc_attr($kind . ' ' . $label); ?>">−</button>
+                        <button type="button" data-molavi-variant-step="-1"<?php echo $inCart > 0 ? '' : ' disabled'; ?> aria-label="کم کردن <?php echo esc_attr($kind . ' ' . $label); ?>">−</button>
                         <input type="text" inputmode="numeric" pattern="[0-9۰-۹]*" autocomplete="off" step="<?php echo esc_attr((string) $step); ?>"
-                               value="۰" data-molavi-variant-qty aria-label="تعداد <?php echo esc_attr($kind . ' ' . $label); ?>">
+                               value="<?php echo esc_attr(molavi_digits((string) $inCart)); ?>" data-molavi-variant-qty aria-label="تعداد <?php echo esc_attr($kind . ' ' . $label); ?>">
                         <button type="button" data-molavi-variant-step="1" aria-label="افزودن <?php echo esc_attr($kind . ' ' . $label); ?>">+</button>
                     </span>
-                    <span class="molavi-variant-line-total" data-molavi-variant-line-total hidden></span>
-                <?php else: ?>
-                    <span class="molavi-variant-reason"><?php echo esc_html(molavi_variant_reason_text($reason, $kind)); ?></span>
                 <?php endif; ?>
-                <span class="molavi-variant-incart" data-molavi-variant-incart<?php echo $inCart > 0 ? '' : ' hidden'; ?>>در سبد: <?php echo esc_html(molavi_digits((string) $inCart)); ?></span>
             </div>
         <?php endforeach; ?>
         <div class="molavi-variant-footer">
-            <span class="molavi-variant-total" data-molavi-variant-total>۰ عدد · ۰ تومان</span>
-            <button type="button" class="molavi-variant-add" data-molavi-variant-add disabled>افزودن همه به سبد</button>
+            <span class="molavi-variant-total" data-molavi-variant-total><?php echo esc_html(molavi_digits((string) $footerQty) . ' عدد · ' . molavi_toman($footerTotal)); ?></span>
+            <span class="molavi-variant-auto-note">تعداد هر <?php echo esc_html($kind); ?> همان لحظه در سبد ثبت می‌شود.</span>
         </div>
     </div>
     <?php

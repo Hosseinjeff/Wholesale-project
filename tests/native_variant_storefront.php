@@ -558,7 +558,7 @@ check_true(str_contains(molavi_toman(82361), '٬') && !str_contains(molavi_toman
 check(molavi_percent(0.203), '۲۰٫۳٪', 'percent uses Persian decimal separator');
 check_true(str_contains($card, 'گام سفارش هر طعم ۳ عدد است'), 'dialog explains step 3');
 check_true(str_contains($card, '>۰ عدد · ۰ تومان<'), 'dialog total visible at zero');
-check_true(str_contains($card, '>افزودن همه به سبد</button>'), 'zero add-all wording has no count');
+check_true(!str_contains($card, 'data-molavi-variant-add'), 'no add-all button, steppers auto-cart');
 check_true(!str_contains($card, 'افزودن همه (۰ عدد)'), 'no zero-count add-all wording');
 check_true(str_contains($card, 'data-molavi-variant-deal'), 'max-discount chip rendered on variant card');
 check_true(str_contains($card, 'های قابل خرید:'), 'alt lists sellable flavours');
@@ -566,7 +566,7 @@ check_true(str_contains($card, 'value="۰"'), 'qty input Persian zero');
 check_true(str_contains($card, 'data-molavi-variant-step="-1" disabled'), 'minus disabled at zero');
 check_true(str_contains($card, 'انتخاب طعم و تعداد'), 'expand button names kind');
 check_true(!str_contains($card, 'data-molavi-variant-price>'), 'shared price: no per-row price');
-check_true(str_contains($card, 'data-molavi-variant-add'), 'one add-to-cart for all rows');
+check_true(str_contains($card, 'molavi-variant-row-copy'), 'price under flavour name');
 $page = \Molavi\Elementor\molavi_storefront_catalog_page();
 check($page['total'], 1, 'catalog index lists family once');
 
@@ -857,7 +857,7 @@ check_true(str_contains($bigCard, 'data-molavi-variant-close'), 'sheet has backd
 check_true(str_contains($bigCard, 'aria-haspopup="dialog"'), 'toggle announces sheet dialog');
 check(substr_count($bigCard, 'data-molavi-variant-qty'), 5, 'sheet has 5 qty steppers');
 check_true(str_contains($bigCard, 'data-molavi-variant-total'), 'sheet shows running total');
-check_true(str_contains($bigCard, 'data-molavi-variant-add'), 'sheet add-all button');
+check_true(!str_contains($bigCard, 'data-molavi-variant-add'), 'sheet has no add-all button');
 $displayPrice = molavi_variant_display_price($big, $quote);
 check_true(str_contains($bigCard, $displayPrice['text']), 'card price is shared display price');
 check_true(str_contains($bigCard, $displayPrice['kind_label']), 'card price labelled by buyer type');
@@ -874,7 +874,7 @@ check_true(!str_contains($bigPage, 'Uncategorized') && !str_contains($bigPage, '
     'no raw SKU/Uncategorized on product page');
 check(substr_count($bigPage, 'data-molavi-variant-row data-product='), 5,
     'product page renders 5 qty rows');
-check_true(str_contains($bigPage, 'data-molavi-variant-add'), 'product page buyable (add to cart)');
+check_true(!str_contains($bigPage, 'data-molavi-variant-add') && str_contains($bigPage, 'data-molavi-variant-step'), 'product page steppers auto-cart, no add button');
 check_true(str_contains($bigPage, $displayPrice['text']),
     'product page price equals card price');
 check_true(!str_contains($bigPage, 'تکراری'), 'no تکراری on product page');

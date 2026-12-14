@@ -113,9 +113,9 @@
     });
 
 // ---- Variant families: chips + expandable multi-variant table ----
-    // One add-to-cart adds every row with qty > 0; steppers then reset
-    // and in-cart badges show what is in the cart, so another variant
-    // (or more of the same) can be added immediately (sequential).
+    // No add button: each stepper shows the real cart quantity and
+    // writes it immediately (debounced); a server rejection rolls
+    // the stepper back to the confirmed quantity with an error.
     function variantIdsTotal(ids, counts) {
         return String(ids || "").split(",").reduce(function (sum, id) {
             return sum + (Number(counts[id.trim()] || 0) || 0);
@@ -142,11 +142,6 @@
             var qty = variantQtyValue(input);
             var minus = row.querySelector('[data-molavi-variant-step="-1"]');
             if (minus) minus.disabled = qty < 1;
-            var lineTotal = row.querySelector("[data-molavi-variant-line-total]");
-            if (lineTotal) {
-                lineTotal.hidden = qty < 1;
-                if (qty > 0) lineTotal.textContent = toman(variantRowUnit(row, quote) * qty);
-            }
             totalQty += qty;
             totalPrice += variantRowUnit(row, quote) * qty;
         });
@@ -155,14 +150,36 @@
             totalNode.hidden = false;
             totalNode.textContent = digits(totalQty) + " عدد · " + toman(totalPrice);
         }
-        var add = table.querySelector("[data-molavi-variant-add]");
-        if (add) {
-            add.disabled = totalQty < 1;
-            add.textContent = totalQty > 0
-                ? "افزودن همه (" + digits(totalQty) + " عدد) به سبد"
-                : "افزودن همه به سبد";
-        }
         return totalQty;
+    }
+    var variantPendingRows = {};
+    var variantSyncTimer = null;
+    function applyVariantQty(row, next) {
+        if (buyerChanging || listRestoring || nativeCartUpdating) return;
+        var input = row.querySelector("[data-molavi-variant-qty]");
+        var id = row.getAttribute("data-product");
+        if (!input || !id) return;
+        if (!variantPendingRows[id]) {
+            variantPendingRows[id] = {
+                input: input,
+                qty: variantIdsTotal(row.getAttribute("data-variation-ids") || id, serverQtys)
+            };
+        }
+        // Consolidate duplicate variation ids into the representative
+        // row so the family total in the real cart equals the stepper.
+        String(row.getAttribute("data-variation-ids") || id).split(",")
+            .forEach(function (other) { delete qtys[other.trim()]; });
+        if (next > 0) qtys[id] = next; else delete qtys[id];
+        input.value = digits(next);
+        pendingVariantAdd = { rows: Object.keys(variantPendingRows).map(function (key) {
+            return variantPendingRows[key];
+        }) };
+        var table = row.closest("[data-molavi-variant-table]");
+        if (table) variantTableTotals(table, lastQuote);
+        showStatus("در حال به‌روزرسانی سبد…");
+        paint(localQuote());
+        window.clearTimeout(variantSyncTimer);
+        variantSyncTimer = window.setTimeout(sync, 350);
     }
     function paintVariantTables(quote) {
         var counts = (quote && quote.qtys) || qtys;
@@ -180,11 +197,10 @@
                 if (!row.classList.contains("is-disabled") && unit > 0) units.push(unit);
                 var priceNode = row.querySelector("[data-molavi-variant-price]");
                 if (priceNode && unit > 0) priceNode.textContent = toman(unit);
-                var badge = row.querySelector("[data-molavi-variant-incart]");
                 var inCart = variantIdsTotal(row.getAttribute("data-variation-ids") || id, counts);
-                if (badge) {
-                    badge.hidden = inCart < 1;
-                    if (inCart > 0) badge.textContent = "در سبد: " + digits(inCart);
+                if (input && !variantPendingRows[id]
+                        && document.activeElement !== input) {
+                    input.value = digits(inCart);
                 }
             });
             variantTableTotals(table, quote);
@@ -342,37 +358,8 @@
                 : current - step;
             if (next < step) next = 0;
             if (next > 999) next = Math.floor(999 / step) * step;
-            input.value = digits(next);
-            var ownerTable = row.closest("[data-molavi-variant-table]");
-            if (ownerTable) variantTableTotals(ownerTable, lastQuote);
+            applyVariantQty(row, next);
             return;
-        }
-        var add = event.target.closest("[data-molavi-variant-add]");
-        if (add) {
-            if (buyerChanging || listRestoring || nativeCartUpdating) return;
-            var addTable = add.closest("[data-molavi-variant-table]");
-            if (!addTable) return;
-            var added = 0;
-            var pending = [];
-            addTable.querySelectorAll("[data-molavi-variant-row]").forEach(function (variantRow) {
-                var qtyInput = variantRow.querySelector("[data-molavi-variant-qty]");
-                var qty = variantQtyValue(qtyInput);
-                if (qty < 1) return;
-                var id = variantRow.getAttribute("data-product");
-                qtys[id] = (Number(qtys[id]) || 0) + qty;
-                added += qty;
-                pending.push({ input: qtyInput, qty: qty });
-                if (qtyInput) qtyInput.value = "۰";
-            });
-            if (!added) return;
-            // Steppers reset optimistically; if the real cart rejects
-            // the lines, sync() restores them and shows the error —
-            // never a fake «added» state.
-            pendingVariantAdd = { table: addTable, rows: pending, total: added };
-            variantTableTotals(addTable, lastQuote);
-            showStatus("در حال افزودن به سبد…");
-            paint(localQuote());
-            sync();
         }
     });
     document.addEventListener("change", function (event) {
@@ -383,9 +370,7 @@
         var qty = variantQtyValue(input);
         if (qty > 0 && qty % step !== 0) qty = Math.ceil(qty / step) * step;
         if (qty > 999) qty = Math.floor(999 / step) * step;
-        input.value = digits(qty);
-        var table = input.closest("[data-molavi-variant-table]");
-        if (table) variantTableTotals(table, lastQuote);
+        if (row) applyVariantQty(row, qty);
     });
 
     function localQuote() {
@@ -653,14 +638,12 @@
                 serverQtys = Object.assign({}, payload.data.quote.qtys || {});
                 if (!dirty) {
                     qtys = Object.assign({}, serverQtys);
+                    var hadVariantPending = Boolean(pendingVariantAdd);
+                    pendingVariantAdd = null;
+                    variantPendingRows = {};
                     paint(payload.data.quote || {});
                     applyFragments(payload.data.fragments || {});
-                    if (pendingVariantAdd) {
-                        showStatus(digits(pendingVariantAdd.total) + " عدد به سبد اضافه شد.");
-                        pendingVariantAdd = null;
-                    } else {
-                        showStatus("");
-                    }
+                    showStatus(hadVariantPending ? "سبد به‌روز شد." : "");
                     refreshNativeCart();
                 }
             })
@@ -679,8 +662,8 @@
                         pendingVariantAdd.rows.forEach(function (row) {
                             if (row.input) row.input.value = digits(row.qty);
                         });
-                        variantTableTotals(pendingVariantAdd.table, lastQuote);
                         pendingVariantAdd = null;
+                        variantPendingRows = {};
                     }
                     paint(lastQuote);
                     showStatus(failureMessage
