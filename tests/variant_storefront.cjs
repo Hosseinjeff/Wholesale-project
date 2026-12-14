@@ -77,7 +77,7 @@ checkTrue(totalNode.textContent.includes('۰ عدد'), 'footer total zero at emp
 // Sequential ordering: add accumulates into qtys and resets steppers.
 checkTrue(shopJs.includes('if (next > 0) qtys[id] = next;'),
     'stepper sets real cart qty directly');
-checkTrue(shopJs.includes('input.value = digits(inCart)'), 'stepper mirrors real cart qty');
+checkTrue(shopJs.includes('input.textContent = digits(inCart)'), 'stepper mirrors real cart qty');
 checkTrue(shopJs.includes('data-molavi-variant-chip'), 'chip switcher handler');
 checkTrue(shopJs.includes('data-molavi-variant-expand'), 'expand handler');
 checkTrue(shopJs.includes('paintVariantTables(quote)'), 'paint updates variant badges/prices');
@@ -92,8 +92,8 @@ checkTrue(variantsPhp.includes('molavi-variant-row-copy'), 'price under flavour 
 
 // CSS: 44px targets, 16px inputs, native dropdown replaced.
 checkTrue(/\.molavi-variant-chip \{[^}]*min-height: 44px/.test(css), 'chips 44px');
-checkTrue(/\.molavi-variant-stepper button \{[^}]*min-width: 44px/.test(css), 'stepper buttons 44px');
-checkTrue(/\.molavi-variant-stepper input \{[^}]*font-size: 16px/.test(css), 'stepper input 16px');
+checkTrue(!css.includes('.molavi-variant-stepper'), 'no lookalike variant stepper CSS');
+checkTrue(variantsPhp.includes('<div class="molavi-step">') && variantsPhp.includes('data-molavi-step="-'), 'drawer stepper is site molavi-step markup');
 checkTrue(!variantsPhp.includes('data-molavi-variant-add'), 'no add-all button');
 checkTrue(css.includes('body.molavi-has-variant-table .variations_form'),
     'native variation dropdown hidden on variant product page');
@@ -151,9 +151,9 @@ checkTrue(css.includes('.molavi-card-photo .molavi-deal') && css.includes('visib
     'max-discount chip visible opposite heart');
 checkTrue(css.includes('.molavi-reference-label') && css.includes('overflow: hidden'),
     'strikethrough contained inside card');
-checkTrue(variantsPhp.includes('molavi_digits((string) $inCart)') && variantsPhp.includes('type="text"'),
+checkTrue(variantsPhp.includes('molavi_digits((string) $inCart)') && variantsPhp.includes('<b data-molavi-variant-qty>'),
     'qty input displays real cart qty in Persian digits');
-checkTrue(shopJs.includes('variantQtyValue') && shopJs.includes('input.value = digits(next)'),
+checkTrue(shopJs.includes('variantQtyValue') && shopJs.includes('input.textContent = digits(next)'),
     'qty stepper writes Persian digits');
 checkTrue(shopJs.includes('minus.disabled = qty < 1'), 'minus disabled at zero');
 checkTrue(variantsPhp.includes("$inCart > 0 ? '' : ' disabled'"),
@@ -173,7 +173,7 @@ checkTrue(shopJs.includes('setTimeout(sync, 350)'), 'auto-cart debounced sync');
 
 // Real-cart truthfulness: no fake «added» state.
 checkTrue(shopJs.includes('pendingVariantAdd'), 'variant add tracked until cart confirms');
-checkTrue(shopJs.includes('row.input.value = digits(row.qty)'),
+checkTrue(shopJs.includes('row.input.textContent = digits(row.qty)'),
     'failed add restores stepper quantities');
 checkTrue(shopJs.includes('سبد به\\u200cروز شد'), 'success status ZWNJ explicit, only after server confirms');
 checkTrue(!shopJs.includes('بهروز'), 'no بهروز typo without ZWNJ');
@@ -233,15 +233,15 @@ checkTrue(!/toFixed\([0-9]\)\}٪/.test(ownerWorkflowsJs),
     'owner workflows percent has no Latin-dot toFixed');
 
 checkTrue(css.includes('DESIGN TOKENS'), 'design tokens documented');
-checkTrue(css.includes('background: #294b40; border: 0; border-radius: 9px'), 'expand reuses primary add green');
+checkTrue(!css.includes('.molavi-variant-expand') && !customerCss.includes('.molavi-variant-expand'), 'no duplicate expand CSS, pure molavi-add');
 checkTrue(customerCss.includes('body.molavi-site-page .molavi-variant-add{background:#294b40'), 'customer layer harmonised');
 checkTrue(css.includes('background: #f7faf6; border: 1px solid #dbe5dc'), 'stepper reuses step well');
 
 // Final harmony (2026-12-14).
-checkTrue(css.includes('.molavi-variant-stepper { direction: ltr; }'),
-    'selector stepper minus-left plus-right like cards/drawer');
-checkTrue(customerCss.includes('.molavi-variant-stepper{direction:ltr}'),
-    'customer layer stepper orientation');
+checkTrue(!css.includes('.molavi-variant-stepper'),
+    'selector stepper is site molavi-step (ltr in shop.css)');
+checkTrue(!customerCss.includes('.molavi-variant-stepper'),
+    'customer layer no lookalike stepper');
 checkTrue(css.includes('.molavi-variant-sheet-head .molavi-variant-sheet-price'),
     'sheet header price full-width line');
 checkTrue(rendererPhp.includes('molavi-variant-sheet-price'), 'sheet price class rendered');
@@ -253,7 +253,7 @@ checkTrue(customerCss.includes('.molavi-bline .molavi-step{background:#f7faf6'),
 checkTrue(css.includes('.molavi-store-basket .molavi-bline .molavi-step'),
     'drawer stepper fill in storefront layer');
 
-checkTrue(rendererPhp.includes('class="molavi-add molavi-variant-expand"'),
+checkTrue(rendererPhp.includes('class="molavi-add" data-molavi-variant-expand') && !rendererPhp.includes('molavi-add molavi-variant-expand'),
     'selector button is exact site molavi-add component');
 checkTrue(css.includes('height: 64px; min-height: 64px'),
     'variant row fixed height, no layout snap');

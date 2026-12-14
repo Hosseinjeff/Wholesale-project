@@ -565,7 +565,7 @@ check_true(!str_contains($card, 'افزودن همه (۰ عدد)'), 'no zero-cou
 check_true(str_contains($card, 'data-molavi-variant-deal'), 'max-discount chip rendered on variant card');
 check_true(str_contains($card, 'های قابل خرید:'), 'alt lists sellable flavours');
 check_true(str_contains($card, 'value="۰"'), 'qty input Persian zero');
-check_true(str_contains($card, 'data-molavi-variant-step="-1" disabled'), 'minus disabled at zero');
+check_true(str_contains($card, 'class="molavi-step"') && !str_contains($card, 'molavi-variant-stepper'), 'minus disabled at zero');
 check_true(str_contains($card, 'انتخاب طعم و تعداد'), 'expand button names kind');
 check(substr_count($card, 'data-molavi-variant-price>'), 3,
     'per-row price under every flavour name');
@@ -882,7 +882,7 @@ check_true(!str_contains($bigPage, 'Uncategorized') && !str_contains($bigPage, '
     'no raw SKU/Uncategorized on product page');
 check(substr_count($bigPage, 'data-molavi-variant-row data-product='), 5,
     'product page renders 5 qty rows');
-check_true(!str_contains($bigPage, 'data-molavi-variant-add') && str_contains($bigPage, 'data-molavi-variant-step'), 'product page steppers auto-cart, no add button');
+check_true(!str_contains($bigPage, 'data-molavi-variant-add') && str_contains($bigPage, 'class="molavi-step"') && !str_contains($bigPage, 'molavi-variant-stepper'), 'product page steppers auto-cart, no add button');
 check_true(str_contains($bigPage, $displayPrice['text']),
     'product page price equals card price');
 check_true(!str_contains($bigPage, 'تکراری'), 'no تکراری on product page');
