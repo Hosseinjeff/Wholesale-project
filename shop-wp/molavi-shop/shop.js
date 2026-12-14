@@ -259,7 +259,7 @@
             });
             scope.querySelectorAll("[data-molavi-variant-incart]").forEach(function (badge) {
                 badge.hidden = familyTotal < 1;
-                if (familyTotal > 0) badge.textContent = "در سبد: " + digits(familyTotal);
+                if (familyTotal > 0) { badge.textContent = digits(familyTotal); badge.setAttribute("aria-label", "در سبد: " + digits(familyTotal)); badge.title = "در سبد: " + digits(familyTotal); }
             });
             if (priceText && units.length) {
                 var selectedId = table.getAttribute("data-selected-variation");

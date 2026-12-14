@@ -289,11 +289,15 @@ checkTrue(shopJs.includes('data-molavi-variant-incart') && shopJs.includes('fami
     'card button shows in-cart family count');
 checkTrue(customerCss.includes('.molavi-basket-lines{flex:0 1 auto;min-height:0}'),
     'phone basket lines do not stretch into empty area');
-checkTrue(customerCss.includes('.molavi-add[data-molavi-variant-expand]{flex-wrap:nowrap')
-    && customerCss.includes('.molavi-add[data-molavi-variant-expand]>span{white-space:nowrap}'),
-    'variant expand button label one line, never wraps');
-checkTrue(customerCss.includes('.molavi-variant-chip-badge{display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap'),
-    'in-cart badge small nowrap pill, never tall oval');
+checkTrue(customerCss.includes('.molavi-add[data-molavi-variant-expand]{box-sizing:border-box;flex-wrap:nowrap')
+    && customerCss.includes('max-width:100%;overflow:hidden')
+    && customerCss.includes('>span:not(.molavi-variant-chip-badge){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'),
+    'variant button contained: label shrinks ellipsis, never protrudes/clips icon');
+checkTrue(customerCss.includes('.molavi-variant-chip-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;min-width:20px;white-space:nowrap'),
+    'in-cart badge count-only nowrap pill inside button');
+checkTrue(shopJs.includes('badge.textContent = digits(familyTotal)')
+    && shopJs.includes('badge.setAttribute("aria-label", "در سبد: "'),
+    'badge count only, full در سبد text in aria-label/title');
 checkTrue(customerCss.includes('.molavi-add[data-molavi-variant-expand]{height:38px;min-height:38px}'),
     'variant button height equals neighbour add buttons both states');
 console.log(`VARIANT_STOREFRONT_JS PASS ${count} checks`);

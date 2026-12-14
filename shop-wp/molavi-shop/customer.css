@@ -632,14 +632,18 @@ body.molavi-site-page .molavi-variant-row .molavi-trash[hidden]{display:grid!imp
 
 /* In-cart badge on variant expand button: site chip pattern
    (.molavi-rate-label/.molavi-deal nowrap pill), inverted on the
-   dark-green molavi-add. Badge never wraps or shrinks, label stays
-   one line, button height equals neighbour add buttons (38px grid)
+   dark-green molavi-add. Count-only badge (aria/title carry «در سبد: N»):
+   phone card button is ~151px, icon+label+full badge text
+   needs ~216px and protruded/clipped. Label shrinks with
+   ellipsis as safety, icon/badge never shrink, button height equals neighbour add buttons (38px grid)
    in both states. */
-body.molavi-site-page .molavi-add[data-molavi-variant-expand]{flex-wrap:nowrap;gap:5px;padding-inline:6px}
+body.molavi-site-page .molavi-add[data-molavi-variant-expand]{box-sizing:border-box;flex-wrap:nowrap;gap:5px;max-width:100%;overflow:hidden;padding-inline:6px;width:100%}
 body.molavi-site-page .molavi-product-grid .molavi-control .molavi-add[data-molavi-variant-expand]{height:38px;min-height:38px}
 body.molavi-site-page .molavi-add[data-molavi-variant-expand] svg{flex:0 0 17px}
-body.molavi-site-page .molavi-add[data-molavi-variant-expand]>span{white-space:nowrap}
-body.molavi-site-page .molavi-add .molavi-variant-chip-badge{display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap;line-height:1.4;background:#fff;color:#294b40;border-radius:999px;font-size:.62rem;font-weight:800;padding:2px 7px}
+body.molavi-site-page .molavi-add[data-molavi-variant-expand]>span:not(.molavi-variant-chip-badge){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.molavi-site-page .molavi-add[data-molavi-variant-expand]:has(.molavi-variant-chip-badge:not([hidden])){gap:4px;padding-inline:5px}
+body.molavi-site-page .molavi-add[data-molavi-variant-expand]:has(.molavi-variant-chip-badge:not([hidden]))>span:not(.molavi-variant-chip-badge){font-size:10px}
+body.molavi-site-page .molavi-add .molavi-variant-chip-badge{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;min-width:20px;white-space:nowrap;line-height:1.4;background:#fff;color:#294b40;border-radius:999px;font-size:.65rem;font-weight:800;padding:1px 5px}
 body.molavi-site-page .molavi-add .molavi-variant-chip-badge[hidden]{display:none}
 /* Phone basket: lines must not stretch into empty area below the
    combined variant card. */
