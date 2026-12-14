@@ -130,6 +130,12 @@ function molavi_product_min($p) { return molavi_profile_order_unit($p, molavi_bu
 function molavi_digits($s) {
     return strtr((string) $s, ['0'=>'۰','1'=>'۱','2'=>'۲','3'=>'۳','4'=>'۴','5'=>'۵','6'=>'۶','7'=>'۷','8'=>'۸','9'=>'۹',','=>'٬','.'=>'٫']);
 }
+$GLOBALS['notices'] = [];
+function wc_get_notices($type = '') {
+    return array_map(static fn($n) => ['notice' => $n], $GLOBALS['notices']);
+}
+function woocommerce_mini_cart() { echo '<div>mini</div>'; }
+function apply_filters($key, $value, ...$args) { return $value; }
 function molavi_is_storefront_request(): bool { return false; }
 function is_product() { return false; }
 function get_queried_object_id() { return 0; }
@@ -285,14 +291,36 @@ class WC_Cart {
     function set_cart_contents($lines) { $this->lines = $lines; }
     function remove_cart_item($key) { unset($this->lines[$key]); return true; }
     function add_to_cart($id, $qty, $variationId = 0, $attributes = []) {
+        // Mirror real WooCommerce validation: purchasable, in stock,
+        // variation attributes must match the variation exactly.
         $lineId = $variationId > 0 ? $variationId : $id;
         $product = wc_get_product($lineId);
-        if (!$product) return false;
+        if (!$product || $product->get_status() === 'trash') {
+            $GLOBALS['notices'][] = 'Sorry, this product cannot be purchased.';
+            return false;
+        }
+        if (!$product->is_purchasable()) {
+            $GLOBALS['notices'][] = 'Sorry, this product cannot be purchased.';
+            return false;
+        }
+        if (!$product->is_in_stock()) {
+            $GLOBALS['notices'][] = 'Sorry, this product is out of stock.';
+            return false;
+        }
+        if ($product->type === 'variation') {
+            foreach ($product->get_variation_attributes() as $attribute => $value) {
+                if (!isset($attributes[$attribute]) || $attributes[$attribute] !== $value) {
+                    $GLOBALS['notices'][] = 'Please choose product options.';
+                    return false;
+                }
+            }
+        }
         $key = $id . ':' . $variationId;
         if (isset($this->lines[$key])) {
             $this->lines[$key]['quantity'] += $qty;
         } else {
-            $this->lines[$key] = ['product_id' => $id, 'variation_id' => $variationId,
+            $this->lines[$key] = ['product_id' => $variationId > 0 ? $product->parent_id : $id,
+                'variation_id' => $variationId,
                 'quantity' => $qty, 'data' => $product, 'variation' => $attributes];
         }
         return $key;
@@ -532,6 +560,61 @@ try {
 }
 check(molavi_cart_qty($mango->get_id()), 3, 'restore resolved old simple to variation');
 check(molavi_cart_qty($peach->get_id()), 0, 'restore replace removed unplanned variant line');
+WC()->cart->set_cart_contents([]);
+
+/* Real-cart endpoint: add-all flavours, badge/total, change, remove,
+ * buyer switch repricing, persistence, truthful failure. */
+$strawberry = variationByLabel($parent->get_id(), 'توت فرنگی');
+$_POST = ['nonce' => 'test-nonce', 'items' => json_encode([
+    (string) $mango->get_id() => 3, (string) $strawberry->get_id() => 6])];
+try {
+    molavi_ajax_qty();
+    check_true(false, 'qty endpoint replies');
+} catch (Reply $reply) {
+    check_true($reply->success, 'add-all endpoint success only when cart holds lines');
+    $endpointQuote = $reply->data['quote'];
+}
+check(molavi_cart_qty($mango->get_id()), 3, 'real cart holds mango line qty');
+check(molavi_cart_qty($strawberry->get_id()), 6, 'real cart holds strawberry line qty');
+check($endpointQuote['count'], 9, 'badge count sums variation lines');
+check($endpointQuote['kinds'], 2, 'basket kinds count variation lines');
+check_true($endpointQuote['subtotal'] > 0, 'basket total from variation lines');
+check_true(isset(((array) $endpointQuote['lines'])[(string) $mango->get_id()]),
+    'quote lines carry variation row for basket drawer');
+$householdUnit = $endpointQuote['units'][(string) $mango->get_id()];
+// Persistence: cart contents survive a session round-trip unchanged.
+$savedLines = unserialize(serialize(WC()->cart->get_cart()));
+WC()->cart->set_cart_contents($savedLines);
+check(molavi_cart_qty($parent->get_id()), 9, 'cart persists across reload round-trip');
+// Change qty + remove through the same endpoint.
+$_POST = ['nonce' => 'test-nonce', 'items' => json_encode([
+    (string) $mango->get_id() => 6, (string) $strawberry->get_id() => 0])];
+try { molavi_ajax_qty(); } catch (Reply $reply) {
+    check_true($reply->success, 'change/remove endpoint success');
+}
+check(molavi_cart_qty($mango->get_id()), 6, 'qty change applied to variation line');
+check(molavi_cart_qty($strawberry->get_id()), 0, 'variation line removed');
+// Buyer switch reprices the same real cart line.
+WC()->session->buyer = 'shop';
+$shopQuote = molavi_quote();
+check(molavi_cart_qty($mango->get_id()), 6, 'buyer switch keeps variation qty');
+check_true(isset($shopQuote['units'][(string) $mango->get_id()]),
+    'buyer switch reprices variation line');
+WC()->session->buyer = 'household';
+// Truthful failure: a non-purchasable variation is an error, not success.
+$heldVariation = $peach;
+$heldVariation->set_stock_status('outofstock');
+if ($heldVariation !== null) {
+    $_POST = ['nonce' => 'test-nonce', 'items' => json_encode([
+        (string) $heldVariation->get_id() => 3])];
+    try { molavi_ajax_qty(); check_true(false, 'failed add replies'); }
+    catch (Reply $reply) {
+        check_true(!$reply->success, 'failed variation add is error, never fake success');
+        check_true(isset($reply->data['quote']), 'failed add returns true quote');
+    }
+    check(molavi_cart_qty($heldVariation->get_id()), 0, 'failed variation not in cart');
+}
+$heldVariation->set_stock_status('instock');
 WC()->cart->set_cart_contents([]);
 
 /* Different-price family: آلوورا sizes */

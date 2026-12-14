@@ -17,6 +17,7 @@
     var retries = 0;
     var buyerRequestId = 0;
     var buyerChanging = false;
+    var pendingVariantAdd = null;
     var recommendationIndex = 0;
     var recommendationBuyerType = "";
     var recommendationProducts = [];
@@ -352,6 +353,7 @@
             var addTable = add.closest("[data-molavi-variant-table]");
             if (!addTable) return;
             var added = 0;
+            var pending = [];
             addTable.querySelectorAll("[data-molavi-variant-row]").forEach(function (variantRow) {
                 var qtyInput = variantRow.querySelector("[data-molavi-variant-qty]");
                 var qty = variantQtyValue(qtyInput);
@@ -359,10 +361,16 @@
                 var id = variantRow.getAttribute("data-product");
                 qtys[id] = (Number(qtys[id]) || 0) + qty;
                 added += qty;
+                pending.push({ input: qtyInput, qty: qty });
                 if (qtyInput) qtyInput.value = "۰";
             });
             if (!added) return;
-            showStatus("");
+            // Steppers reset optimistically; if the real cart rejects
+            // the lines, sync() restores them and shows the error —
+            // never a fake «added» state.
+            pendingVariantAdd = { table: addTable, rows: pending, total: added };
+            variantTableTotals(addTable, lastQuote);
+            showStatus("در حال افزودن به سبد…");
             paint(localQuote());
             sync();
         }
@@ -407,6 +415,25 @@
                 discountable: Number(publicRow.discountable) || 0,
                 householdMax: Number(publicRow.household_max_discount) || 0,
                 shopMax: Number(publicRow.shop_max_discount) || 0
+            };
+        }
+        // Real cart lines (variations included) travel with the quote;
+        // the basket must render them even if this page's catalog
+        // never exposed the variation id.
+        var line = lastQuote && lastQuote.lines ? lastQuote.lines[id] : null;
+        if (line) {
+            return {
+                name: line.name || "",
+                image: line.image || "",
+                min: Math.max(1, Number(line.min) || 1),
+                householdUnit: Math.max(1, Number(line.household_unit) || 1),
+                shopUnit: Math.max(1, Number(line.shop_unit) || 1),
+                packSize: 1,
+                thresholdUnits: 1,
+                shelf: Number(line.shelf) || 0,
+                discountable: 0,
+                householdMax: 0,
+                shopMax: 0
             };
         }
         var node = document.querySelector('[data-molavi-price][data-product="' + cssEscape(id) + '"]');
@@ -605,11 +632,20 @@
         body.append("nonce", molaviShop.nonce);
         body.append("items", JSON.stringify(changed));
         var failed = false;
+        var failureMessage = "";
         fetch(molaviShop.qty, { method: "POST", body: body, credentials: "same-origin" })
             .then(function (res) { return res.json(); })
             .then(function (payload) {
                 if (!payload || !payload.success) {
                     failed = true;
+                    failureMessage = payload && payload.data && payload.data.message
+                        ? String(payload.data.message) : "";
+                    // Server sends the true quote with the error; the
+                    // basket repaints from reality, not optimism.
+                    if (payload && payload.data && payload.data.quote) {
+                        lastQuote = payload.data.quote;
+                        serverQtys = Object.assign({}, payload.data.quote.qtys || {});
+                    }
                     return;
                 }
                 retries = 0;
@@ -619,7 +655,12 @@
                     qtys = Object.assign({}, serverQtys);
                     paint(payload.data.quote || {});
                     applyFragments(payload.data.fragments || {});
-                    showStatus("");
+                    if (pendingVariantAdd) {
+                        showStatus(digits(pendingVariantAdd.total) + " عدد به سبد اضافه شد.");
+                        pendingVariantAdd = null;
+                    } else {
+                        showStatus("");
+                    }
                     refreshNativeCart();
                 }
             })
@@ -634,8 +675,16 @@
                     dirty = false;
                     retries += 1;
                     qtys = Object.assign({}, serverQtys);
+                    if (pendingVariantAdd) {
+                        pendingVariantAdd.rows.forEach(function (row) {
+                            if (row.input) row.input.value = digits(row.qty);
+                        });
+                        variantTableTotals(pendingVariantAdd.table, lastQuote);
+                        pendingVariantAdd = null;
+                    }
                     paint(lastQuote);
-                    showStatus("سبد به‌روز نشد و تغییر اخیر ذخیره نشده است. دوباره تلاش کنید.");
+                    showStatus(failureMessage
+                        || "سبد به‌روز نشد و تغییر اخیر ذخیره نشده است. دوباره تلاش کنید.");
                     return;
                 }
                 if (dirty) sync();

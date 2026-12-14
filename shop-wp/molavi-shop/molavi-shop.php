@@ -254,6 +254,13 @@ add_action('wp_enqueue_scripts', static function (): void {
     );
     $quote = molavi_quote();
     $exposed = array_keys($quote['qtys']);
+    // Cart variation lines need their parent exposed so the catalog
+    // expansion includes every flavour row for the basket drawer.
+    foreach ((array) ($quote['lines'] ?? []) as $line) {
+        if (is_array($line) && (int) ($line['parent_id'] ?? 0) > 0) {
+            $exposed[] = (int) $line['parent_id'];
+        }
+    }
     if (molavi_is_storefront_request()) {
         $GLOBALS['molavi_page_catalog'] = \Molavi\Elementor\molavi_storefront_catalog_page(wp_unslash($_GET));
         foreach ($GLOBALS['molavi_page_catalog']['products'] as $visible) { $exposed[]=$visible->get_id(); }

@@ -171,6 +171,20 @@ const ownerDashboardJs = read('shop-wp/molavi-shop/includes/owner-dashboard.js')
 checkTrue(ownerDashboardJs.includes('عکس مشترک گروه'), 'shared-photo mismatch flagged in workbench');
 checkTrue(shopJs.includes(': "افزودن همه به سبد"'), 'JS zero add-all wording');
 
+// Real-cart truthfulness: no fake «added» state.
+checkTrue(shopJs.includes('pendingVariantAdd'), 'variant add tracked until cart confirms');
+checkTrue(shopJs.includes('row.input.value = digits(row.qty)'),
+    'failed add restores stepper quantities');
+checkTrue(shopJs.includes('عدد به سبد اضافه شد'), 'success status only after server confirms');
+checkTrue(shopJs.includes('lastQuote.lines'), 'basket rows fall back to quote lines');
+const pricingPhpCart = read('shop-wp/molavi-shop/includes/pricing.php');
+checkTrue(pricingPhpCart.includes('molavi_cart_qty($product->get_id()) === $qty'),
+    'PHP verifies real cart holds the line before success');
+checkTrue(pricingPhpCart.includes("'failed' => $failed"),
+    'endpoint errors when a requested line did not enter cart');
+checkTrue(pricingPhpCart.includes('woocommerce_update_product_variation'),
+    'catalog transient invalidated on variation save');
+
 if (failures.length) {
     console.error('FAIL\n' + failures.join('\n'));
     process.exit(1);

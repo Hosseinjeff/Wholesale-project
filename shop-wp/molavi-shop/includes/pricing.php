@@ -491,6 +491,13 @@ function molavi_forget_catalog(): void
 
 add_action('woocommerce_update_product', 'molavi_forget_catalog');
 add_action('woocommerce_new_product', 'molavi_forget_catalog');
+// Variations are the priced cart lines; a variation save must not leave
+// a day-old catalog transient without them (quote/basket then skip the
+// line even though WooCommerce holds it).
+add_action('woocommerce_update_product_variation', 'molavi_forget_catalog');
+add_action('woocommerce_new_product_variation', 'molavi_forget_catalog');
+add_action('woocommerce_delete_product_variation', 'molavi_forget_catalog');
+add_action('woocommerce_trash_product_variation', 'molavi_forget_catalog');
 add_action('update_option_molavi_price_settings', 'molavi_forget_catalog');
 
 function molavi_price_for_product(WC_Product $product, ?int $quantity = null, ?string $buyerType = null): array
@@ -638,6 +645,35 @@ function molavi_quote(): array
             }
         }
     }
+    // Cart line rows travel with the quote: the basket drawer must
+    // render every real cart line (variations included) even when the
+    // page catalog never exposed that id.
+    $lines = [];
+    foreach ($qtys as $id => $quantity) {
+        $row = $map[(string) $id] ?? null;
+        $product = wc_get_product((int) $id);
+        if (!$product instanceof WC_Product) {
+            continue;
+        }
+        $imageId = (int) $product->get_image_id();
+        if ($imageId <= 0 && (int) ($row['parent_id'] ?? 0) > 0) {
+            $parent = wc_get_product((int) $row['parent_id']);
+            $imageId = $parent instanceof WC_Product ? (int) $parent->get_image_id() : 0;
+        }
+        $image = $imageId > 0 && function_exists('wp_get_attachment_image_url')
+            ? (string) wp_get_attachment_image_url($imageId, 'woocommerce_thumbnail') : '';
+        $lines[(string) $id] = [
+            'name' => (string) ($row['name'] ?? $product->get_name()),
+            'image' => $image,
+            'shelf' => (int) ($row['shelf'] ?? 0),
+            'min' => max(1, (int) ($row[$buyer . '_unit'] ?? 1)),
+            'household_unit' => max(1, (int) ($row['household_unit'] ?? 1)),
+            'shop_unit' => max(1, (int) ($row['shop_unit'] ?? 1)),
+            'parent_id' => (int) ($row['parent_id'] ?? 0),
+            'variant_label' => (string) ($row['variant_label'] ?? ''),
+            'variant_kind' => (string) ($row['variant_kind'] ?? ''),
+        ];
+    }
     $invalid = molavi_invalid_cart_lines($buyer, $map, $qtys);
     $suggestion = molavi_buyer_profile_suggestion($buyer, $map, $qtys, $targets);
     return [
@@ -673,6 +709,7 @@ function molavi_quote(): array
         'kinds' => count($qtys),
         'units' => $units,
         'qtys' => $qtys,
+        'lines' => $lines === [] ? new stdClass() : $lines,
         'delivery' => function_exists('molavi_delivery_preview') ? molavi_delivery_preview($subtotal) : null,
     ];
 }
@@ -847,19 +884,78 @@ function molavi_set_cart_qty(int $productId, int $qty): bool
     }
     if ($found !== '') {
         $cart->set_quantity($found, $qty, false);
-        return true;
+        return molavi_cart_qty($product->get_id()) === $qty;
     }
     $parentId = method_exists($product, 'get_parent_id') ? (int) $product->get_parent_id() : 0;
     if ($parentId > 0) {
         $attributes = method_exists($product, 'get_variation_attributes')
             ? (array) $product->get_variation_attributes() : [];
-        return (bool) $cart->add_to_cart($parentId, $qty, $product->get_id(), $attributes);
+        $added = $cart->add_to_cart($parentId, $qty, $product->get_id(), $attributes);
+        if (!$added) {
+            // Attribute keys can differ between the variation meta and
+            // the parent's attribute definition (custom Persian kind
+            // names); rebuild from the parent definition + recorded
+            // label and retry once, then try the variation id directly.
+            $kind = (string) $product->get_meta('_molavi_variant_kind', true);
+            $label = (string) $product->get_meta('_molavi_variant_label', true);
+            $retry = [];
+            $parent = wc_get_product($parentId);
+            if ($parent instanceof WC_Product && method_exists($parent, 'get_attributes')) {
+                foreach ((array) $parent->get_attributes() as $attribute) {
+                    $name = is_object($attribute) && method_exists($attribute, 'get_name')
+                        ? (string) $attribute->get_name() : (string) $attribute;
+                    if ($name !== '' && $label !== '') {
+                        $retry['attribute_' . $name] = $label;
+                    }
+                }
+            }
+            if ($retry === [] && $kind !== '' && $label !== '') {
+                $retry = ['attribute_' . $kind => $label];
+            }
+            if ($retry !== [] && $retry !== $attributes) {
+                $added = $cart->add_to_cart($parentId, $qty, $product->get_id(), $retry);
+            }
+            if (!$added) {
+                $added = $cart->add_to_cart($product->get_id(), $qty, $product->get_id(), $retry ?: $attributes);
+            }
+        }
+        // Truthful success: the real cart must hold the line at qty.
+        $ok = (bool) $added && molavi_cart_qty($product->get_id()) === $qty;
+        if (!$ok) {
+            error_log('[molavi-cart] variation_add_failed variation=' . $product->get_id()
+                . ' parent=' . $parentId . ' qty=' . $qty
+                . ' purchasable=' . ($product->is_purchasable() ? '1' : '0')
+                . ' in_stock=' . ($product->is_in_stock() ? '1' : '0')
+                . ' status=' . $product->get_status()
+                . ' price=' . (string) $product->get_price()
+                . ' attributes=' . json_encode($attributes, JSON_UNESCAPED_UNICODE)
+                . ' notices=' . json_encode(molavi_cart_error_notices(), JSON_UNESCAPED_UNICODE));
+        }
+        return $ok;
     }
     if ((string) $product->get_meta('_molavi_variant_group_key', true) !== ''
         && (string) $product->get_meta('_molavi_variant_label', true) === '') {
         return false; // a parent is ordered through its variations
     }
-    return (bool) $cart->add_to_cart($product->get_id(), $qty);
+    $added = $cart->add_to_cart($product->get_id(), $qty);
+    return (bool) $added && molavi_cart_qty($product->get_id()) === $qty;
+}
+
+/** WooCommerce error notices from the last cart operation, if any. */
+function molavi_cart_error_notices(): array
+{
+    if (!function_exists('wc_get_notices')) {
+        return [];
+    }
+    $notices = [];
+    foreach ((array) wc_get_notices('error') as $notice) {
+        $text = is_array($notice) ? (string) ($notice['notice'] ?? '') : (string) $notice;
+        $text = trim(strip_tags($text));
+        if ($text !== '') {
+            $notices[] = $text;
+        }
+    }
+    return $notices;
 }
 
 function molavi_ajax_qty(): void
@@ -889,13 +985,27 @@ function molavi_ajax_qty(): void
         $items[(int) $_POST['product_id']] = (int) ($_POST['qty'] ?? 0);
     }
     $changed = false;
+    $failed = [];
     foreach ($items as $id => $qty) {
         if (molavi_set_cart_qty($id, $qty)) {
             $changed = true;
+        } else {
+            $failed[] = $id;
         }
     }
     if ($changed) {
         $cart->calculate_totals();
+    }
+    if ($failed !== []) {
+        // Never fake success: a requested line that did not enter the
+        // real cart is an error the shopper sees, with the true quote.
+        $notices = molavi_cart_error_notices();
+        wp_send_json_error([
+            'message' => 'این کالا به سبد اضافه نشد؛ سبد فعلی بدون تغییر ماند.'
+                . ($notices !== [] ? ' (' . implode('؛ ', $notices) . ')' : ''),
+            'failed' => $failed,
+            'quote' => molavi_quote(),
+        ], 409);
     }
     ob_start();
     woocommerce_mini_cart();
