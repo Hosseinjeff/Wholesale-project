@@ -558,7 +558,7 @@ check_true(strpos($card, 'molavi-card-price') < strpos($card, 'molavi-card-facts
 check_true(str_contains(molavi_toman(82361), '٬') && !str_contains(molavi_toman(82361), ','),
     'price uses Persian thousands separator, no Latin comma');
 check(molavi_percent(0.203), '۲۰٫۳٪', 'percent uses Persian decimal separator');
-check_true(str_contains($card, 'گام سفارش هر طعم ۳ عدد است'), 'dialog explains step 3');
+check_true(!str_contains($card, 'گام سفارش هر طعم ۳ عدد است'), 'no dialog step explanation');
 check_true(str_contains($card, '>۰ عدد · ۰ تومان<'), 'dialog total visible at zero');
 check_true(!str_contains($card, 'data-molavi-variant-add'), 'no add-all button, steppers auto-cart');
 check_true(!str_contains($card, 'افزودن همه (۰ عدد)'), 'no zero-count add-all wording');
