@@ -3978,3 +3978,45 @@ body.molavi-variant-sheet-open { overflow: hidden; }
 /* Favourite heart: same 31px visual, 44px touch target. */
 .molavi-card-photo .molavi-favorite::after { content: ""; inset: -7px; position: absolute; }
 @media (min-width: 761px) { .molavi-variant-sheet { border-radius: 14px; } }
+
+/* Final harmony (2026-12-14): selector stepper orientation matches
+   cards/drawer (.molavi-step is direction:ltr in shop.css, so minus
+   sits left, plus right); sheet header price one full-width line
+   under title+close; variant card facts rows match neighbours
+   (step + info, then minimum row, no blank gap); drawer stepper
+   pale-green fill like the selector. */
+.molavi-variant-stepper { direction: ltr; }
+.molavi-variant-sheet-head {
+    align-items: center; display: grid; gap: 2px 10px;
+    grid-template-columns: minmax(0, 1fr) auto;
+}
+.molavi-variant-sheet-head strong { grid-column: 1; grid-row: 1; min-width: 0; }
+.molavi-variant-sheet-close { align-self: center; grid-column: 2; grid-row: 1; }
+.molavi-variant-sheet-head .molavi-variant-sheet-price {
+    grid-column: 1 / -1; grid-row: 2; min-width: 0; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; width: 100%;
+}
+.molavi-variant-card .molavi-card-facts {
+    align-items: stretch; display: flex; flex-direction: column; gap: 1px;
+}
+.molavi-variant-card .molavi-step-note {
+    align-items: center; display: inline-flex; gap: 5px; max-width: 100%;
+}
+.molavi-variant-card .molavi-min-note {
+    color: var(--molavi-muted, #627166); display: block; font-size: 11px;
+    line-height: 1.7; max-width: 100%; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+}
+.molavi-variant-card .molavi-min-note strong { color: var(--molavi-ink, #20382e); font-weight: 700; }
+.molavi-store-basket .molavi-bline .molavi-step,
+.molavi-basket .molavi-bline .molavi-step {
+    background: #f7faf6; border: 1px solid #dbe5dc; border-radius: 9px;
+}
+.molavi-store-basket .molavi-bline .molavi-step button,
+.molavi-basket .molavi-bline .molavi-step button {
+    background: transparent; border: 0; color: #315447;
+}
+.molavi-store-basket .molavi-bline .molavi-step button:hover:not(:disabled),
+.molavi-basket .molavi-bline .molavi-step button:hover:not(:disabled) {
+    background: #e7efe6; color: #203d34;
+}

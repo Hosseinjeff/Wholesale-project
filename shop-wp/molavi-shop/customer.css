@@ -597,3 +597,23 @@ body.molavi-site-page .molavi-store-basket .molavi-trash:hover{background:#e7efe
 body.molavi-site-page .molavi-header-cart span,body.molavi-site-page .molavi-mobile-basket span{background:#294b40;color:#fff}
 body.molavi-site-page .molavi-mobile-basket{background:#294b40;color:#fff}
 body.molavi-site-page .molavi-mobile-basket:hover{background:#203d34}
+
+/* Final harmony (2026-12-14), customer layer wins: selector stepper
+   minus-left/plus-right like cards/drawer; sheet price one
+   full-width line, close aligned with title; variant facts rows
+   match neighbours; drawer/card stepper pale-green fill. */
+body.molavi-site-page .molavi-variant-stepper{direction:ltr}
+body.molavi-site-page .molavi-variant-sheet-head{align-items:center;display:grid;gap:2px 10px;grid-template-columns:minmax(0,1fr) auto}
+body.molavi-site-page .molavi-variant-sheet-head strong{grid-column:1;grid-row:1;min-width:0}
+body.molavi-site-page .molavi-variant-sheet-close{align-self:center;grid-column:2;grid-row:1}
+body.molavi-site-page .molavi-variant-sheet-head .molavi-variant-sheet-price{grid-column:1/-1;grid-row:2;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:100%}
+body.molavi-site-page .molavi-variant-card .molavi-card-facts{align-items:stretch;display:flex;flex-direction:column;gap:1px}
+body.molavi-site-page .molavi-variant-card .molavi-step-note{align-items:center;display:inline-flex;gap:5px;max-width:100%}
+body.molavi-site-page .molavi-variant-card .molavi-min-note{color:var(--molavi-muted);display:block;font-size:11px;line-height:1.7;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.molavi-site-page .molavi-variant-card .molavi-min-note strong{color:var(--molavi-ink);font-weight:700}
+body.molavi-site-page .molavi-store-basket .molavi-bline .molavi-step,body.molavi-site-page .molavi-basket .molavi-bline .molavi-step{background:#f7faf6;border:1px solid #dbe5dc;border-radius:9px}
+body.molavi-site-page .molavi-store-basket .molavi-bline .molavi-step button,body.molavi-site-page .molavi-basket .molavi-bline .molavi-step button{background:transparent;border:0;color:#315447}
+body.molavi-site-page .molavi-store-basket .molavi-bline .molavi-step button:hover:not(:disabled),body.molavi-site-page .molavi-basket .molavi-bline .molavi-step button:hover:not(:disabled){background:#e7efe6;color:#203d34}
+body.molavi-site-page .molavi-control .molavi-step{background:#f7faf6;border-color:#dbe5dc;color:#294b40}
+body.molavi-site-page .molavi-control .molavi-step button{color:#315447}
+body.molavi-site-page .molavi-control .molavi-step button:hover:not(:disabled){background:#e7efe6;color:#203d34}

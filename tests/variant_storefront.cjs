@@ -236,6 +236,22 @@ checkTrue(css.includes('background: #294b40; border: 0; border-radius: 9px'), 'e
 checkTrue(customerCss.includes('body.molavi-site-page .molavi-variant-add{background:#294b40'), 'customer layer harmonised');
 checkTrue(css.includes('background: #f7faf6; border: 1px solid #dbe5dc'), 'stepper reuses step well');
 
+// Final harmony (2026-12-14).
+checkTrue(css.includes('.molavi-variant-stepper { direction: ltr; }'),
+    'selector stepper minus-left plus-right like cards/drawer');
+checkTrue(customerCss.includes('.molavi-variant-stepper{direction:ltr}'),
+    'customer layer stepper orientation');
+checkTrue(css.includes('.molavi-variant-sheet-head .molavi-variant-sheet-price'),
+    'sheet header price full-width line');
+checkTrue(rendererPhp.includes('molavi-variant-sheet-price'), 'sheet price class rendered');
+checkTrue(rendererPhp.includes('molavi-card-step-help'), 'info beside step on variant card');
+checkTrue(!rendererPhp.includes('molavi-reference-caption'),
+    'crossed price unlabelled like neighbours');
+checkTrue(customerCss.includes('.molavi-bline .molavi-step{background:#f7faf6'),
+    'drawer stepper pale-green fill like selector');
+checkTrue(css.includes('.molavi-store-basket .molavi-bline .molavi-step'),
+    'drawer stepper fill in storefront layer');
+
 if (failures.length) {
     console.error('FAIL\n' + failures.join('\n'));
     process.exit(1);

@@ -547,7 +547,9 @@ check_true(str_contains($card, '۳ طعم'), 'pill counts flavours in Persian di
 check_true(str_contains($card, 'تخفیف فعلی'), 'current-discount chip on variant card');
 check_true(str_contains($card, 'گام سفارش:'), 'order-step line on variant card');
 check_true(str_contains($card, 'حداقل خرید هر طعم'), 'minimum line on variant card');
-check_true(str_contains($card, 'قیمت مصرف'), 'strikethrough caption present');
+check_true(!str_contains($card, 'molavi-reference-caption'), 'crossed price unlabelled like neighbours');
+check_true(str_contains($card, 'molavi-card-step-help'), 'info beside step on variant card');
+check_true(str_contains($card, 'molavi-variant-sheet-price'), 'sheet price one line class');
 check_true(strpos($card, 'molavi-card-price') < strpos($card, 'molavi-card-facts')
     && strpos($card, 'molavi-card-facts') < strpos($card, 'data-molavi-variant-expand'),
     'variant card order: price, facts, button bottom');

@@ -290,16 +290,28 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
                 </div>
                 <div class="molavi-price-meta">
                     <span class="molavi-price-kind" data-molavi-price-kind><?php echo esc_html($price['kind_label']); ?></span>
-                    <?php if ($rate > 0): ?><span class="molavi-reference-label"><span class="molavi-reference-caption">قیمت مصرف</span> <s class="molavi-was"><?php echo esc_html(molavi_toman($sharedShelf)); ?></s></span><?php endif; ?>
+                    <?php if ($rate > 0): ?><span class="molavi-reference-label"><s class="molavi-was" title="<?php echo esc_attr(molavi_toman($sharedShelf)); ?>"><?php echo esc_html(molavi_toman($sharedShelf)); ?></s></span><?php endif; ?>
                 </div>
             </div>
             <div class="molavi-card-bottom">
                 <div class="molavi-card-facts">
-                    <?php if ($uniformStep > 0): ?>
+                    <?php if ($steps !== []): ?>
+                    <div class="molavi-step-note">
+                        <?php if ($uniformStep > 0): ?>
                         <span class="molavi-order-units">گام سفارش: <strong><?php echo esc_html(molavi_digits((string) $uniformStep)); ?> عدد</strong></span>
-                        <span class="molavi-min-note">حداقل خرید هر <?php echo esc_html($kind); ?>: <?php echo esc_html(molavi_digits((string) $uniformStep)); ?> عدد</span>
-                    <?php elseif ($steps !== []): ?>
+                        <?php else: ?>
                         <span class="molavi-order-units">گام سفارش هر <?php echo esc_html($kind); ?> در جدول انتخاب</span>
+                        <?php endif; ?>
+                        <details class="molavi-card-step-help">
+                            <summary aria-label="توضیح گام سفارش" title="توضیح گام سفارش"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></svg></summary>
+                            <div class="molavi-card-step-popover">گام سفارش تعداد هر بار افزودن یا کم‌کردن هر <?php echo esc_html($kind); ?> را مشخص می‌کند. با تغییر نوع خرید، تعداد فعلی حفظ می‌شود؛ برای هماهنگ‌کردنش «اصلاح تعداد» را انتخاب کنید.</div>
+                        </details>
+                    </div>
+                    <?php if ($uniformStep > 0): ?>
+                    <span class="molavi-min-note">حداقل خرید هر <?php echo esc_html($kind); ?>: <strong><?php echo esc_html(molavi_digits((string) $uniformStep)); ?> عدد</strong></span>
+                    <?php else: ?>
+                    <span class="molavi-min-note">حداقل خرید هر <?php echo esc_html($kind); ?> در جدول انتخاب</span>
+                    <?php endif; ?>
                     <?php endif; ?>
                     <?php if ($category !== ''): ?><span class="molavi-card-category"><?php echo esc_html($category); ?></span><?php endif; ?>
                 </div>
@@ -310,7 +322,7 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
                 <div class="molavi-variant-sheet" role="dialog" aria-modal="true" aria-label="انتخاب <?php echo esc_attr($kind); ?> و تعداد <?php echo esc_attr($displayName); ?>">
                     <div class="molavi-variant-sheet-head">
                         <strong><?php echo esc_html($displayName); ?></strong>
-                        <span><?php echo esc_html($price['text']); ?> · <?php echo esc_html($price['kind_label']); ?></span>
+                        <span class="molavi-variant-sheet-price"><?php echo esc_html($price['text']); ?> · <?php echo esc_html($price['kind_label']); ?></span>
                         <button type="button" class="molavi-variant-sheet-close" data-molavi-variant-close aria-label="بستن انتخاب <?php echo esc_attr($kind); ?>">×</button>
                     </div>
                     <?php molavi_render_variant_table($product, $quote, true); ?>
