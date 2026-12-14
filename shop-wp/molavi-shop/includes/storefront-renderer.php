@@ -241,32 +241,36 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
     }
     $baseName = (string) $product->get_meta('_molavi_variant_base_name', true);
     $displayName = $baseName !== '' ? $baseName : molavi_storefront_card_product_name($product);
+    $displayName = (string) preg_replace('/(?<=[\x{0600}-\x{06FF}])\(/u', ' (', $displayName);
     $category = molavi_storefront_product_category($product);
-    // One shopper row per flavour; price from the shared quote source
-    // the product page and cart read (molavi_variant_display_price).
-    $labels = array_map(static fn($row) => $row['label'],
-        molavi_variant_display_rows($product, $quote));
+    $rows = molavi_variant_display_rows($product, $quote);
+    $labels = array_map(static fn($row) => $row['label'], $rows);
     $price = molavi_variant_display_price($product, $quote);
     $minUnit = $price['min'];
     $pricesDiffer = $price['differ'];
     $sharedShelf = $price['shelf'];
+    $rate = !$pricesDiffer && $sharedShelf > $minUnit && $minUnit > 0
+        ? ($sharedShelf - $minUnit) / $sharedShelf : 0.0;
     $max = $price['max_discount'];
-    $search = trim(implode(' ', array_filter([$displayName, $category, implode(' ', $labels)])));
-    $image = $product->get_image('woocommerce_thumbnail', [
-        'alt' => $displayName,
-        'loading' => 'lazy',
-    ]);
-    if ((int) $product->get_image_id() <= 0) {
-        $fallback = molavi_variant_parent_image($product);
-        if ($fallback['url'] !== '') {
-            $image = '<img src="' . esc_url($fallback['url']) . '" alt="'
-                . esc_attr($displayName) . '" loading="lazy">';
+    $buyerType = molavi_buyer_type();
+    $steps = [];
+    foreach ($rows as $row) {
+        if ($row['sellable']) {
+            $steps[] = max(1, (int) molavi_product_profile($row['variation'])[$buyerType . '_unit']);
         }
     }
+    $uniformStep = $steps !== [] && count(array_unique($steps)) === 1 ? $steps[0] : 0;
+    $search = trim(implode(' ', array_filter([$displayName, $category, implode(' ', $labels)])));
+    // Sellable flavour's own image first, never a non-sellable flavour.
+    $fallback = molavi_variant_parent_image($product);
+    $imageAlt = $displayName . ($fallback['label'] !== '' ? '، ' . $kind . ' ' . $fallback['label'] : '');
+    $image = $fallback['url'] !== ''
+        ? '<img src="' . esc_url($fallback['url']) . '" alt="' . esc_attr($imageAlt) . '" loading="lazy">'
+        : $product->get_image('woocommerce_thumbnail', ['alt' => $displayName, 'loading' => 'lazy']);
     $created = $product->get_date_created();
     $createdAt = $created ? $created->getTimestamp() : 0;
     ?>
-    <article class="molavi-product-card molavi-variant-card e-loop-item" data-molavi-card data-molavi-variant-card data-product="<?php echo esc_attr((string) $id); ?>" data-name="<?php echo esc_attr($displayName); ?>" data-category="<?php echo esc_attr($category); ?>" data-search="<?php echo esc_attr($search); ?>" data-price="<?php echo esc_attr((string) $minUnit); ?>" data-created="<?php echo esc_attr((string) $createdAt); ?>" data-has-discount="<?php echo $sharedShelf > $minUnit && $minUnit > 0 ? '1' : '0'; ?>">
+    <article class="molavi-product-card molavi-variant-card e-loop-item" data-molavi-card data-molavi-variant-card data-product="<?php echo esc_attr((string) $id); ?>" data-name="<?php echo esc_attr($displayName); ?>" data-category="<?php echo esc_attr($category); ?>" data-search="<?php echo esc_attr($search); ?>" data-price="<?php echo esc_attr((string) $minUnit); ?>" data-created="<?php echo esc_attr((string) $createdAt); ?>" data-has-discount="<?php echo $rate > 0 ? '1' : '0'; ?>">
         <div class="molavi-card-photo">
             <?php echo wp_kses_post($image); ?>
             <?php if ($max > 0): ?>
@@ -275,19 +279,32 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
                 <span class="molavi-deal molavi-deal-fixed" data-short="ثابت" data-short-compact="ثابت">قیمت ثابت</span>
             <?php endif; ?>
             <button type="button" class="molavi-favorite" data-molavi-favorite="<?php echo esc_attr((string) $id); ?>" aria-label="افزودن <?php echo esc_attr($displayName); ?> به علاقه‌مندی‌ها" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 8.8c0 4.4-8.8 10-8.8 10s-8.8-5.6-8.8-10a4.6 4.6 0 0 1 8.8-1.9 4.6 4.6 0 0 1 8.8 1.9Z"></path></svg></button>
+            <?php molavi_render_variant_flavour_pill($product, $quote); ?>
         </div>
         <div class="molavi-card-body">
             <h3><a href="<?php echo esc_url($product->get_permalink()); ?>" title="<?php echo esc_attr($displayName); ?>"><?php echo esc_html($displayName); ?></a></h3>
-            <div class="molavi-card-price molavi-variant-price" data-molavi-variant-price-line data-parent="<?php echo esc_attr((string) $id); ?>">
+            <div class="molavi-card-price molavi-variant-price" data-molavi-variant-price-line data-parent="<?php echo esc_attr((string) $id); ?>" data-shelf="<?php echo esc_attr((string) $sharedShelf); ?>">
                 <div class="molavi-current-price">
+                    <span class="molavi-rate-label" data-molavi-variant-rate<?php echo $rate > 0 ? '' : ' hidden'; ?>>تخفیف فعلی <b class="molavi-rate"><?php echo esc_html(molavi_percent($rate)); ?></b></span>
                     <span class="molavi-amount" data-molavi-variant-price-text><?php echo esc_html($price['text']); ?></span>
-                    <span class="molavi-price-kind" data-molavi-price-kind><?php echo esc_html($price['kind_label']); ?></span>
                 </div>
                 <div class="molavi-price-meta">
-                    <?php if (!$pricesDiffer && $sharedShelf > $minUnit && $minUnit > 0): ?><span class="molavi-reference-label"><s class="molavi-was"><?php echo esc_html(molavi_toman($sharedShelf)); ?></s></span><?php endif; ?>
+                    <span class="molavi-price-kind" data-molavi-price-kind><?php echo esc_html($price['kind_label']); ?></span>
+                    <?php if ($rate > 0): ?><span class="molavi-reference-label"><span class="molavi-reference-caption">قیمت مصرف</span> <s class="molavi-was"><?php echo esc_html(molavi_toman($sharedShelf)); ?></s></span><?php endif; ?>
                 </div>
             </div>
-            <button type="button" class="molavi-variant-expand" data-molavi-variant-expand aria-expanded="false" aria-haspopup="dialog" aria-controls="molavi-variant-panel-<?php echo esc_attr((string) $id); ?>">انتخاب <?php echo esc_html($kind); ?> و تعداد</button>
+            <div class="molavi-card-bottom">
+                <div class="molavi-card-facts">
+                    <?php if ($uniformStep > 0): ?>
+                        <span class="molavi-order-units">گام سفارش: <strong><?php echo esc_html(molavi_digits((string) $uniformStep)); ?> عدد</strong></span>
+                        <span class="molavi-min-note">حداقل خرید هر <?php echo esc_html($kind); ?>: <?php echo esc_html(molavi_digits((string) $uniformStep)); ?> عدد</span>
+                    <?php elseif ($steps !== []): ?>
+                        <span class="molavi-order-units">گام سفارش هر <?php echo esc_html($kind); ?> در جدول انتخاب</span>
+                    <?php endif; ?>
+                    <?php if ($category !== ''): ?><span class="molavi-card-category"><?php echo esc_html($category); ?></span><?php endif; ?>
+                </div>
+                <button type="button" class="molavi-variant-expand" data-molavi-variant-expand aria-expanded="false" aria-haspopup="dialog" aria-controls="molavi-variant-panel-<?php echo esc_attr((string) $id); ?>">انتخاب <?php echo esc_html($kind); ?> و تعداد</button>
+            </div>
             <div class="molavi-variant-panel" id="molavi-variant-panel-<?php echo esc_attr((string) $id); ?>" data-molavi-variant-panel hidden>
                 <div class="molavi-variant-sheet-backdrop" data-molavi-variant-close></div>
                 <div class="molavi-variant-sheet" role="dialog" aria-modal="true" aria-label="انتخاب <?php echo esc_attr($kind); ?> و تعداد <?php echo esc_attr($displayName); ?>">
@@ -296,11 +313,9 @@ function molavi_render_variant_card(\WC_Product $product, array $quote): void
                         <span><?php echo esc_html($price['text']); ?> · <?php echo esc_html($price['kind_label']); ?></span>
                         <button type="button" class="molavi-variant-sheet-close" data-molavi-variant-close aria-label="بستن انتخاب <?php echo esc_attr($kind); ?>">×</button>
                     </div>
-                    <?php molavi_render_variant_chips($product, $quote); ?>
                     <?php molavi_render_variant_table($product, $quote, true); ?>
                 </div>
             </div>
-            <?php if ($category !== ''): ?><div class="molavi-card-facts"><span class="molavi-card-category"><?php echo esc_html($category); ?></span></div><?php endif; ?>
         </div>
     </article>
     <?php

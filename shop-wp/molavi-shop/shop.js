@@ -142,13 +142,14 @@
         });
         var totalNode = table.querySelector("[data-molavi-variant-total]");
         if (totalNode) {
-            totalNode.hidden = totalQty < 1;
-            if (totalQty > 0) {
-                totalNode.textContent = digits(totalQty) + " عدد · " + toman(totalPrice);
-            }
+            totalNode.hidden = false;
+            totalNode.textContent = digits(totalQty) + " عدد · " + toman(totalPrice);
         }
         var add = table.querySelector("[data-molavi-variant-add]");
-        if (add) add.disabled = totalQty < 1;
+        if (add) {
+            add.disabled = totalQty < 1;
+            add.textContent = "افزودن همه (" + digits(totalQty) + " عدد) به سبد";
+        }
         return totalQty;
     }
     function paintVariantTables(quote) {
@@ -180,6 +181,19 @@
             var scope = table.closest("[data-molavi-card]") || document;
             var priceText = scope.querySelector(
                 '[data-molavi-variant-price-line][data-parent="' + cssEscape(parentId) + '"] [data-molavi-variant-price-text]');
+            var rateNode = scope.querySelector(
+                '[data-molavi-variant-price-line][data-parent="' + cssEscape(parentId) + '"] [data-molavi-variant-rate]');
+            if (rateNode && units.length) {
+                var shelf = Number(rateNode.closest("[data-molavi-variant-price-line]")
+                    .getAttribute("data-shelf")) || 0;
+                var uniform = Math.min.apply(null, units) === Math.max.apply(null, units);
+                var rate = uniform && shelf > units[0] ? (shelf - units[0]) / shelf : 0;
+                rateNode.hidden = rate <= 0;
+                if (rate > 0) {
+                    rateNode.innerHTML = "تخفیف فعلی <b class=\"molavi-rate\">"
+                        + percent(rate) + "</b>";
+                }
+            }
             if (priceText && units.length) {
                 var selectedId = table.getAttribute("data-selected-variation");
                 var selectedRow = selectedId
@@ -294,6 +308,7 @@
                 });
                 var selectedRow = variantTable.querySelector(
                     '[data-molavi-variant-row][data-product="' + cssEscape(variationId) + '"]');
+                if (selectedRow) selectedRow.scrollIntoView({ behavior: "smooth", block: "nearest" });
                 var imageUrl = selectedRow ? selectedRow.getAttribute("data-image") : "";
                 var photo = host.querySelector
                     ? host.querySelector(".molavi-card-photo img, [data-molavi-variant-image]") : null;
@@ -1080,7 +1095,7 @@
             host.querySelector('[data-molavi-save-favorites]').disabled=busy()||!favorites.length;
             host.querySelector('[data-molavi-move-existing]').disabled=busy()||!favorites.length;
             host.querySelectorAll('[data-molavi-load-list],[data-molavi-replace-list],[data-molavi-delete-list],[data-molavi-rename-list],[data-molavi-list-favorites],[data-molavi-edit-items]').forEach(function(button){button.disabled=busy();});
-            document.querySelectorAll('[data-molavi-favorite]').forEach(function(button){button.disabled=accountBusy||!accountReady;});
+            document.querySelectorAll('[data-molavi-favorite]').forEach(function(button){button.disabled=accountBusy;});
             undo.hidden=!deletedCart;undo.disabled=busy();
             host.querySelector('[data-molavi-sync-retry]').hidden=!customerId||!accountFailed;
             importButton.hidden=!customerId||!guestSelection();importButton.disabled=busy();
@@ -1173,6 +1188,7 @@
             if(await accountRequest(ops)){try{localStorage.setItem('molavi-library-import-'+customerId,JSON.stringify(data));}catch(error){}display();feedback.textContent='انتخاب‌های این مرورگر به حساب اضافه شدند.';}
         });
         host.querySelector('[data-molavi-sync-retry]').addEventListener('click',function(){accountRequest();});
+        if(customerId)accountRequest();
         undo.addEventListener('click',async function(){
             if(busy()||!deletedCart)return;
             if(lists.length>=10){feedback.textContent='برای بازگرداندن سبد، ابتدا یک جای خالی ایجاد کنید.';return;}
@@ -1307,7 +1323,8 @@
         tabs.forEach(function(tab,index){tab.addEventListener('click',function(){setTab(tab.getAttribute('data-molavi-library-tab'));});tab.addEventListener('keydown',function(event){var next=event.key==='ArrowLeft'?index+1:event.key==='ArrowRight'?index-1:event.key==='Home'?0:event.key==='End'?tabs.length-1:null;if(next===null)return;event.preventDefault();setTab(tabs[(next+tabs.length)%tabs.length].getAttribute('data-molavi-library-tab'),true);});});
         document.addEventListener('click',async function(event){
             var opener=event.target.closest('[data-molavi-open-library]');if(opener){event.preventDefault();open(opener);return;}
-            var button=event.target.closest('[data-molavi-favorite]');if(!button)return;event.preventDefault();if(accountBusy||!accountReady)return;
+            var button=event.target.closest('[data-molavi-favorite]');if(!button)return;event.preventDefault();if(accountBusy)return;
+            if(!accountReady){await accountRequest();if(!accountReady)return;}
             var id=button.getAttribute('data-molavi-favorite'),ids=readFavoriteIds(),index=ids.indexOf(id);
             if(index<0)ids.push(id);else ids.splice(index,1);
             await writeFavorites(ids);
@@ -2545,7 +2562,7 @@
     function digits(value) {
         return String(value).replace(/\d/g, function (d) {
             return "۰۱۲۳۴۵۶۷۸۹"[d];
-        }).replace(/,/g, "٬");
+        }).replace(/,/g, "٬").replace(/\./g, "٫");
     }
 
     function toman(amount) {

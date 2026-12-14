@@ -82,7 +82,21 @@ add_action('wp', static function (): void {
         remove_action('woocommerce_single_product_summary', 'woocommerce_template_single_add_to_cart', 30);
         remove_action('woocommerce_single_product_summary', 'woocommerce_template_single_price', 10);
     }
+    // Raw SKU / Category: Uncategorized meta never reaches shoppers;
+    // a real category is rendered in Persian by our summary below.
+    remove_action('woocommerce_single_product_summary', 'woocommerce_template_single_meta', 40);
 });
+
+// Persian punctuation on product surfaces: Latin commas and a missing
+// space before «(» in supplier titles («موکوکوکو(تیکه نارگیل)»).
+add_filter('the_title', static function (string $title, $postId = 0): string {
+    if (!is_admin() && $postId && function_exists('get_post_type')
+        && get_post_type((int) $postId) === 'product') {
+        $title = (string) preg_replace('/(?<=[\x{0600}-\x{06FF}0-9\x{06F0}-\x{06F9}]),/u', '،', $title);
+        $title = (string) preg_replace('/(?<=[\x{0600}-\x{06FF}])\(/u', ' (', $title);
+    }
+    return $title;
+}, 20, 2);
 
 add_action('woocommerce_single_product_summary', static function (): void {
     global $product;
@@ -96,23 +110,39 @@ add_action('woocommerce_single_product_summary', static function (): void {
         $price = molavi_variant_display_price($product, $quote);
         $image = molavi_variant_parent_image($product, 'woocommerce_single');
         $baseName = (string) $product->get_meta('_molavi_variant_base_name', true);
+        $kind = (string) ($product->get_meta('_molavi_variant_kind', true) ?: 'نوع');
         if ($image['url'] !== '') {
+            $alt = ($baseName !== '' ? $baseName : $product->get_name())
+                . ($image['label'] !== '' ? '، ' . $kind . ' ' . $image['label'] : '');
             echo '<figure class="molavi-product-photo"><img data-molavi-variant-image src="'
-                . esc_url($image['url']) . '" alt="'
-                . esc_attr($baseName !== '' ? $baseName : $product->get_name()) . '"></figure>';
+                . esc_url($image['url']) . '" alt="' . esc_attr($alt) . '">'
+                . '<figcaption class="molavi-product-photo-flavours">';
+            molavi_render_variant_flavour_pill($product, $quote);
+            echo '</figcaption></figure>';
         }
+        $rate = !$price['differ'] && $price['shelf'] > $price['min'] && $price['min'] > 0
+            ? ($price['shelf'] - $price['min']) / $price['shelf'] : 0.0;
         echo '<div class="molavi-card-price molavi-variant-price molavi-product-price"'
-            . ' data-molavi-variant-price-line data-parent="' . esc_attr((string) $product->get_id()) . '">'
-            . '<div class="molavi-current-price"><span class="molavi-amount" data-molavi-variant-price-text>'
-            . esc_html($price['text']) . '</span>'
-            . '<span class="molavi-price-kind" data-molavi-price-kind>' . esc_html($price['kind_label']) . '</span></div>';
-        if (!$price['differ'] && $price['shelf'] > $price['min'] && $price['min'] > 0) {
-            echo '<div class="molavi-price-meta"><span class="molavi-reference-label">قیمت مصرف '
-                . '<s class="molavi-was">' . esc_html(molavi_toman($price['shelf'])) . '</s></span></div>';
+            . ' data-molavi-variant-price-line data-parent="' . esc_attr((string) $product->get_id())
+            . '" data-shelf="' . esc_attr((string) $price['shelf']) . '">'
+            . '<div class="molavi-current-price">'
+            . '<span class="molavi-rate-label" data-molavi-variant-rate' . ($rate > 0 ? '' : ' hidden')
+            . '>تخفیف فعلی <b class="molavi-rate">' . esc_html(molavi_percent($rate)) . '</b></span>'
+            . '<span class="molavi-amount" data-molavi-variant-price-text>'
+            . esc_html($price['text']) . '</span></div>'
+            . '<div class="molavi-price-meta"><span class="molavi-price-kind" data-molavi-price-kind>'
+            . esc_html($price['kind_label']) . '</span>';
+        if ($rate > 0) {
+            echo '<span class="molavi-reference-label"><span class="molavi-reference-caption">قیمت مصرف</span> '
+                . '<s class="molavi-was">' . esc_html(molavi_toman($price['shelf'])) . '</s></span>';
         }
-        echo '</div>';
-        molavi_render_variant_chips($product, $quote);
+        echo '</div></div>';
+        // One selector only: the qty table. No dead chips above it.
         molavi_render_variant_table($product, $quote, true);
+        $category = \Molavi\Elementor\molavi_storefront_product_category($product);
+        if ($category !== '') {
+            echo '<p class="molavi-product-category">دسته‌بندی: ' . esc_html($category) . '</p>';
+        }
         echo '<p class="molavi-product-price-note">قیمت هر '
             . esc_html((string) ($product->get_meta('_molavi_variant_kind', true) ?: 'نوع'))
             . ' همان قیمت کارت فروشگاه و سبد است و با تخفیف فعلی سبد به‌روز می‌شود.</p>';

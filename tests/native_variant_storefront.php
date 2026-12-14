@@ -466,8 +466,23 @@ check(substr_count($card, 'data-molavi-variant-card'), 1, 'one card per family')
 // Count chip buttons only: bare 'data-molavi-variant-chip' also matches
 // each chip's in-cart badge attribute (data-molavi-variant-chip-badge),
 // double-counting 3 chips as 6. Render is one chip per variation.
-check(substr_count($card, 'data-molavi-variant-chip data-variation='), 3, 'three chips');
-check(substr_count($card, 'data-molavi-variant-chip-badge'), 3, 'one in-cart badge per chip');
+check(substr_count($card, 'data-molavi-variant-chip data-variation='), 0,
+    'no dead chips: one selector (qty table) only');
+check_true(str_contains($card, 'data-molavi-variant-flavours'), 'flavour dots + pill on card');
+check_true(str_contains($card, '۳ طعم'), 'pill counts flavours in Persian digits');
+check_true(str_contains($card, 'تخفیف فعلی'), 'current-discount chip on variant card');
+check_true(str_contains($card, 'گام سفارش:'), 'order-step line on variant card');
+check_true(str_contains($card, 'حداقل خرید هر طعم'), 'minimum line on variant card');
+check_true(str_contains($card, 'قیمت مصرف'), 'strikethrough caption present');
+check_true(strpos($card, 'molavi-card-price') < strpos($card, 'molavi-card-facts')
+    && strpos($card, 'molavi-card-facts') < strpos($card, 'data-molavi-variant-expand'),
+    'variant card order: price, facts, button bottom');
+check_true(str_contains(molavi_toman(82361), '٬') && !str_contains(molavi_toman(82361), ','),
+    'price uses Persian thousands separator, no Latin comma');
+check(molavi_percent(0.203), '۲۰٫۳٪', 'percent uses Persian decimal separator');
+check_true(str_contains($card, 'گام سفارش هر طعم ۳ عدد است'), 'dialog explains step 3');
+check_true(str_contains($card, '>۰ عدد · ۰ تومان<'), 'dialog total visible at zero');
+check_true(str_contains($card, 'افزودن همه (۰ عدد) به سبد'), 'add-all button names count');
 check_true(str_contains($card, 'انتخاب طعم و تعداد'), 'expand button names kind');
 check_true(!str_contains($card, 'data-molavi-variant-price>'), 'shared price: no per-row price');
 check_true(str_contains($card, 'data-molavi-variant-add'), 'one add-to-cart for all rows');
@@ -685,8 +700,10 @@ $quote = molavi_quote();
 ob_start();
 \Molavi\Elementor\molavi_render_storefront_card($big, $quote);
 $bigCard = (string) ob_get_clean();
-check(substr_count($bigCard, 'data-molavi-variant-chip data-variation='), 5,
-    '54 duplicates render 5 chips, not 54');
+check(substr_count($bigCard, 'data-molavi-variant-chip data-variation='), 0,
+    '54 duplicates render no chips, one selector only');
+check_true(str_contains($bigCard, '۵ طعم'), '54 duplicates pill says 5 flavours');
+check(substr_count($bigCard, 'molavi-variant-dots'), 1, 'one dots row on card');
 check(substr_count($bigCard, 'data-molavi-variant-row data-product='), 5,
     '54 duplicates render 5 rows, not 54');
 check_true(!str_contains($bigCard, 'تکراری'), 'no تکراری anywhere on shopper card');
@@ -707,8 +724,12 @@ ob_start();
 foreach ($GLOBALS['filters']['woocommerce_single_product_summary'] ?? [] as $summary) { $summary(); }
 $bigPage = (string) ob_get_clean();
 check_true(str_contains($bigPage, 'data-molavi-variant-image'), 'product page renders image');
-check(substr_count($bigPage, 'data-molavi-variant-chip data-variation='), 5,
-    'product page renders 5 chips');
+check(substr_count($bigPage, 'data-molavi-variant-chip data-variation='), 0,
+    'product page: no dead chips, one selector only');
+check_true(str_contains($bigPage, '۵ طعم'), 'product page flavour pill');
+check_true(str_contains($bigPage, 'تخفیف فعلی'), 'product page discount chip');
+check_true(!str_contains($bigPage, 'Uncategorized') && !str_contains($bigPage, 'SKU'),
+    'no raw SKU/Uncategorized on product page');
 check(substr_count($bigPage, 'data-molavi-variant-row data-product='), 5,
     'product page renders 5 qty rows');
 check_true(str_contains($bigPage, 'data-molavi-variant-add'), 'product page buyable (add to cart)');

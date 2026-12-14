@@ -136,7 +136,7 @@ checkTrue(shopJs.includes('closeVariantSheets'), 'sheet close helper');
 checkTrue(shopJs.includes('"Escape"'), 'Escape closes sheet');
 checkTrue(css.includes('.molavi-variant-panel { inset: 0; position: fixed;'),
     'sheet panel is fixed overlay, not inline expansion');
-checkTrue(css.includes('max-height: 86dvh'), 'sheet capped, scrolls internally');
+checkTrue(css.includes('max-height: 92dvh'), 'sheet capped, scrolls internally');
 checkTrue(css.includes('env(safe-area-inset-bottom)'), 'sheet clears phone safe area');
 checkTrue(css.includes('letter-spacing: normal'), 'price digits normal letter-spacing');
 checkTrue(css.includes('object-fit: contain'), 'card images not cropped');
@@ -147,4 +147,31 @@ if (failures.length) {
     console.error('FAIL\n' + failures.join('\n'));
     process.exit(1);
 }
+
+// Strict re-inspection fixes (2026-12-14).
+checkTrue(css.includes('grid-area: control'), 'variant button in control area, bottom');
+checkTrue(css.includes('.molavi-variant-flavours'), 'flavour dots + pill styled');
+checkTrue(rendererPhp.includes('molavi_render_variant_flavour_pill'), 'card renders flavour pill');
+checkTrue(variantsPhp.includes('molavi_variant_flavour_color'), 'flavour dot colours');
+checkTrue(rendererPhp.includes('data-molavi-variant-rate'), 'discount chip on variant card');
+checkTrue(rendererPhp.includes('حداقل خرید هر'), 'minimum line on variant card');
+checkTrue(variantsPhp.includes('data-molavi-variant-step-note'), 'dialog step explanation');
+checkTrue(variantsPhp.includes('افزودن همه (۰ عدد) به سبد'), 'add-all button names count');
+checkTrue(shopJs.includes('"افزودن همه ("'), 'JS add-all count updates');
+checkTrue(shopJs.includes('totalNode.hidden = false'), 'dialog total visible at zero');
+checkTrue(!rendererPhp.includes('molavi_render_variant_chips($product'),
+    'no dead chips in sheet');
+checkTrue(!customerPhp.includes('molavi_render_variant_chips($product'),
+    'no dead chips on product page');
+checkTrue(customerPhp.includes('woocommerce_template_single_meta'),
+    'raw SKU/category meta removed');
+checkTrue(css.includes('translate(-50%, -50%)'), 'desktop sheet centred');
+checkTrue(css.includes('@media (max-width: 760px)'), 'phone bottom-sheet rules');
+checkTrue(shopJs.includes('button.disabled=accountBusy;'),
+    'favourite hearts not disabled waiting for account');
+checkTrue(shopJs.includes('if(customerId)accountRequest();'),
+    'account read starts in background for hearts');
+checkTrue(mainPhp.includes("'.' => '٫'"), 'Persian decimal separator');
+checkTrue(shopJs.includes('.replace(/\./g, "٫")'), 'JS Persian decimal separator');
+
 console.log(`VARIANT_STOREFRONT_JS PASS ${count} checks`);
