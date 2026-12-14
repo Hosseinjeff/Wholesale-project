@@ -556,8 +556,8 @@ function molavi_render_variant_flavour_pill(WC_Product $parent, ?array $quote = 
 /**
  * Render the smart variant table shared by the archive card and the
  * product page: chips are rendered by the card; this renders one row
- * per admitted variation (label, per-row price only when prices differ,
- * price under the name, qty stepper showing the real cart quantity,
+ * per admitted variation (label, per-row price always under the name
+ * in a fixed-height row, qty stepper showing the real cart quantity,
  * disabled reason). No add button: steppers write the real cart
  * immediately (debounced in shop.js, rollback on server error).
  */

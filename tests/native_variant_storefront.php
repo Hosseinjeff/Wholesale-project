@@ -531,7 +531,9 @@ $attribute = $parent->get_attributes()[0];
 check($attribute->get_name(), 'طعم', 'local attribute name is kind');
 check($attribute->get_options(), ['انبه', 'هلو', 'توت فرنگی'], 'attribute options are labels');
 
-/* Storefront: one card, chips, shared price once, no per-row price */
+/* Storefront: one card, no chips, per-row price under flavour name
+ * (Mohammad 2026-12-14: price under the name, fixed row height so
+ * quantity changes never snap the layout). */
 $quote = molavi_quote();
 ob_start();
 \Molavi\Elementor\molavi_render_storefront_card($parent, $quote);
@@ -565,8 +567,14 @@ check_true(str_contains($card, 'های قابل خرید:'), 'alt lists sellable
 check_true(str_contains($card, 'value="۰"'), 'qty input Persian zero');
 check_true(str_contains($card, 'data-molavi-variant-step="-1" disabled'), 'minus disabled at zero');
 check_true(str_contains($card, 'انتخاب طعم و تعداد'), 'expand button names kind');
-check_true(!str_contains($card, 'data-molavi-variant-price>'), 'shared price: no per-row price');
-check_true(str_contains($card, 'molavi-variant-row-copy'), 'price under flavour name');
+check(substr_count($card, 'data-molavi-variant-price>'), 3,
+    'per-row price under every flavour name');
+check(substr_count($card, 'molavi-variant-row-copy'), 3,
+    'one fixed-height copy block per flavour row');
+check_true(preg_match_all(
+    '/molavi-variant-row-copy">\s*<span class="molavi-variant-row-label">.*?<\/span>\s*'
+    . '<span class="molavi-variant-row-price" data-molavi-variant-price>/s', $card) === 3,
+    'price sits directly under flavour name in every row');
 $page = \Molavi\Elementor\molavi_storefront_catalog_page();
 check($page['total'], 1, 'catalog index lists family once');
 
