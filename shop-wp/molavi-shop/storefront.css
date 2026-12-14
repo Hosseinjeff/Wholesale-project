@@ -3992,3 +3992,17 @@ body.molavi-variant-sheet-open { overflow: hidden; }
 .molavi-bline-variant .molavi-add { white-space: nowrap; }
 .molavi-bline-breakdown { color: var(--molavi-ink); font-weight: 650; }
 .molavi-variant-row .molavi-trash[hidden] { display: inline-flex; visibility: hidden; }
+
+/* Was-price overlap fix (2026-12-15): strikethrough shelf price
+   never shrinks/clips over its تومان label; wraps to its own line. */
+.molavi-product-grid .molavi-price-meta { align-items: baseline; flex-wrap: wrap; overflow: visible; row-gap: 2px; }
+.molavi-product-grid .molavi-price-kind { flex: 1 1 130px; min-width: 0; }
+.molavi-product-grid .molavi-reference-label {
+    flex: 0 0 auto; margin-inline-start: auto; max-width: 100%;
+    overflow: visible; white-space: nowrap;
+}
+.molavi-product-grid .molavi-reference-label .molavi-was {
+    display: inline-block; line-height: 1.6; overflow: visible; white-space: nowrap;
+}
+.molavi-product-grid .molavi-amount { white-space: nowrap; }
+.molavi-product-grid .molavi-variant-price .molavi-amount { white-space: normal; }

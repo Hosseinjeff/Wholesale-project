@@ -658,3 +658,15 @@ body.molavi-site-page .molavi-variant-card .molavi-step-note .molavi-order-units
 body.molavi-site-page .molavi-product-grid.is-list-view .molavi-variant-flavours{bottom:5px;inset-inline-start:5px;max-width:calc(100% - 10px);padding:2px 6px;gap:4px}
 body.molavi-site-page .molavi-product-grid.is-list-view .molavi-variant-dots{display:none}
 body.molavi-site-page .molavi-product-grid.is-list-view .molavi-variant-flavour-pill{font-size:.6rem}
+
+/* Was-price overlap fix (2026-12-15): the strikethrough shelf price
+   must never shrink/clip over its تومان label in list or grid view.
+   The reference label keeps its natural width and wraps to its own
+   line when the kind label leaves no room; the amount and its تومان
+   stay on one line (variant range text may still wrap). */
+body.molavi-site-page .molavi-product-grid .molavi-price-meta{align-items:baseline;flex-wrap:wrap;overflow:visible;row-gap:2px}
+body.molavi-site-page .molavi-product-grid .molavi-price-kind{flex:1 1 130px;min-width:0}
+body.molavi-site-page .molavi-product-grid .molavi-reference-label{flex:0 0 auto;margin-inline-start:auto;max-width:100%;overflow:visible;white-space:nowrap}
+body.molavi-site-page .molavi-product-grid .molavi-reference-label .molavi-was{display:inline-block;line-height:1.6;overflow:visible;white-space:nowrap}
+body.molavi-site-page .molavi-product-grid .molavi-amount{white-space:nowrap}
+body.molavi-site-page .molavi-product-grid .molavi-variant-price .molavi-amount{white-space:normal}

@@ -105,6 +105,14 @@ checkTrue(css.includes('body.molavi-has-variant-table .variations_form'),
 // shared price, Persian notices, independent card heights.
 const customerCss = read('shop-wp/molavi-shop/customer.css');
 checkTrue(customerCss.includes('is-list-view .molavi-variant-flavours'), 'list pill contained');
+checkTrue(customerCss.includes('.molavi-reference-label{flex:0 0 auto')
+    && customerCss.includes('.molavi-was{display:inline-block;line-height:1.6;overflow:visible;white-space:nowrap}'),
+    'was-price never shrinks/clips over toman label, wraps to own line');
+checkTrue(css.includes('.molavi-reference-label {\n    flex: 0 0 auto;'),
+    'storefront layer: was-price reference label fixed natural width');
+checkTrue(customerCss.includes('.molavi-amount{white-space:nowrap}')
+    && customerCss.includes('.molavi-variant-price .molavi-amount{white-space:normal}'),
+    'amount+toman one line; variant range may wrap');
 const customerPhp = read('shop-wp/molavi-shop/includes/customer-experience.php');
 const mainPhp = read('shop-wp/molavi-shop/molavi-shop.php');
 const { variantIdsTotal } = new Function(
