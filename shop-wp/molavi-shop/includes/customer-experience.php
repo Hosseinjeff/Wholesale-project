@@ -21,7 +21,7 @@ add_filter('template_include', static function (string $template): string {
 add_action('wp_enqueue_scripts', static function (): void {
     if (!molavi_is_customer_request()) { return; }
     wp_enqueue_style('molavi-customer', plugins_url('../customer.css', __FILE__), ['molavi-storefront'],
-        (string) filemtime(dirname(__DIR__) . '/customer.css'));
+        filemtime(dirname(__DIR__) . '/customer.css') . '-' . substr((string) md5_file(dirname(__DIR__) . '/customer.css'), 0, 8));
 });
 
 /** Read the configured native Tehran method; use approved launch values as an estimate before address entry. */

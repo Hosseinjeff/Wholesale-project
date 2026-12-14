@@ -62,10 +62,13 @@ body {
     stroke-linecap: round;
     stroke-linejoin: round;
 }
-.molavi-add:hover,
-.molavi-step button:hover {
-    background: #c4510a;
+.molavi-add:hover {
+    background: #203d34;
     color: #fff;
+}
+.molavi-step button:hover {
+    background: #e7efe6;
+    color: #203d34;
 }
 .e-loop-item .elementor-widget-molavi-price {
     flex: 1 1 auto;
@@ -120,24 +123,24 @@ body {
     display: inline-flex;
     direction: ltr;
     align-items: center;
-    background: #fff1e2;
-    border-radius: 12px;
+    background: #f7faf6;
+    border-radius: 9px;
     overflow: hidden;
-    border: 1px solid #ffd3ae;
+    border: 1px solid #dbe5dc;
 }
 .molavi-step button {
     width: 28px;
     height: 30px;
     border: 0;
-    background: #e86a12;
-    color: #fff;
+    background: transparent;
+    color: #315447;
     font-size: 1.05rem;
     line-height: 1;
 }
 .woocommerce .molavi-basket .molavi-step button,
 .woocommerce-page .molavi-basket .molavi-step button {
-    background: #e86a12 !important;
-    color: #fff !important;
+    background: transparent !important;
+    color: #315447 !important;
     border: 0 !important;
     border-radius: 0 !important;
     padding: 0 !important;
@@ -148,8 +151,8 @@ body {
 }
 .woocommerce .molavi-basket .molavi-trash,
 .woocommerce-page .molavi-basket .molavi-trash {
-    background: #fff4ea !important;
-    color: #2b241e !important;
+    background: transparent !important;
+    color: #627166 !important;
     border: 0 !important;
     width: 36px !important;
     height: 36px !important;
@@ -277,8 +280,8 @@ body {
     height: 36px;
     border: 0;
     border-radius: 12px;
-    background: #fff4ea !important;
-    color: #2b241e !important;
+    background: transparent !important;
+    color: #627166 !important;
     font-size: 1.4rem;
     line-height: 1;
     padding: 0;

@@ -234,13 +234,13 @@ add_action('wp_enqueue_scripts', static function (): void {
         'molavi-shop',
         plugins_url('shop.css', __FILE__),
         [],
-        (string) filemtime(__DIR__ . '/shop.css')
+        filemtime(__DIR__ . '/shop.css') . '-' . substr((string) md5_file(__DIR__ . '/shop.css'), 0, 8)
     );
     wp_enqueue_style(
         'molavi-storefront',
         plugins_url('storefront.css', __FILE__),
         ['molavi-shop'],
-        (string) filemtime(__DIR__ . '/storefront.css')
+        filemtime(__DIR__ . '/storefront.css') . '-' . substr((string) md5_file(__DIR__ . '/storefront.css'), 0, 8)
     );
     if (!class_exists('WC_AJAX')) {
         return;

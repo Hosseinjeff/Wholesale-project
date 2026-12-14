@@ -856,9 +856,9 @@ body.molavi-storefront-page .entry-content {
 .molavi-bline-copy h3 { font-size: .82rem; }
 .molavi-bline-copy p { font-size: .78rem; }
 .molavi-store-basket .molavi-actions { align-self: start; justify-self: start; }
-.molavi-store-basket .molavi-step { background: #FFF8F1; border-color: var(--molavi-line); }
-.molavi-store-basket .molavi-step button { background: transparent; color: var(--molavi-orange); }
-.molavi-store-basket .molavi-step button:hover { background: #FFF0E4; color: var(--molavi-orange-dark); }
+.molavi-store-basket .molavi-step { background: #f7faf6; border-color: #dbe5dc; }
+.molavi-store-basket .molavi-step button { background: transparent; color: #315447; }
+.molavi-store-basket .molavi-step button:hover { background: #e7efe6; color: #203d34; }
 .molavi-store-basket .molavi-trash { color: #586878; }
 .molavi-progress-module { background: #FBF7F1; border: 1px solid #F1E8DB; border-radius: 12px; }
 .molavi-progress-copy strong { color: var(--molavi-orange-dark); }
