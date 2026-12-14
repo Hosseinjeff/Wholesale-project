@@ -1254,9 +1254,15 @@ function molavi_product_index(): array
         if ($groupKey !== '') {
             $index['group'][$groupKey][] = $id;
         }
+        // A migrated old simple keeps its record/source ids for order
+        // history, but must never compete with its variation for the
+        // row match: two matches made the match non-unique, returned
+        // 0, and a stale row then left the variation selling.
+        $migrated = (string) get_post_meta($id, '_molavi_catalog_state', true)
+            === 'migrated_variant';
         foreach ([['source', $source], ['record', $record], ['name', $key],
                   ['supplier_name', molavi_supplier_name_key($supplier, $key)]] as [$bucket, $value]) {
-            if ($value !== '') { $index[$bucket][$value][] = $id; }
+            if ($value !== '' && !$migrated) { $index[$bucket][$value][] = $id; }
         }
     }
     return $index;

@@ -463,7 +463,11 @@ ob_start();
 \Molavi\Elementor\molavi_render_storefront_card($parent, $quote);
 $card = (string) ob_get_clean();
 check(substr_count($card, 'data-molavi-variant-card'), 1, 'one card per family');
-check(substr_count($card, 'data-molavi-variant-chip'), 3, 'three chips');
+// Count chip buttons only: bare 'data-molavi-variant-chip' also matches
+// each chip's in-cart badge attribute (data-molavi-variant-chip-badge),
+// double-counting 3 chips as 6. Render is one chip per variation.
+check(substr_count($card, 'data-molavi-variant-chip data-variation='), 3, 'three chips');
+check(substr_count($card, 'data-molavi-variant-chip-badge'), 3, 'one in-cart badge per chip');
 check_true(str_contains($card, 'انتخاب طعم و تعداد'), 'expand button names kind');
 check_true(!str_contains($card, 'data-molavi-variant-price>'), 'shared price: no per-row price');
 check_true(str_contains($card, 'data-molavi-variant-add'), 'one add-to-cart for all rows');
