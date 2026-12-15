@@ -695,3 +695,19 @@ body.molavi-site-page .molavi-product-grid .molavi-price-meta{min-height:17px}
 body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-current-price{min-height:52px;align-content:flex-start}
 body.molavi-site-page .molavi-product-grid.is-list-view .molavi-current-price{min-height:24px}
 body.molavi-site-page .molavi-product-grid.is-list-view .molavi-price-meta{justify-content:flex-start}
+
+/* Price pair gap/alignment (2026-12-15): pair items never shrink
+   (shrinking amount overflowed under was-price); real 10px gap,
+   readable was digits. Pill always on its own line below the pair
+   in grid, list and mobile — one consistent placement. Title
+   reserves exactly two lines so price rows align across neighbours.
+   List range card reserves same price/facts space as discounted. */
+body.molavi-site-page .molavi-product-grid .molavi-current-price{flex-direction:column;align-items:flex-start;flex-wrap:nowrap;gap:4px;min-height:52px}
+body.molavi-site-page .molavi-product-grid .molavi-price-pair{flex:0 0 auto;gap:10px}
+body.molavi-site-page .molavi-product-grid .molavi-price-pair .molavi-amount{flex:0 0 auto}
+body.molavi-site-page .molavi-product-grid .molavi-price-pair .molavi-reference-label{font-size:12.5px}
+body.molavi-site-page .molavi-product-grid .molavi-current-price .molavi-rate-label{flex:0 0 auto}
+body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-card-body h3{min-height:calc(2*1.85em);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+body.molavi-site-page .molavi-product-grid.is-list-view .molavi-card-price{min-height:73px;justify-content:flex-start}
+body.molavi-site-page .molavi-product-grid.is-list-view .molavi-card-facts{min-height:20px}
+@media(max-width:700px){body.molavi-site-page .molavi-product-grid:not(.is-list-view) .molavi-card-body h3{min-height:calc(2*1.9em)}}

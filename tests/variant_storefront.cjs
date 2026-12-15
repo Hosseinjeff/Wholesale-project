@@ -130,8 +130,14 @@ checkTrue((rendererPhp.match(/molavi-price-pair/g) || []).length === 2
     && rendererPhp.indexOf('molavi-price-pair') < rendererPhp.indexOf('data-molavi-variant-rate')
     && !/molavi-price-meta">\s*<\?php if \(\$shelf/.test(rendererPhp)
     && customerCss.includes('.molavi-price-pair{display:inline-flex')
-    && customerCss.includes('is-list-view .molavi-current-price{min-height:24px}'),
+    && customerCss.includes('.molavi-current-price{flex-direction:column'),
     'price row: current+was adjacent pair, discount pill after, caption alone (grid+list)');
+checkTrue(customerCss.includes('.molavi-price-pair{flex:0 0 auto;gap:10px}')
+    && customerCss.includes('.molavi-price-pair .molavi-amount{flex:0 0 auto}')
+    && customerCss.includes('.molavi-price-pair .molavi-reference-label{font-size:12.5px}')
+    && customerCss.includes('min-height:calc(2*1.85em)')
+    && customerCss.includes('is-list-view .molavi-card-price{min-height:73px;'),
+    'price pair real gap no shrink, readable was, 2-line title reserve, list reserve');
 const customerPhp = read('shop-wp/molavi-shop/includes/customer-experience.php');
 const mainPhp = read('shop-wp/molavi-shop/molavi-shop.php');
 const { variantIdsTotal } = new Function(
